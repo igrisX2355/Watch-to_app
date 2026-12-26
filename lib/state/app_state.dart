@@ -19,9 +19,11 @@ class AppState extends ChangeNotifier {
 
   final MockService _service;
   final FrameworkClient _client;
-  late final PartyMedia media=PartyMedia(_client,(){
-    if(_disposed || _activeRoom==null || media.room==null)return;
-    for(final person in _activeRoom!.participants){person.level=media.levels[person.id]??0;}
+  late final PartyMedia media = PartyMedia(_client, () {
+    if (_disposed || _activeRoom == null || media.room == null) return;
+    for (final person in _activeRoom!.participants) {
+      person.level = media.levels[person.id] ?? 0;
+    }
     notifyListeners();
   });
   GuestIdentity? _identity;
@@ -137,7 +139,11 @@ class AppState extends ChangeNotifier {
       defaultQuality = quality;
     final name = preferences.getString('displayName')?.trim();
     if (name != null && name.isNotEmpty) {
-      _user = AppUser(id: 'you', name: name, avatarSeed: preferences.getString('avatarSeed')??name);
+      _user = AppUser(
+        id: 'you',
+        name: name,
+        avatarSeed: preferences.getString('avatarSeed') ?? name,
+      );
       _client.restoreToken(preferences.getString('guestSessionToken'));
       notifyListeners();
       unawaited(_ensureSession());
@@ -172,12 +178,18 @@ class AppState extends ChangeNotifier {
 
   bool chatOpen = true;
   bool peopleOpen = false;
-  final floating=StreamController<String>.broadcast();
-  Future<void> floatEmoji(String emoji)async{
-    final room=_activeRoom;
-    if(room==null)return;
+  final floating = StreamController<String>.broadcast();
+  Future<void> floatEmoji(String emoji) async {
+    final room = _activeRoom;
+    if (room == null) return;
     floating.add(emoji);
-    if(remote){try{await _client.react(room.id,emoji:emoji);}catch(_){_system(room,'Reaction not delivered');}}
+    if (remote) {
+      try {
+        await _client.react(room.id, emoji: emoji);
+      } catch (_) {
+        _system(room, 'Reaction not delivered');
+      }
+    }
   }
 
   Timer? _ticker;
@@ -206,68 +218,91 @@ class AppState extends ChangeNotifier {
 
   void setDisplayName(String value, {String? avatar}) {
     final name = value.trim();
-    if(name.isEmpty) return;
-    _user=AppUser(id:_identity?.id ?? 'you',name:name,avatarSeed:avatar ?? name);
+    if (name.isEmpty) return;
+    _user = AppUser(
+      id: _identity?.id ?? 'you',
+      name: name,
+      avatarSeed: avatar ?? name,
+    );
     notifyListeners();
     unawaited(_ensureSession());
   }
 
   Future<void> editProfile(String name, String avatar) async {
-    if(name.trim().isEmpty) return;
-    if(backendReady){
-      if(!await _ensureSession()) throw StateError('Service unavailable');
-      _identity=await _client.updateProfile(displayName:name.trim(),avatar:avatar);
+    if (name.trim().isEmpty) return;
+    if (backendReady) {
+      if (!await _ensureSession()) throw StateError('Service unavailable');
+      _identity = await _client.updateProfile(
+        displayName: name.trim(),
+        avatar: avatar,
+      );
     }
-    final prefs=await SharedPreferences.getInstance();
-    await prefs.setString('displayName',name.trim());
-    await prefs.setString('avatarSeed',avatar);
-    setDisplayName(name,avatar:avatar);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('displayName', name.trim());
+    await prefs.setString('avatarSeed', avatar);
+    setDisplayName(name, avatar: avatar);
   }
 
   Future<bool> _ensureSession() {
-    if(!backendReady || _user==null) return Future.value(false);
-    if(_identity!=null) return Future.value(true);
-    return _session ??= _connectGuest().whenComplete(()=>_session=null);
+    if (!backendReady || _user == null) return Future.value(false);
+    if (_identity != null) return Future.value(true);
+    return _session ??= _connectGuest().whenComplete(() => _session = null);
   }
 
   Future<bool> _connectGuest() async {
     try {
-      final preferences=await SharedPreferences.getInstance();
+      final preferences = await SharedPreferences.getInstance();
       GuestIdentity? guest;
-      if(_client.hasSession){
-        try { guest=await _client.currentGuest(); }
-        on ApiException catch(error){
-          if(error.status!=401) rethrow;
+      if (_client.hasSession) {
+        try {
+          guest = await _client.currentGuest();
+        } on ApiException catch (error) {
+          if (error.status != 401) rethrow;
           _client.restoreToken(null);
           await preferences.remove('guestSessionToken');
         }
       }
-      guest ??= await _client.createGuest(displayName:_user!.name,avatar:_user!.avatarSeed);
-      await preferences.setString('guestSessionToken',_client.token!);
-      if(_disposed) return false;
-      _identity=guest;
-      _client.userId=guest.id;
-      _user=AppUser(id:guest.id,name:guest.displayName,avatarSeed:guest.avatar);
-      identityError=null;
+      guest ??= await _client.createGuest(
+        displayName: _user!.name,
+        avatar: _user!.avatarSeed,
+      );
+      await preferences.setString('guestSessionToken', _client.token!);
+      if (_disposed) return false;
+      _identity = guest;
+      _client.userId = guest.id;
+      _user = AppUser(
+        id: guest.id,
+        name: guest.displayName,
+        avatarSeed: guest.avatar,
+      );
+      identityError = null;
       _socialTimer?.cancel();
-      _socialTimer=Timer.periodic(const Duration(seconds:20),(_)=>refreshNotifications());
+      _socialTimer = Timer.periodic(
+        const Duration(seconds: 20),
+        (_) => refreshNotifications(),
+      );
       unawaited(refreshNotifications());
       notifyListeners();
       return true;
-    } catch(error){
-      identityError=error.toString();
-      if(!_disposed) notifyListeners();
+    } catch (error) {
+      identityError = error.toString();
+      if (!_disposed) notifyListeners();
       return false;
     }
   }
 
   Future<void> refreshNotifications() async {
-    if(!await _ensureSession() || _away) return;
+    if (!await _ensureSession() || _away) return;
     try {
-      final feed=await _client.notifications();
-      final count=(feed['room_invites'] as List).length+(feed['friend_requests'] as List).length;
-      if(!_disposed && notifications!=count){notifications=count;notifyListeners();}
-    } catch(_) {}
+      final feed = await _client.notifications();
+      final count =
+          (feed['room_invites'] as List).length +
+          (feed['friend_requests'] as List).length;
+      if (!_disposed && notifications != count) {
+        notifications = count;
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   void setThemeMode(ThemeMode mode) {
@@ -380,8 +415,9 @@ class AppState extends ChangeNotifier {
         playing: false,
         expectedRevision: 0,
       );
-      room.playbackRevision=initial.revision;
-      if(!allowVoice) await _client.moderate(room.id,room.hostId,'end_voice');
+      room.playbackRevision = initial.revision;
+      if (!allowVoice)
+        await _client.moderate(room.id, room.hostId, 'end_voice');
       _rooms = [room, ..._rooms];
       notifyListeners();
       return room;
@@ -403,9 +439,28 @@ class AppState extends ChangeNotifier {
     if (_client.configured) {
       if (!await _ensureSession()) return null;
       try {
-        final invite=code.trim().split(RegExp('[?#]')).first.split('/').where((part)=>part.isNotEmpty).last.toUpperCase();
-        final preview=await _client.previewInvite(invite);
-        return Room(id:preview['room_id'],code:invite,name:preview['name'],hostId:preview['host_id'],video:VideoItem(id:'',title:preview['name'],channel:'Watchto',durationSec:0,posterSeed:invite));
+        final invite = code
+            .trim()
+            .split(RegExp('[?#]'))
+            .first
+            .split('/')
+            .where((part) => part.isNotEmpty)
+            .last
+            .toUpperCase();
+        final preview = await _client.previewInvite(invite);
+        return Room(
+          id: preview['room_id'],
+          code: invite,
+          name: preview['name'],
+          hostId: preview['host_id'],
+          video: VideoItem(
+            id: '',
+            title: preview['name'],
+            channel: 'Watchto',
+            durationSec: 0,
+            posterSeed: invite,
+          ),
+        );
       } catch (_) {
         return null;
       }
@@ -439,11 +494,17 @@ class AppState extends ChangeNotifier {
     final room = _activeRoom;
     final host = _user;
     if (!_solo || room == null || host == null || _creatingParty) return;
-    if(backendReady){
+    if (backendReady) {
       _creatingParty = true;
       final revision = sourceRevision;
       try {
-        final party=await createRoom(video:room.video,name:room.name,isPublic:false,locked:false,allowVoice:true);
+        final party = await createRoom(
+          video: room.video,
+          name: room.name,
+          isPublic: false,
+          locked: false,
+          allowVoice: true,
+        );
         if (_disposed || room != _activeRoom || revision != sourceRevision) {
           _rooms = _rooms.where((item) => item != party).toList();
           await _client.closeRoom(party.id);
@@ -456,13 +517,17 @@ class AppState extends ChangeNotifier {
         party.rate = room.rate;
         party.captionsOn = room.captionsOn;
         party.loopEnabled = room.loopEnabled;
-        party.positionSec=room.positionSec;
-        party.playing=room.playing;
+        party.positionSec = room.positionSec;
+        party.playing = room.playing;
         party.queue.addAll(room.queue);
         openRoom(party, preservePlayback: true);
         await _pushPlayback(party);
-      } catch(error){identityError=error.toString();if(!_disposed)notifyListeners();}
-      finally { _creatingParty = false; }
+      } catch (error) {
+        identityError = error.toString();
+        if (!_disposed) notifyListeners();
+      } finally {
+        _creatingParty = false;
+      }
       return;
     }
     _solo = false;
@@ -515,12 +580,15 @@ class AppState extends ChangeNotifier {
     _connection = ConnectionStatus.connected;
     if (!preservePlayback) _beginSource();
     _disconnect();
-    if(remote){
-      _connection=ConnectionStatus.connecting;
-      if(_identity!=null)media.attach(room.id);
+    if (remote) {
+      _connection = ConnectionStatus.connecting;
+      if (_identity != null) media.attach(room.id);
       _listen(room);
-      if(_identity==null) unawaited(_loadChat(room));
-      _heartbeat=Timer.periodic(const Duration(seconds:2),(_)=>_sync(room));
+      if (_identity == null) unawaited(_loadChat(room));
+      _heartbeat = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _sync(room),
+      );
     }
     if (resolver == null) _startTicker();
     _stopReaperIfIdle();
@@ -528,130 +596,266 @@ class AppState extends ChangeNotifier {
   }
 
   Future<Room> confirmJoin(Room preview) async {
-    if(!backendReady) return preview;
-    if(!await _ensureSession()) throw StateError('Service unavailable');
+    if (!backendReady) return preview;
+    if (!await _ensureSession()) throw StateError('Service unavailable');
     return admitted(await _client.joinRoom(preview.id));
   }
 
   Future<Room> admitted(ServerRoom server) async {
-    final playback=await _client.playback(server.id);
-    return Room(id:server.id,name:server.name,code:server.invite,hostId:server.hostId,
-      video:VideoItem(id:playback.videoId??'',title:server.name,channel:'Watchto',durationSec:0,posterSeed:playback.videoId??server.id,fromYouTube:true),
-      positionSec:playback.positionMs~/1000,playing:playback.playing,playbackRevision:playback.revision);
+    final playback = await _client.playback(server.id);
+    return Room(
+      id: server.id,
+      name: server.name,
+      code: server.invite,
+      hostId: server.hostId,
+      video: VideoItem(
+        id: playback.videoId ?? '',
+        title: server.name,
+        channel: 'Watchto',
+        durationSec: 0,
+        posterSeed: playback.videoId ?? server.id,
+        fromYouTube: true,
+      ),
+      positionSec: playback.positionMs ~/ 1000,
+      playing: playback.playing,
+      playbackRevision: playback.revision,
+    );
   }
 
-  Timer? _heartbeat,_retry;
-  int _attempts=0,_generation=0,_rosterRequest=0;
+  Timer? _heartbeat, _retry;
+  int _attempts = 0, _generation = 0, _rosterRequest = 0;
   int? _offset;
-  bool _away=false,_syncing=false;
-  void lifecycle(AppLifecycleState state){
-    if(state==AppLifecycleState.inactive || !backendReady || _identity==null) return;
-    _away=state!=AppLifecycleState.resumed;
-    unawaited((_away?_client.background():_client.foreground()).catchError((_){}));
-    final room=_activeRoom;
-    if(room!=null && remote) {
-      if(_away){unawaited(_client.reportHealth(room.id,'away').catchError((_){}));}
-      else {unawaited(_sync(room));_refreshRoster(room);}
+  bool _away = false, _syncing = false;
+  void lifecycle(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        !backendReady ||
+        _identity == null)
+      return;
+    _away = state != AppLifecycleState.resumed;
+    unawaited(
+      (_away ? _client.background() : _client.foreground()).catchError((_) {}),
+    );
+    final room = _activeRoom;
+    if (room != null && remote) {
+      if (_away) {
+        unawaited(_client.reportHealth(room.id, 'away').catchError((_) {}));
+      } else {
+        unawaited(_sync(room));
+        _refreshRoster(room);
+      }
     }
   }
-  void _disconnect(){
+
+  void _disconnect() {
     media.detach();
     _generation++;
     _rosterRequest++;
-    _retry?.cancel();_heartbeat?.cancel();
-    _events?.cancel();_events=null;
-    _attempts=0;_offset=null;_syncing=false;
+    _retry?.cancel();
+    _heartbeat?.cancel();
+    _events?.cancel();
+    _events = null;
+    _attempts = 0;
+    _offset = null;
+    _syncing = false;
   }
-  void _listen(Room room){
-    final generation=++_generation;
-    void retry(){
-      if(generation!=_generation || _activeRoom!=room || _disposed) return;
-      _connection=ConnectionStatus.reconnecting;
+
+  void _listen(Room room) {
+    final generation = ++_generation;
+    void retry() {
+      if (generation != _generation || _activeRoom != room || _disposed) return;
+      _connection = ConnectionStatus.reconnecting;
       _retry?.cancel();
-      _retry=Timer(Duration(seconds:1<<(_attempts++).clamp(0,4)),()async{
-        try {
-          await _client.joinRoom(room.id);
-          if(_activeRoom==room && generation==_generation) _listen(room);
-        } on ApiException catch(error){
-          if(generation!=_generation) return;
-          if([401,403,404].contains(error.status)){
-            _disconnect();_activeRoom=null;_ticker?.cancel();_rooms=_rooms.where((item)=>item.id!=room.id).toList();
-            notifyListeners();
-          }else{retry();}
-        } catch(_){retry();}
-      });
+      _retry = Timer(
+        Duration(seconds: 1 << (_attempts++).clamp(0, 4)),
+        () async {
+          try {
+            await _client.joinRoom(room.id);
+            if (_activeRoom == room && generation == _generation) _listen(room);
+          } on ApiException catch (error) {
+            if (generation != _generation) return;
+            if ([401, 403, 404].contains(error.status)) {
+              _disconnect();
+              _activeRoom = null;
+              _ticker?.cancel();
+              _rooms = _rooms.where((item) => item.id != room.id).toList();
+              notifyListeners();
+            } else {
+              retry();
+            }
+          } catch (_) {
+            retry();
+          }
+        },
+      );
       notifyListeners();
     }
-    _events=_client.watchRoom(room.id).listen((event){if(generation==_generation)_onRoomEvent(room,event);},onError:(_)=>retry(),onDone:retry,cancelOnError:true);
+
+    _events = _client
+        .watchRoom(room.id)
+        .listen(
+          (event) {
+            if (generation == _generation) _onRoomEvent(room, event);
+          },
+          onError: (_) => retry(),
+          onDone: retry,
+          cancelOnError: true,
+        );
   }
+
   Future<void> _sync(Room room) async {
-    if(_syncing || _away || _identity==null || _connection!=ConnectionStatus.connected) return;
-    final generation=_generation;
-    _syncing=true;
+    if (_syncing ||
+        _away ||
+        _identity == null ||
+        _connection != ConnectionStatus.connected)
+      return;
+    final generation = _generation;
+    _syncing = true;
     try {
-      final start=DateTime.now().millisecondsSinceEpoch;
-      final results=await Future.wait([_client.playback(room.id),_client.reportHealth(room.id,buffering?'buffering':'ready')]);
-      if(generation!=_generation || _activeRoom!=room || _away) return;
-      final snapshot=results.first as PlaybackState;
-      final end=DateTime.now().millisecondsSinceEpoch;
-      _offset=snapshot.serverTimeMs-((end+start)~/2);
-      _applyPlayback(room,snapshot);
-    } catch(_) {
-      if(generation==_generation && _activeRoom==room){_events?.cancel();_listen(room);}
-    } finally { _syncing=false; }
+      final start = DateTime.now().millisecondsSinceEpoch;
+      final results = await Future.wait([
+        _client.playback(room.id),
+        _client.reportHealth(room.id, buffering ? 'buffering' : 'ready'),
+      ]);
+      if (generation != _generation || _activeRoom != room || _away) return;
+      final snapshot = results.first as PlaybackState;
+      final end = DateTime.now().millisecondsSinceEpoch;
+      _offset = snapshot.serverTimeMs - ((end + start) ~/ 2);
+      _applyPlayback(room, snapshot);
+    } catch (_) {
+      if (generation == _generation && _activeRoom == room) {
+        _events?.cancel();
+        _listen(room);
+      }
+    } finally {
+      _syncing = false;
+    }
   }
-  void _applyPlayback(Room room,PlaybackState snapshot){
-    if(snapshot.revision<room.playbackRevision || _away) return;
-    final revised=snapshot.revision!=room.playbackRevision;
-    room.playbackRevision=snapshot.revision;
-    if(isHost && _sending>0) return;
-    final video=snapshot.videoId;
-    if(video==null) return;
-    final changed=room.video.id!=video;
-    if(changed){
-      room.video=VideoItem(id:video,title:room.name,channel:'Watchto',durationSec:0,posterSeed:video,fromYouTube:true);
-      room.availableQualities=const [];
+
+  void _applyPlayback(Room room, PlaybackState snapshot) {
+    if (snapshot.revision < room.playbackRevision || _away) return;
+    final revised = snapshot.revision != room.playbackRevision;
+    room.playbackRevision = snapshot.revision;
+    if (isHost && _sending > 0) return;
+    final video = snapshot.videoId;
+    if (video == null) return;
+    final changed = room.video.id != video;
+    if (changed) {
+      room.video = VideoItem(
+        id: video,
+        title: room.name,
+        channel: 'Watchto',
+        durationSec: 0,
+        posterSeed: video,
+        fromYouTube: true,
+      );
+      room.availableQualities = const [];
       _beginSource();
     }
-    final elapsed=snapshot.playing && _offset!=null ? (DateTime.now().millisecondsSinceEpoch+_offset!-snapshot.serverTimeMs).clamp(0,10000) : 0;
-    final seconds=(snapshot.positionMs+elapsed)~/1000;
-    final seek=changed || (seconds-room.positionSec).abs()>(revised||!snapshot.playing?0:1);
-    if(seek){room.positionSec=seconds;seekRevision++;}
-    if(seek || room.playing!=snapshot.playing){room.playing=snapshot.playing;notifyListeners();}
-  }
-  void _trim(Room room){if(room.messages.length>130)room.messages.removeRange(0,room.messages.length-130);}
-  void _system(Room room,String text){
-    if(_activeRoom!=room) return;
-    room.messages.add(ChatMessage(id:'notice-${_client.newMessageId()}',authorId:'',authorName:'Watchto',avatarSeed:'orbit',text:text,time:DateTime.now(),isSystem:true));
-    _trim(room);notifyListeners();
-  }
-  Future<void> _roster(Room room,{bool announce=false}) async {
-    final request=++_rosterRequest;
-    final snapshot=await _client.roster(room.id);
-    if(request!=_rosterRequest || _activeRoom!=room) return;
-    final old={for(final member in room.participants) member.id:member.name};
-    final sharing=room.sharing;
-    final host=room.hostId;
-    room.hostId=snapshot['host_id'];
-    room.allowVoice=snapshot['allow_voice'];
-    room.sharing=snapshot['sharing']['status'];
-    room.participants.clear();
-    for(final data in snapshot['members'] as List){
-      final person=Participant(id:data['id'],name:data['display_name'],avatarSeed:data['avatar'],role:data['id']==room.hostId?Role.host:data['leader']?Role.leader:Role.member,isYou:data['id']==_identity?.id,voiceState:data['muted']?VoiceState.muted:VoiceState.live,speaking:data['speaking'])..blocked=data['blocked']..online=data['online'];
-      room.participants.add(person);
-      if(old.remove(person.id)==null && announce) _system(room,'${person.name} joined');
+    final elapsed = snapshot.playing && _offset != null
+        ? (DateTime.now().millisecondsSinceEpoch +
+                  _offset! -
+                  snapshot.serverTimeMs)
+              .clamp(0, 10000)
+        : 0;
+    final seconds = (snapshot.positionMs + elapsed) ~/ 1000;
+    final seek =
+        changed ||
+        (seconds - room.positionSec).abs() >
+            (revised || !snapshot.playing ? 0 : 1);
+    if (seek) {
+      room.positionSec = seconds;
+      seekRevision++;
     }
-    if(!room.allowVoice){media.stopVoice();}else if(self?.blocked==true && media.mic){media.mute();}
-    if(media.publishing && !isHost || media.viewing && room.sharing=='stopped'){unawaited(media.stopVideo(signal:false));}
-    if(!isHost && room.sharing!='stopped' && !media.viewing){unawaited(media.video(false));}
-    if(announce){
-      for(final name in old.values){_system(room,'$name left');}
-      if(sharing!=room.sharing) _system(room,'Screen sharing: ${room.sharing}');
-      if(host!=room.hostId) _system(room,'${room.host?.name} is now host');
+    if (seek || room.playing != snapshot.playing) {
+      room.playing = snapshot.playing;
+      notifyListeners();
+    }
+  }
+
+  void _trim(Room room) {
+    if (room.messages.length > 130)
+      room.messages.removeRange(0, room.messages.length - 130);
+  }
+
+  void _system(Room room, String text) {
+    if (_activeRoom != room) return;
+    room.messages.add(
+      ChatMessage(
+        id: 'notice-${_client.newMessageId()}',
+        authorId: '',
+        authorName: 'Watchto',
+        avatarSeed: 'orbit',
+        text: text,
+        time: DateTime.now(),
+        isSystem: true,
+      ),
+    );
+    _trim(room);
+    notifyListeners();
+  }
+
+  Future<void> _roster(Room room, {bool announce = false}) async {
+    final request = ++_rosterRequest;
+    final snapshot = await _client.roster(room.id);
+    if (request != _rosterRequest || _activeRoom != room) return;
+    final old = {
+      for (final member in room.participants) member.id: member.name,
+    };
+    final sharing = room.sharing;
+    final host = room.hostId;
+    room.hostId = snapshot['host_id'];
+    room.allowVoice = snapshot['allow_voice'];
+    room.sharing = snapshot['sharing']['status'];
+    room.participants.clear();
+    for (final data in snapshot['members'] as List) {
+      final person =
+          Participant(
+              id: data['id'],
+              name: data['display_name'],
+              avatarSeed: data['avatar'],
+              role: data['id'] == room.hostId
+                  ? Role.host
+                  : data['leader']
+                  ? Role.leader
+                  : Role.member,
+              isYou: data['id'] == _identity?.id,
+              voiceState: data['muted'] ? VoiceState.muted : VoiceState.live,
+              speaking: data['speaking'],
+            )
+            ..blocked = data['blocked']
+            ..online = data['online'];
+      room.participants.add(person);
+      if (old.remove(person.id) == null && announce)
+        _system(room, '${person.name} joined');
+    }
+    if (!room.allowVoice) {
+      media.stopVoice();
+    } else if (self?.blocked == true && media.mic) {
+      media.mute();
+    }
+    if (media.publishing && !isHost ||
+        media.viewing && room.sharing == 'stopped') {
+      unawaited(media.stopVideo(signal: false));
+    }
+    if (!isHost && room.sharing != 'stopped' && !media.viewing) {
+      unawaited(media.video(false));
+    }
+    if (announce) {
+      for (final name in old.values) {
+        _system(room, '$name left');
+      }
+      if (sharing != room.sharing)
+        _system(room, 'Screen sharing: ${room.sharing}');
+      if (host != room.hostId) _system(room, '${room.host?.name} is now host');
     }
     notifyListeners();
   }
-  void _refreshRoster(Room room,{bool announce=false})=>unawaited(_roster(room,announce:announce).catchError((_){if(room==_activeRoom)_connection=ConnectionStatus.reconnecting;}));
+
+  void _refreshRoster(Room room, {bool announce = false}) => unawaited(
+    _roster(room, announce: announce).catchError((_) {
+      if (room == _activeRoom) _connection = ConnectionStatus.reconnecting;
+    }),
+  );
 
   void _onRoomEvent(Room room, Map<String, dynamic> event) {
     if (_activeRoom != room) return;
@@ -661,18 +865,19 @@ class AppState extends ChangeNotifier {
         final message = _chatFromServer(
           ServerChat.fromJson(data as Map<String, dynamic>),
           room.messages,
+          showBarrage: true,
         );
         if (room.messages.any((item) => item.id == message.id)) return;
-        room.messages.removeWhere((item)=>item.id=='pending-${message.id}');
+        room.messages.removeWhere((item) => item.id == 'pending-${message.id}');
         room.messages.add(message);
-        if(!message.isOwn) room.unread++;
+        if (!message.isOwn) room.unread++;
         _trim(room);
         notifyListeners();
         break;
       case 'connected':
       case 'resync_required':
-        _attempts=0;
-        _connection=ConnectionStatus.connected;
+        _attempts = 0;
+        _connection = ConnectionStatus.connected;
         unawaited(_loadChat(room));
         _refreshRoster(room);
         unawaited(_sync(room));
@@ -682,13 +887,17 @@ class AppState extends ChangeNotifier {
       case 'participant_left':
       case 'roster_changed':
       case 'sharing_changed':
-        _refreshRoster(room,announce:true);
+        _refreshRoster(room, announce: true);
         break;
       case 'voice_state_changed':
-        final person=room.participants.where((person)=>person.id==data['identity_id']).firstOrNull;
-        if(person!=null){
-          person.voiceState=data['muted']?VoiceState.muted:VoiceState.live;
-          person.speaking=data['speaking'];
+        final person = room.participants
+            .where((person) => person.id == data['identity_id'])
+            .firstOrNull;
+        if (person != null) {
+          person.voiceState = data['muted']
+              ? VoiceState.muted
+              : VoiceState.live;
+          person.speaking = data['speaking'];
           notifyListeners();
         }
         break;
@@ -697,9 +906,17 @@ class AppState extends ChangeNotifier {
         final actor = data['identity_id'];
         final emoji = data['emoji'];
         final target = data['message_id'];
-        if(target==null && emoji is String && actor!=_identity?.id){floating.add(emoji);return;}
-        if (actor is! String || actor.isEmpty || actor == (_identity?.id ?? self?.id ?? 'you') ||
-            emoji is! String || emoji.isEmpty || target is! String) return;
+        if (target == null && emoji is String && actor != _identity?.id) {
+          floating.add(emoji);
+          return;
+        }
+        if (actor is! String ||
+            actor.isEmpty ||
+            actor == (_identity?.id ?? self?.id ?? 'you') ||
+            emoji is! String ||
+            emoji.isEmpty ||
+            target is! String)
+          return;
         final index = room.messages.indexWhere((item) => item.id == target);
         if (index < 0 || room.messages[index].isSystem) return;
         _toggleActor(room.messages[index], emoji, actor);
@@ -707,7 +924,7 @@ class AppState extends ChangeNotifier {
         break;
       case 'playback':
         final state = PlaybackState.fromJson(data as Map<String, dynamic>);
-        _applyPlayback(room,state);
+        _applyPlayback(room, state);
         break;
     }
   }
@@ -722,8 +939,9 @@ class AppState extends ChangeNotifier {
           : _client.leaveRoom(room.id);
       unawaited(request.catchError((_) {}));
     }
-    if(room!=null && remote && isHost){ _rooms=_rooms.where((item)=>item.id!=room.id).toList(); }
-    else if (room != null && !_solo) {
+    if (room != null && remote && isHost) {
+      _rooms = _rooms.where((item) => item.id != room.id).toList();
+    } else if (room != null && !_solo) {
       room.emptySince = DateTime.now();
       room.playing = false;
       _ensureListed(room);
@@ -981,7 +1199,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> toggleReaction(ChatMessage message, String emoji) async {
     final room = _activeRoom;
-    if (room == null || message.isSystem || !room.messages.contains(message)) return;
+    if (room == null || message.isSystem || !room.messages.contains(message))
+      return;
     final author = self?.id ?? 'you';
     _toggleActor(message, emoji, author);
     notifyListeners();
@@ -1021,28 +1240,39 @@ class AppState extends ChangeNotifier {
         replyTo: replyTo,
         time: DateTime.now(),
         isOwn: true,
+        showBarrage: true,
       ),
     );
     notifyListeners();
     if (resolver == null && room.participants.length > 1) _maybeAutoReply();
   }
 
-  Future<void> _commands=Future.value();
-  int _sending=0;
+  Future<void> _commands = Future.value();
+  int _sending = 0;
   Future<void> _pushPlayback(Room room) {
-    if (!remote || !isHost || room.video.id.length!=11) return Future.value();
-    final video=room.video.id;
-    final position=room.positionSec;
-    final playing=room.playing;
+    if (!remote || !isHost || room.video.id.length != 11) return Future.value();
+    final video = room.video.id;
+    final position = room.positionSec;
+    final playing = room.playing;
     _sending++;
-    return _commands=_commands.then((_) async {
+    return _commands = _commands.then((_) async {
       try {
-        if(room!=_activeRoom || !isHost) return;
-        final result=await _client.commandPlayback(room.id,videoId:video,positionMs:position*1000,playing:playing,expectedRevision:room.playbackRevision);
-        if(result.revision>=room.playbackRevision) room.playbackRevision=result.revision;
-      } catch(_) {
-        if(room==_activeRoom) _system(room,'Playback change not confirmed. Resyncing…');
-      } finally { _sending--; }
+        if (room != _activeRoom || !isHost) return;
+        final result = await _client.commandPlayback(
+          room.id,
+          videoId: video,
+          positionMs: position * 1000,
+          playing: playing,
+          expectedRevision: room.playbackRevision,
+        );
+        if (result.revision >= room.playbackRevision)
+          room.playbackRevision = result.revision;
+      } catch (_) {
+        if (room == _activeRoom)
+          _system(room, 'Playback change not confirmed. Resyncing…');
+      } finally {
+        _sending--;
+      }
     });
   }
 
@@ -1055,23 +1285,39 @@ class AppState extends ChangeNotifier {
       for (final message in messages) {
         final restored = _chatFromServer(message, merged.values);
         final existing = current.remove(message.id);
-        if (existing != null && _identity==null) restored.reactions.addAll(existing.reactions);
+        if (existing != null && _identity == null)
+          restored.reactions.addAll(existing.reactions);
         current.remove('pending-${message.id}');
         merged[message.id] = restored;
       }
       room.messages
         ..clear()
         ..addAll(merged.values)
-        ..addAll(current.values.where((item)=>item.isSystem || item.id.startsWith('pending-') || item.time.isAfter(messages.lastOrNull?.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0))));
-      room.messages.sort((first,second)=>first.time.compareTo(second.time));
+        ..addAll(
+          current.values.where(
+            (item) =>
+                item.isSystem ||
+                item.id.startsWith('pending-') ||
+                item.time.isAfter(
+                  messages.lastOrNull?.createdAt ??
+                      DateTime.fromMillisecondsSinceEpoch(0),
+                ),
+          ),
+        );
+      room.messages.sort((first, second) => first.time.compareTo(second.time));
       _trim(room);
       notifyListeners();
     } catch (_) {}
   }
 
-  ChatMessage _chatFromServer(ServerChat message, Iterable<ChatMessage> previous) => ChatMessage(
-    replyTo: message.replyTo == null ? null :
-        previous.where((item) => item.id == message.replyTo).firstOrNull,
+  ChatMessage _chatFromServer(
+    ServerChat message,
+    Iterable<ChatMessage> previous, {
+    bool showBarrage = false,
+  }) => ChatMessage(
+    replyTo: message.replyTo == null
+        ? null
+        : previous.where((item) => item.id == message.replyTo).firstOrNull,
     id: message.id,
     authorId: message.senderId,
     authorName: message.senderName,
@@ -1079,6 +1325,7 @@ class AppState extends ChangeNotifier {
     text: message.body,
     time: message.createdAt.toLocal(),
     isOwn: message.senderId == _identity?.id,
+    showBarrage: showBarrage,
   )..reactions.addAll(message.reactions);
 
   Future<void> _sendMessage(
@@ -1086,7 +1333,7 @@ class AppState extends ChangeNotifier {
     String text,
     ChatMessage? replyTo,
   ) async {
-    final messageId=_client.newMessageId();
+    final messageId = _client.newMessageId();
     final pending = ChatMessage(
       id: 'pending-$messageId',
       authorId: _identity?.id ?? 'you',
@@ -1096,23 +1343,31 @@ class AppState extends ChangeNotifier {
       replyTo: replyTo,
       time: DateTime.now(),
       isOwn: true,
+      showBarrage: true,
     );
     room.messages.add(pending);
     notifyListeners();
     try {
       final sent = await _client.sendChat(
         room.id,
-        messageId:messageId,
+        messageId: messageId,
         body: text,
         replyTo: replyTo?.id,
       );
       if (_activeRoom == room) {
         final index = room.messages.indexOf(pending);
-        if (index >= 0) room.messages[index] = _chatFromServer(sent, room.messages);
+        if (index >= 0) {
+          room.messages[index] = _chatFromServer(
+            sent,
+            room.messages,
+            showBarrage: true,
+          );
+        }
         notifyListeners();
       }
     } catch (_) {
-      if(_activeRoom==room && room.messages.remove(pending)) _system(room,'Message not confirmed. Check connection.');
+      if (_activeRoom == room && room.messages.remove(pending))
+        _system(room, 'Message not confirmed. Check connection.');
     }
   }
 
@@ -1130,6 +1385,7 @@ class AppState extends ChangeNotifier {
           avatarSeed: host?.avatarSeed ?? 'aarav',
           text: 'haha yes 😄',
           time: DateTime.now(),
+          showBarrage: true,
         ),
       );
       notifyListeners();
@@ -1140,7 +1396,11 @@ class AppState extends ChangeNotifier {
   void toggleSelfMute() {
     final me = self;
     if (me == null) return;
-    if(remote){if(me.blocked==false && _activeRoom!.allowVoice) unawaited(media.toggleMic());return;}
+    if (remote) {
+      if (me.blocked == false && _activeRoom!.allowVoice)
+        unawaited(media.toggleMic());
+      return;
+    }
     me.voiceState =
         me.voiceState == VoiceState.muted ||
             me.voiceState == VoiceState.deafened
@@ -1151,7 +1411,10 @@ class AppState extends ChangeNotifier {
   }
 
   void toggleSelfDeafen() {
-    if(remote){if(_activeRoom?.allowVoice==true)unawaited(media.toggleSpeaker());return;}
+    if (remote) {
+      if (_activeRoom?.allowVoice == true) unawaited(media.toggleSpeaker());
+      return;
+    }
     final me = self;
     if (me == null) return;
     me.voiceState = me.voiceState == VoiceState.deafened
@@ -1175,33 +1438,48 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> moderate(String id,String action) async {
-    final room=_activeRoom;
-    if(room==null || !canManage) return;
-    if(remote){
-      await _client.moderate(room.id,id,action);
+  Future<void> moderate(String id, String action) async {
+    final room = _activeRoom;
+    if (room == null || !canManage) return;
+    if (remote) {
+      await _client.moderate(room.id, id, action);
       await _roster(room);
       return;
     }
-    final target=room.participants.firstWhere((person)=>person.id==id);
-    switch(action){
+    final target = room.participants.firstWhere((person) => person.id == id);
+    switch (action) {
       case 'transfer':
-        room.host?.role=Role.member;
-        room.hostId=id;
-        target.role=Role.host;
-      case 'promote': target.role=Role.leader;
-      case 'demote': target.role=Role.member;
-      case 'remove': room.participants.remove(target);
-      case 'release': target.blocked=false;
-      case 'mute': case 'mute_all':
-        for(final person in room.participants.where((person)=>!person.isYou && (action=='mute_all'||person==target))){person.blocked=true;person.voiceState=VoiceState.muted;person.speaking=false;}
-      case 'end_voice': room.allowVoice=false;
-      case 'enable_voice': room.allowVoice=true;
+        room.host?.role = Role.member;
+        room.hostId = id;
+        target.role = Role.host;
+      case 'promote':
+        target.role = Role.leader;
+      case 'demote':
+        target.role = Role.member;
+      case 'remove':
+        room.participants.remove(target);
+      case 'release':
+        target.blocked = false;
+      case 'mute':
+      case 'mute_all':
+        for (final person in room.participants.where(
+          (person) =>
+              !person.isYou && (action == 'mute_all' || person == target),
+        )) {
+          person.blocked = true;
+          person.voiceState = VoiceState.muted;
+          person.speaking = false;
+        }
+      case 'end_voice':
+        room.allowVoice = false;
+      case 'enable_voice':
+        room.allowVoice = true;
     }
     notifyListeners();
   }
-  void removeParticipant(String id) => unawaited(moderate(id,'remove'));
-  void transferHost(String id) => unawaited(moderate(id,'transfer'));
+
+  void removeParticipant(String id) => unawaited(moderate(id, 'remove'));
+  void transferHost(String id) => unawaited(moderate(id, 'transfer'));
 
   void toggleChat() {
     chatOpen = !chatOpen;
@@ -1219,7 +1497,10 @@ class AppState extends ChangeNotifier {
   }
 
   void setAllowVoice(bool allow) {
-    if(remote && isHost){unawaited(moderate(_user!.id,allow?'enable_voice':'end_voice'));return;}
+    if (remote && isHost) {
+      unawaited(moderate(_user!.id, allow ? 'enable_voice' : 'end_voice'));
+      return;
+    }
     _activeRoom?.allowVoice = allow;
     notifyListeners();
   }
@@ -1248,7 +1529,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
-    _disposed=true;
+    _disposed = true;
     floating.close();
     _socialTimer?.cancel();
     _disconnect();

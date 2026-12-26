@@ -8,6 +8,7 @@ use tokio::sync::watch;
 
 const BLOCK_SIZE: u64 = 1024 * 1024;
 const LOADING_FAILED: c_int = -13;
+const MEDIA_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 static FAILURES: Mutex<Vec<(usize, u16)>> = Mutex::new(Vec::new());
 
 #[no_mangle]
@@ -85,6 +86,7 @@ impl Reader {
             .get_or_init(|| {
                 Client::builder()
                     .timeout(Duration::from_secs(10))
+                    .user_agent(MEDIA_USER_AGENT)
                     .referer(false)
                     .redirect(reqwest::redirect::Policy::custom(|attempt| {
                         if attempt.previous().len() <= 4 && media_endpoint(attempt.url()) {

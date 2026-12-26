@@ -39,7 +39,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     });
     if (query.trim().isEmpty) return;
     final state = AppScope.of(context);
-    _debounce = Timer(const Duration(milliseconds: 300), () async {
+    _debounce = Timer(const Duration(milliseconds: 200), () async {
       final results = await state.searchVideos(query);
       if (!mounted || request != _request) return;
       setState(() {

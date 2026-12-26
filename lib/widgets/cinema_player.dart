@@ -464,7 +464,9 @@ class _FlyingChatState extends State<_FlyingChat> {
     }
     while (_seen < messages.length) {
       final message = messages[_seen++];
-      if (!message.isSystem && _pending.length < 6) _pending.add(message);
+      if (message.showBarrage && !message.isSystem && _pending.length < 6) {
+        _pending.add(message);
+      }
     }
   }
 

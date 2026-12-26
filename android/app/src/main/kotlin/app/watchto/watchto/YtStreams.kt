@@ -10,6 +10,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
+import java.util.Locale
 
 /**
  * Native YouTube resolution built on NewPipeExtractor — the same extractor the
@@ -21,7 +22,10 @@ object YtStreams {
 
     private data class Entry(val at: Long, val data: Map<String, Any?>)
     private val cache = LinkedHashMap<String, Entry>()
+    private data class SearchEntry(val at: Long, val data: List<Map<String, Any?>>)
+    private val searchCache = LinkedHashMap<String, SearchEntry>()
     private const val TTL = 4 * 3600_000L
+    private const val SEARCH_TTL = 45_000L
 
     private fun best(list: List<Image>?): String? =
         list?.maxByOrNull { it.height }?.url
@@ -195,10 +199,18 @@ object YtStreams {
     }
 
     fun search(query: String, trending: Boolean): List<Map<String, Any?>> {
-        val q = if (trending || query.isBlank()) "trending videos" else query
+        val q = if (trending || query.isBlank()) "trending videos" else query.trim()
+        val key = q.lowercase(Locale.ROOT)
+        synchronized(searchCache) {
+            val entry = searchCache[key]
+            if (entry != null && System.currentTimeMillis() - entry.at < SEARCH_TTL) {
+                return entry.data
+            }
+            if (entry != null) searchCache.remove(key)
+        }
         val handler = yt.searchQHFactory.fromQuery(q, listOf("videos"), "")
         val info = SearchInfo.getInfo(yt, handler)
-        return info.relatedItems.mapNotNull { item ->
+        val results = info.relatedItems.mapNotNull { item ->
             if (item !is StreamInfoItem) return@mapNotNull null
             linkedMapOf<String, Any?>(
                 "id" to item.url.substringAfter("v=").substringBefore("&"),
@@ -210,5 +222,10 @@ object YtStreams {
                 "fromYoutube" to true,
             )
         }
+        synchronized(searchCache) {
+            searchCache[key] = SearchEntry(System.currentTimeMillis(), results)
+            while (searchCache.size > 32) searchCache.remove(searchCache.keys.first())
+        }
+        return results
     }
 }

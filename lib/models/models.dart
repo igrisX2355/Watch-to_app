@@ -184,6 +184,7 @@ class ChatMessage {
     required this.time,
     this.isSystem = false,
     this.isOwn = false,
+    this.showBarrage = false,
     this.replyTo,
   });
 
@@ -195,6 +196,7 @@ class ChatMessage {
   final DateTime time;
   final bool isSystem;
   final bool isOwn;
+  final bool showBarrage;
   final ChatMessage? replyTo;
   final Map<String, Set<String>> reactions = {};
 }

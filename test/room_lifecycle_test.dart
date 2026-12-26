@@ -18,36 +18,65 @@ class _ChatFixture extends FrameworkClient {
   Stream<Map<String, dynamic>> watchRoom(String roomId) => events.stream;
 
   @override
-  Future<void> react(String roomId, {String? messageId, required String emoji}) async {
+  Future<void> react(
+    String roomId, {
+    String? messageId,
+    required String emoji,
+  }) async {
     if (rejectReaction) throw StateError('Rejected');
   }
 }
 
 void main() {
-  VideoItem vid(String id) => VideoItem(id: id, title: 'Video $id', channel: 'c', durationSec: 100, posterSeed: id);
+  VideoItem vid(String id) => VideoItem(
+    id: id,
+    title: 'Video $id',
+    channel: 'c',
+    durationSec: 100,
+    posterSeed: id,
+  );
 
-  testWidgets('chat restores quotes and ignores local reaction echoes', (tester) async {
+  testWidgets('chat restores quotes and ignores local reaction echoes', (
+    tester,
+  ) async {
     final client = _ChatFixture();
     addTearDown(client.events.close);
     final state = AppState(client: client);
     addTearDown(state.dispose);
-    final room = Room(id: 'room', code: 'DEMO', name: 'Room', hostId: 'you', video: vid('first'));
+    final room = Room(
+      id: 'room',
+      code: 'DEMO',
+      name: 'Room',
+      hostId: 'you',
+      video: vid('first'),
+    );
     state.openRoom(room);
     Map<String, dynamic> chat(String id, [String? parent]) => {
-      'id': id, 'sender_id': 'guest', 'sender_name': 'Guest', 'sender_avatar': 'seed',
-      'body': id, 'created_at': '2026-12-26T00:00:00Z', 'reply_to': parent,
+      'id': id,
+      'sender_id': 'guest',
+      'sender_name': 'Guest',
+      'sender_avatar': 'seed',
+      'body': id,
+      'created_at': '2026-12-26T00:00:00Z',
+      'reply_to': parent,
     };
-    client.history.complete([ServerChat.fromJson(chat('original')), ServerChat.fromJson(chat('reply', 'original'))]);
+    client.history.complete([
+      ServerChat.fromJson(chat('original')),
+      ServerChat.fromJson(chat('reply', 'original')),
+    ]);
     await tester.pump();
     final original = room.messages.first;
+    expect(room.messages.every((message) => !message.showBarrage), isTrue);
     expect(room.messages.last.replyTo, same(original));
     client.events.add({'type': 'chat', 'data': chat('live', 'original')});
     await tester.pump();
     expect(room.messages.last.text, 'live');
+    expect(room.messages.last.showBarrage, isTrue);
     expect(room.messages.last.replyTo, same(original));
-    void react(String actor) => client.events.add({'type': 'reaction', 'data': {
-      'identity_id': actor, 'emoji': '💜', 'message_id': 'original',
-    }});
+    void react(String actor) => client.events.add({
+      'type': 'reaction',
+      'data': {'identity_id': actor, 'emoji': '💜', 'message_id': 'original'},
+    });
     state.toggleReaction(original, '💜');
     react('you');
     react('guest');
@@ -58,15 +87,29 @@ void main() {
     expect(original.reactions['💜'], {'you'});
   });
 
-  testWidgets('rejected toggles undo only local changes and clear notice', (tester) async {
+  testWidgets('rejected toggles undo only local changes and clear notice', (
+    tester,
+  ) async {
     final client = _ChatFixture()..rejectReaction = true;
     addTearDown(client.events.close);
     final state = AppState(client: client);
     addTearDown(state.dispose);
-    final room = Room(id: 'room', code: 'DEMO', name: 'Room', hostId: 'you', video: vid('first'));
+    final room = Room(
+      id: 'room',
+      code: 'DEMO',
+      name: 'Room',
+      hostId: 'you',
+      video: vid('first'),
+    );
     state.openRoom(room);
-    final message = ChatMessage(id: 'original', authorId: 'guest', authorName: 'Guest',
-        avatarSeed: 'seed', text: 'hello', time: DateTime.now());
+    final message = ChatMessage(
+      id: 'original',
+      authorId: 'guest',
+      authorName: 'Guest',
+      avatarSeed: 'seed',
+      text: 'hello',
+      time: DateTime.now(),
+    );
     room.messages.add(message);
     message.reactions['💜'] = {'guest'};
     final add = state.toggleReaction(message, '💜');
@@ -81,11 +124,19 @@ void main() {
     expect(state.reactionFailed, isFalse);
   });
 
-  testWidgets('mock playback pauses, resumes and advances the queue', (tester) async {
+  testWidgets('mock playback pauses, resumes and advances the queue', (
+    tester,
+  ) async {
     final state = AppState();
     addTearDown(state.dispose);
     state.setDisplayName('Host');
-    final room = Room(id: 'room', code: 'DEMO', name: 'Room', hostId: 'you', video: vid('first'));
+    final room = Room(
+      id: 'room',
+      code: 'DEMO',
+      name: 'Room',
+      hostId: 'you',
+      video: vid('first'),
+    );
     state.openRoom(room);
     expect(state.enqueueVideo(vid('last')), isTrue);
     expect(state.enqueueVideo(vid('next'), next: true), isTrue);
@@ -112,7 +163,13 @@ void main() {
     final state = AppState();
     addTearDown(state.dispose);
     state.setDisplayName('Meera');
-    final room = Room(id: 'room', code: 'DEMO', name: 'Room', hostId: 'host', video: vid('first'));
+    final room = Room(
+      id: 'room',
+      code: 'DEMO',
+      name: 'Room',
+      hostId: 'host',
+      video: vid('first'),
+    );
     state.openRoom(room);
     expect(await state.searchVideos('dune'), isNotEmpty);
     expect(state.enqueueVideo(vid('next')), isFalse);
@@ -127,7 +184,13 @@ void main() {
     addTearDown(state.dispose);
     state.setDisplayName('Host');
 
-    final room = await state.createRoom(video: vid('a'), name: 'Room', isPublic: true, locked: false, allowVoice: true);
+    final room = await state.createRoom(
+      video: vid('a'),
+      name: 'Room',
+      isPublic: true,
+      locked: false,
+      allowVoice: true,
+    );
     state.openRoom(room);
     expect(state.isHost, true);
 
@@ -151,14 +214,24 @@ void main() {
     addTearDown(state.dispose);
     state.setDisplayName('Host');
 
-    final room = await state.createRoom(video: vid('a'), name: 'Room', isPublic: true, locked: false, allowVoice: true);
+    final room = await state.createRoom(
+      video: vid('a'),
+      name: 'Room',
+      isPublic: true,
+      locked: false,
+      allowVoice: true,
+    );
     state.openRoom(room);
     expect(room.isDormant, false);
 
     state.leaveRoom();
     expect(state.activeRoom, isNull);
     expect(room.isDormant, true);
-    expect(state.rooms.any((r) => r.id == room.id), true, reason: 'dormant room stays listed');
+    expect(
+      state.rooms.any((r) => r.id == room.id),
+      true,
+      reason: 'dormant room stays listed',
+    );
     expect(room.timeToClose.inMinutes, greaterThanOrEqualTo(14));
 
     state.openRoom(room);
