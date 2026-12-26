@@ -1,0 +1,102 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'theme/app_theme.dart';
+import 'theme/tokens.dart';
+import 'widgets/ambient_background.dart';
+import 'widgets/wordmark.dart';
+import 'state/app_state.dart';
+import 'services/yt_service.dart';
+import 'screens/welcome_screen.dart';
+import 'screens/app_shell.dart';
+
+class WatchtoApp extends StatefulWidget {
+  const WatchtoApp({super.key, this.youtube});
+  final YtService? youtube;
+  @override
+  State<WatchtoApp> createState() => _WatchtoAppState();
+}
+
+class _WatchtoAppState extends State<WatchtoApp> {
+  late final AppState _state = AppState(youtube: widget.youtube);
+  bool _loaded = false;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle=AppLifecycleListener(onStateChange:_state.lifecycle);
+    _restore();
+    _state.addListener(_updateTheme);
+  }
+
+  ThemeMode _theme = ThemeMode.dark;
+
+  void _updateTheme() {
+    if (_theme != _state.themeMode) setState(() => _theme = _state.themeMode);
+  }
+
+  Future<void> _restore() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (mounted) _state.restoreProfile(preferences);
+    } catch (_) {
+      if (!mounted) return;
+    }
+    if (mounted) setState(() => _loaded = true);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppScope(
+      state: _state,
+      child: MaterialApp(
+        title: 'Watchto',
+        themeAnimationDuration: Duration.zero,
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: _theme,
+        home: _loaded
+            ? const _RootView()
+            : const Scaffold(
+                body: AmbientBackground(
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Wordmark(size: 28),
+                        SizedBox(height: 24),
+                        CircularProgressIndicator(strokeWidth: 2),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _RootView extends StatelessWidget {
+  const _RootView();
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return AnimatedSwitcher(
+      duration: context.motion(WtMotion.gentle),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: state.user != null
+          ? const AppShell(key: ValueKey('shell'))
+          : const WelcomeScreen(key: ValueKey('welcome')),
+    );
+  }
+}

@@ -1,0 +1,139 @@
+import 'dart:async';
+
+import '../models/models.dart';
+import '../utils/utils.dart';
+import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
+import 'playback_source.dart';
+
+bool nativePlayback = false;
+
+enum StreamFailure implements Exception {
+  anonymousUnavailable('YouTube did not offer a stream for this video. Try another video.'),
+  unavailable('YouTube did not offer a playable stream'),
+  timeout('YouTube took too long to respond'),
+  network('Could not reach YouTube');
+
+  const StreamFailure(this.message);
+  final String message;
+}
+
+class StreamResolver {
+  static const _timeout = Duration(seconds: 20);
+
+  Future<void> openWithFallback(
+    VideoItem video,
+    String quality,
+    Future<void> Function(String, Duration) attempt,
+  ) async {
+    const regular = Duration(seconds: 30);
+    if (quality != 'Auto' || !video.fromYouTube || video.isLive) {
+      return attempt(quality, regular);
+    }
+    try {
+      await attempt(quality, const Duration(seconds: 8));
+    } on TimeoutException {
+      await attempt('480p', regular);
+    }
+  }
+
+  final Future<Map<String, dynamic>> Function(String, {int? maxHeight}) _stream;
+  Map<String, dynamic>? _preview;
+  final _previewAge = Stopwatch();
+
+  StreamResolver({
+    Future<Map<String, dynamic>> Function(String, {int? maxHeight})? stream,
+  }) : _stream = stream ?? NativeCore.stream;
+
+  void invalidate(VideoItem video) {
+    if (!video.fromYouTube) return;
+    if (_preview?['id'] == video.id) _preview = null;
+    NativeCore.invalidateStream(video.id);
+  }
+
+  Future<Map<String, dynamic>> _request(String id, {int? maxHeight}) async {
+    try {
+      return await _stream(id, maxHeight: maxHeight).timeout(_timeout);
+    } on StateError catch (error) {
+      final reason = error.message;
+      if (reason == 'LOGIN_REQUIRED') throw StreamFailure.anonymousUnavailable;
+      if (reason.contains('missing HLS manifest') ||
+          reason.contains('no HLS variant') ||
+          reason.contains('UNPLAYABLE')) {
+        throw StreamFailure.unavailable;
+      }
+      if (reason.contains('timed out')) throw StreamFailure.timeout;
+      if (reason.contains('error sending request')) throw StreamFailure.network;
+      rethrow;
+    }
+  }
+
+  Future<List<VideoItem>> search(String query) async {
+    try {
+      final request = query.trim().isEmpty
+          ? NativeCore.trending()
+          : NativeCore.search(query.trim());
+      return (await request.timeout(_timeout)).map(VideoItem.fromMap).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<VideoItem?> parse(String input) async {
+    final url = Uri.tryParse(input.trim());
+    if (url != null &&
+        url.scheme == 'https' &&
+        url.host.isNotEmpty &&
+        RegExp(
+          r'\.(mp4|mkv|webm|mov|m3u8|mpd)$',
+          caseSensitive: false,
+        ).hasMatch(url.path)) {
+      return VideoItem(
+        id: url.toString(),
+        title: url.pathSegments.last,
+        channel: url.host,
+        durationSec: 0,
+        posterSeed: url.host,
+        streamUrl: url.toString(),
+      );
+    }
+    final id = youtubeVideoId(input);
+    if (id == null) return null;
+    try {
+      final data = await _request(id);
+      final item = VideoItem.fromMap(data);
+      _preview = data;
+      _previewAge
+        ..reset()
+        ..start();
+      return item;
+    } on StreamFailure {
+      rethrow;
+    } on TimeoutException {
+      throw StreamFailure.timeout;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<PlaybackSource> resolve(
+    VideoItem video, {
+    required String quality,
+  }) async {
+    if (!video.fromYouTube) {
+      if (!video.isPlayable) throw StateError('Missing media URL');
+      return PlaybackSource.fromMap({'streamUrl': video.streamUrl});
+    }
+    final height = int.tryParse(quality.split('p').first);
+    final preview = _preview;
+    _preview = null;
+    final data =
+        preview != null &&
+            preview['id'] == video.id &&
+            quality == 'Auto' &&
+            !video.isLive &&
+            _previewAge.elapsed < const Duration(minutes: 1)
+        ? preview
+        : await _request(video.id, maxHeight: height);
+    return PlaybackSource.fromResolved(data, live: video.isLive);
+  }
+}

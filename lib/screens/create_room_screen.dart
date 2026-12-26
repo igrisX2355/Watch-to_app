@@ -1,0 +1,447 @@
+import 'package:flutter/material.dart';
+
+import '../theme/tokens.dart';
+import '../theme/text_styles.dart';
+import '../widgets/ambient_background.dart';
+import '../widgets/glass_surface.dart';
+import '../widgets/buttons.dart';
+import '../widgets/inputs.dart';
+import '../widgets/misc.dart';
+import '../models/models.dart';
+import '../services/stream_resolver.dart';
+import '../state/app_state.dart';
+import '../routing/routes.dart';
+import 'room_screen.dart';
+
+class CreateRoomScreen extends StatefulWidget {
+  const CreateRoomScreen({super.key, this.initialVideo});
+  final VideoItem? initialVideo;
+  @override
+  State<CreateRoomScreen> createState() => _CreateRoomScreenState();
+}
+
+class _CreateRoomScreenState extends State<CreateRoomScreen> {
+  final _url = TextEditingController();
+  final _name = TextEditingController();
+  VideoItem? _video;
+  bool _parsing = false;
+  bool _creating = false;
+  String? _error;
+  bool _isPublic = false;
+  bool _locked = false;
+  bool _allowVoice = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialVideo != null) {
+      _video = widget.initialVideo;
+      _name.text = widget.initialVideo!.title;
+    }
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _parse() async {
+    final state = AppScope.of(context);
+    if (_url.text.trim().isEmpty) {
+      setState(() => _error = 'Paste a YouTube link to start.');
+      return;
+    }
+    setState(() {
+      _parsing = true;
+      _error = null;
+    });
+    final VideoItem? v;
+    try {
+      v = await state.parseVideo(_url.text);
+    } on StreamFailure catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _parsing = false;
+        _error = error.message;
+      });
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _parsing = false;
+      if (v == null) {
+        _error = 'That doesn\'t look like a playable YouTube link. Try copying it again.';
+      } else {
+        _video = v;
+        if (_name.text.trim().isEmpty) _name.text = v.title;
+      }
+    });
+  }
+
+  Future<void> _create() async {
+    final state = AppScope.of(context);
+    if (_video == null) return;
+    setState(() => _creating = true);
+    try {
+    final room = await state.createRoom(
+      video: _video!,
+      name: _name.text.trim().isEmpty ? _video!.title : _name.text.trim(),
+      isPublic: _isPublic,
+      locked: _locked,
+      allowVoice: _allowVoice,
+    );
+    if (!mounted) return;
+    state.openRoom(room);
+    Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen()));
+    } catch (_) {
+      if(mounted) setState((){_creating=false; _error='Could not create room. Check connection and try again.';});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final t = context.type;
+    final compact = MediaQuery.sizeOf(context).width < 840;
+    final content = [
+      _section(context, 'Video', p, t, [
+        WtTextField(
+          controller: _url,
+          hint: 'https://youtube.com/watch?v=…',
+          label: 'YouTube link',
+          prefixIcon: Icons.link_rounded,
+          onSubmitted: (_) => _parse(),
+        ),
+        const SizedBox(height: Spacing.s3),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
+          children: [
+            WtButton(
+              label: 'Detect video',
+              icon: Icons.search_rounded,
+              size: WtButtonSize.sm,
+              variant: WtButtonVariant.secondary,
+              loading: _parsing,
+              onPressed: _parse,
+            ),
+            if (_error != null) ...[
+              const SizedBox(width: Spacing.s3),
+              Text(_error!, style: t.caption.copyWith(color: p.signalDanger)),
+            ],
+          ],
+        ),
+        if (_video != null) ...[
+          const SizedBox(height: Spacing.s4),
+          _detectedCard(context, _video!, p, t),
+        ],
+      ]),
+      const SizedBox(height: Spacing.s5),
+      _section(context, 'Room', p, t, [
+        WtTextField(
+          controller: _name,
+          onChanged: (_) => setState(() {}),
+          label: 'Room name',
+          hint: 'Friday Noir',
+        ),
+        const SizedBox(height: Spacing.s4),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            Text('Privacy', style: t.label.copyWith(color: p.textSecondary)),
+            WtSegmented<bool>(
+              value: _isPublic,
+              options: const [(false, 'Private'), (true, 'Public')],
+              onChanged: (v) => setState(() => _isPublic = v),
+            ),
+          ],
+        ),
+        Divider(color: p.borderHairline, height: Spacing.s6),
+        _switchRow(
+          context,
+          'Lock room (approve guests)',
+          _locked,
+          (v) => setState(() => _locked = v),
+        ),
+        const SizedBox(height: Spacing.s3),
+        _switchRow(
+          context,
+          'Allow voice chat',
+          _allowVoice,
+          (v) => setState(() => _allowVoice = v),
+        ),
+      ]),
+    ];
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: AmbientBackground(
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1140),
+              child: Column(
+                children: [
+                  _topBar(context, p, t, 'Create a room'),
+                  Expanded(
+                    child: compact
+                        ? ListView(
+                            padding: const EdgeInsets.all(Spacing.s5),
+                            children: [
+                              ...content,
+                              const SizedBox(height: Spacing.s5),
+                              _preview(context, p, t),
+                            ],
+                          )
+                        : Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 6,
+                                child: ListView(
+                                  padding: const EdgeInsets.all(Spacing.s8),
+                                  children: content,
+                                ),
+                              ),
+                              SizedBox(
+                                width: 380,
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.all(Spacing.s5),
+                                  child: _preview(context, p, t),
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                  _bottomBar(context, p, t),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar(
+    BuildContext context,
+    WatchtoPalette p,
+    WtType t,
+    String title,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.s4,
+        vertical: Spacing.s3,
+      ),
+      child: Row(
+        children: [
+          WtIconButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: 'Back',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(width: Spacing.s3),
+          Expanded(
+            child: Text(title, style: t.h3, textAlign: TextAlign.center),
+          ),
+          const SizedBox(width: 52),
+        ],
+      ),
+    );
+  }
+
+  Widget _section(
+    BuildContext context,
+    String title,
+    WatchtoPalette p,
+    WtType t,
+    List<Widget> children,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Spacing.s3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                title == 'Video' ? Icons.movie_outlined : Icons.groups_outlined,
+                color: p.accentStrong,
+              ),
+              const SizedBox(width: 10),
+              Text(title, style: t.h3),
+            ],
+          ),
+          const SizedBox(height: Spacing.s4),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _switchRow(
+    BuildContext context,
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    final t = context.type;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: t.body.copyWith(color: context.palette.textPrimary),
+          ),
+        ),
+        WtSwitch(value: value, onChanged: onChanged),
+      ],
+    );
+  }
+
+  Widget _detectedCard(
+    BuildContext context,
+    VideoItem v,
+    WatchtoPalette p,
+    WtType t,
+  ) {
+    return Container(
+      decoration: BoxDecoration(
+        color: p.bgRaised,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: p.borderHairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 120,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: PosterArt(
+                seed: v.posterSeed,
+                thumbnail: v.thumbnail,
+                radius: 0,
+                showPlay: true,
+                playSize: 28,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(Spacing.s3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    v.title,
+                    style: t.label.copyWith(color: p.textPrimary),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(v.channel, style: t.caption),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: Spacing.s3),
+            child: Icon(
+              Icons.check_circle_rounded,
+              color: p.signalSync,
+              size: 20,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _preview(BuildContext context, WatchtoPalette p, WtType t) {
+    final v = _video;
+    return GlassSurface(
+      gradient: p.panel,
+      radius: BorderRadius.circular(Radii.xl),
+      padding: const EdgeInsets.all(Spacing.s4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('PREVIEW', style: t.overline.copyWith(color: p.textTertiary)),
+          const SizedBox(height: Spacing.s3),
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: PosterArt(
+              seed: v?.posterSeed ?? 'watchto',
+              thumbnail: v?.thumbnail ?? '',
+              showPlay: true,
+            ),
+          ),
+          const SizedBox(height: Spacing.s4),
+          Text(
+            _name.text.isEmpty ? (v?.title ?? 'Your room') : _name.text,
+            style: t.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${_isPublic ? 'Public' : 'Private'} · ${_locked ? 'Locked' : 'Open'} · ${_allowVoice ? 'Voice on' : 'Voice off'}',
+            style: t.caption,
+          ),
+          const SizedBox(height: Spacing.s3),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: p.accentSoft,
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                ),
+                child: Text(
+                  'You · Host',
+                  style: t.caption.copyWith(color: p.accentStrong),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bottomBar(BuildContext context, WatchtoPalette p, WtType t) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.bgRaised.withValues(alpha: 0.6),
+        border: Border(top: BorderSide(color: p.borderHairline)),
+      ),
+      child: Row(
+        children: [
+          WtButton(
+            label: 'Cancel',
+            variant: WtButtonVariant.ghost,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: WtButton(
+              expand: true,
+              label: 'Create room',
+              icon: Icons.play_arrow_rounded,
+              size: WtButtonSize.lg,
+              loading: _creating,
+              onPressed: _video == null ? null : _create,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

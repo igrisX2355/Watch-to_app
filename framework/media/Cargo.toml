@@ -1,0 +1,34 @@
+[package]
+name = "watchto_media"
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+opus = "0.4"
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+thiserror = "2"
+moq-net = { version = "=0.22.6", features = ["async"] }
+moq-tokio = { version = "=0.22.6", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+bytes = "1"
+anyhow = "1"
+base64 = "0.22"
+url = "2"
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(target_os="android")'.dependencies]
+jni = "=0.21.1"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.16"
+jpeg-encoder = "0.6"
+windows-sys = {version = "0.59", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"]}
+
+[dev-dependencies]
+rcgen = "0.14"

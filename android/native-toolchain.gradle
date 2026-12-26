@@ -1,0 +1,13 @@
+def versionOverride = providers.gradleProperty('watchtoNdk').get()
+def pathOverride = providers.environmentVariable('ANDROID_NDK_HOME').orNull
+
+subprojects { module ->
+    ['com.android.library', 'com.android.application'].each { plugin ->
+        module.pluginManager.withPlugin(plugin) {
+            module.androidComponents.finalizeDsl { config ->
+                config.ndkVersion = versionOverride
+                if (pathOverride) config.ndkPath = pathOverride
+            }
+        }
+    }
+}

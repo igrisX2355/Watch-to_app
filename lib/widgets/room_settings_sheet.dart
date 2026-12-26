@@ -1,0 +1,226 @@
+import 'package:flutter/material.dart';
+
+import '../theme/tokens.dart';
+import '../theme/text_styles.dart';
+import '../models/models.dart';
+import '../state/app_state.dart';
+import 'inputs.dart';
+import 'panel_sheet.dart';
+import 'buttons.dart';
+
+Future<void> showRoomSettings(BuildContext context, Room room) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    sheetAnimationStyle: context.sheetMotion,
+    backgroundColor: Colors.transparent,
+    builder: (c) => const _RoomSettingsSheet(),
+  );
+}
+
+class _RoomSettingsSheet extends StatelessWidget {
+  const _RoomSettingsSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final p = context.palette;
+    final t = context.type;
+    final room = state.activeRoom;
+    if (room == null) return const SizedBox.shrink();
+    final host = state.isHost;
+
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        return PanelSheet(
+          icon: Icons.meeting_room_outlined,
+          title: host ? 'Room settings' : 'Room info',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _label(context, 'ROOM'),
+              _row(
+                context,
+                'Room name',
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    room.name,
+                    style: t.body.copyWith(color: p.textPrimary),
+                    textAlign: TextAlign.end,
+                  ),
+                ),
+              ),
+              const SizedBox(height: Spacing.s3),
+              _row(
+                context,
+                'Code',
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      room.code,
+                      style: t.mono.copyWith(
+                        color: p.accentStrong,
+                        letterSpacing: 2,
+                      ),
+                    ),
+                    const SizedBox(width: Spacing.s2),
+                    WtIconButton(
+                      icon: Icons.copy_rounded,
+                      tooltip: 'Copy code',
+                      size: 30,
+                      filled: false,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: Spacing.s3),
+              _row(
+                context,
+                'Lock room',
+                WtSwitch(
+                  value: room.locked,
+                  onChanged: host ? state.setRoomLocked : (_) {},
+                ),
+              ),
+              const SizedBox(height: Spacing.s3),
+              _row(
+                context,
+                'Allow voice',
+                WtSwitch(
+                  value: room.allowVoice,
+                  onChanged: host ? state.setAllowVoice : (_) {},
+                ),
+              ),
+              const SizedBox(height: Spacing.s5),
+              _label(context, 'PARTICIPANTS'),
+              _row(
+                context,
+                '${room.participants.length} in the room',
+                WtButton(
+                  label: 'Mute all',
+                  size: WtButtonSize.sm,
+                  variant: WtButtonVariant.secondary,
+                  onPressed: host ? () {} : null,
+                ),
+              ),
+              const SizedBox(height: Spacing.s5),
+              if (host) ...[
+                _label(context, 'DANGER ZONE'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'End the party for everyone.',
+                        style: t.caption.copyWith(color: p.textSecondary),
+                      ),
+                    ),
+                    WtButton(
+                      label: 'End room',
+                      variant: WtButtonVariant.danger,
+                      size: WtButtonSize.sm,
+                      icon: Icons.stop_circle_outlined,
+                      onPressed: () => _endRoom(context, state),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Spacing.s5),
+              ],
+              _label(context, 'DIAGNOSTICS'),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Simulate a network drop',
+                      style: t.caption.copyWith(color: p.textSecondary),
+                    ),
+                  ),
+                  WtButton(
+                    label: 'Simulate',
+                    variant: WtButtonVariant.ghost,
+                    size: WtButtonSize.sm,
+                    icon: Icons.wifi_off_rounded,
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      state.simulateDrop();
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _label(BuildContext context, String s) => Padding(
+    padding: const EdgeInsets.only(bottom: Spacing.s2, top: Spacing.s2),
+    child: Text(
+      s,
+      style: context.type.overline.copyWith(
+        color: context.palette.accentStrong,
+      ),
+    ),
+  );
+
+  Widget _row(BuildContext context, String label, Widget trailing) {
+    final t = context.type;
+    final p = context.palette;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(label, style: t.body.copyWith(color: p.textPrimary)),
+        ),
+        trailing,
+      ],
+    );
+  }
+
+  void _endRoom(BuildContext context, AppState state) {
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: Icon(
+          Icons.stop_circle_outlined,
+          color: context.palette.signalDanger,
+          size: 32,
+        ),
+        backgroundColor: context.palette.bgOverlay,
+        title: Text('End this party?', style: context.type.title),
+        content: Text(
+          'Everyone will be disconnected from the room.',
+          style: context.type.body,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(
+              'Cancel',
+              style: context.type.label.copyWith(
+                color: context.palette.textSecondary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(c);
+              Navigator.of(context).popUntil((r) => r.isFirst);
+              state.leaveRoom();
+            },
+            child: Text(
+              'End room',
+              style: context.type.label.copyWith(
+                color: context.palette.signalDanger,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

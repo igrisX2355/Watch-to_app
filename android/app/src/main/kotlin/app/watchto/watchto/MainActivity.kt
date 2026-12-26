@@ -1,0 +1,138 @@
+package app.watchto.watchto
+
+import android.content.pm.ActivityInfo
+import android.os.Handler
+import android.os.Looper
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var permission: MethodChannel.Result? = null
+    private var share: MethodChannel.Result? = null
+    private lateinit var media: MethodChannel
+    private val projection by lazy { getSystemService(android.media.projection.MediaProjectionManager::class.java) }
+    private val main = Handler(Looper.getMainLooper())
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        media = MethodChannel(messenger,"watchto/media")
+        media.setMethodCallHandler { call,result ->
+            try {
+                when(call.method){
+                    "speaker" -> { PartyMedia.listen(); result.success(null) }
+                    "mic" -> {
+                        if(call.arguments != true){PartyMedia.mute();result.success(true)}
+                        else if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED){PartyMedia.talk();result.success(true)}
+                        else if(permission!=null){result.success(false)}
+                        else {permission=result;requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),801)}
+                    }
+                    "stopVoice" -> { PartyMedia.stop();result.success(null) }
+                    "share" -> if(share!=null) result.success(false) else {
+                        share=result
+                        startActivityForResult(projection.createScreenCaptureIntent(),802)
+                    }
+                    "stopScreen" -> {stopService(android.content.Intent(this,ShareService::class.java));result.success(null)}
+                    else -> result.notImplemented()
+                }
+            } catch(error:Exception){result.error("device",error.message,null)}
+        }
+        ShareService.event={size->main.post{media.invokeMethod("projection",size)}}
+        MethodChannel(messenger, "watchto/player").setMethodCallHandler { call, result ->
+            if (call.method == "playback") {
+                val service = android.content.Intent(this, PlaybackService::class.java)
+                try {
+                    if (call.arguments == true) androidx.core.content.ContextCompat.startForegroundService(this, service)
+                    else stopService(service)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("playback", error.message, null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method != "fullscreen") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (call.arguments == true) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            result.success(null)
+        }
+        MethodChannel(messenger, "watchto/stream").setMethodCallHandler { call, result ->
+            val args = call.arguments as? Map<*, *>
+            when (call.method) {
+                "resolve" -> {
+                    val id = args?.get("id") as? String
+                    val maxHeight = (args?.get("maxHeight") as? Number)?.toInt() ?: 0
+                    if (id == null || id.length != 11) {
+                        result.error("bad_id", "Invalid video id", null)
+                        return@setMethodCallHandler
+                    }
+                    background(result) { YtStreams.resolve(id, maxHeight) }
+                }
+                "search" -> {
+                    val query = args?.get("query") as? String ?: ""
+                    background(result) { YtStreams.search(query, false) }
+                }
+                "trending" -> background(result) { YtStreams.search("", true) }
+                "invalidate" -> {
+                    (args?.get("id") as? String)?.let { YtStreams.invalidate(it) }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode:Int, permissions:Array<out String>, grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==801){
+            val allowed=grantResults.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED
+            permission?.success(allowed && runCatching { PartyMedia.talk() }.isSuccess)
+            permission=null
+        }
+    }
+
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==802){
+            val started=resultCode==RESULT_OK && data!=null && runCatching {
+                val service=android.content.Intent(this,ShareService::class.java).putExtra("grant",data)
+                androidx.core.content.ContextCompat.startForegroundService(this,service)
+            }.isSuccess
+            share?.success(started);share=null
+        }
+    }
+
+    override fun onDestroy(){
+        stopService(android.content.Intent(this, PlaybackService::class.java))
+        ShareService.event=null
+        stopService(android.content.Intent(this,ShareService::class.java))
+        if(::media.isInitialized) media.setMethodCallHandler(null)
+        PartyMedia.stop()
+        super.onDestroy()
+    }
+
+    private fun background(result: MethodChannel.Result, work: () -> Any?) {
+        Thread {
+            try {
+                val value = work()
+                main.post { result.success(value) }
+            } catch (e: Throwable) {
+                main.post { result.error("stream_error", e.message ?: "stream resolution failed", e.toString()) }
+            }
+        }.start()
+    }
+}

@@ -1,0 +1,89 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import '../models/models.dart';
+import '../state/app_state.dart';
+import 'chat_panel.dart';
+import 'glass_surface.dart';
+import 'people_panel.dart';
+import 'voice_panel.dart';
+import 'room_settings_sheet.dart';
+import 'social_sheet.dart';
+
+Future<void> startScreen(BuildContext context,AppState state)async{
+  final consent=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(title:const Text('Share your screen?'),content:const Text('Everyone in this room can see your screen, including notifications. On Windows, the entire primary display is shared.'),actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Share screen'))]));
+  if(consent!=true || !context.mounted || !state.isHost)return;
+  await state.media.video(true);
+  if(context.mounted && state.media.error!=null)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(state.media.error!)));
+}
+
+Future<void> showRoomPanel(BuildContext context,Widget child)=>showModalBottomSheet<void>(context:context,backgroundColor:Colors.transparent,isScrollControlled:true,useSafeArea:true,builder:(context)=>Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(context).bottom),child:FractionallySizedBox(heightFactor:.82,child:GlassSurface(blur:12,fill:const Color(0xec111522),padding:const EdgeInsets.only(top:10),child:child))));
+
+class ShareStage extends StatefulWidget {
+  const ShareStage({super.key,required this.room,required this.fullscreen,required this.toggleFullscreen});
+  final Room room;
+  final bool fullscreen;
+  final VoidCallback toggleFullscreen;
+  @override
+  State<ShareStage> createState()=>_ShareStageState();
+}
+class _ShareStageState extends State<ShareStage>{
+  Timer? hide,frames;
+  bool visible=true;
+  StreamSubscription<String>? reactions;
+  final bubbles=<int,String>{};
+  int sequence=0;
+  Uint8List? image;
+  late AppState app;
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();app=AppScope.of(context);
+    reactions??=app.floating.stream.listen((emoji){
+      if(!mounted||bubbles.length>=5)return;
+      final id=sequence++;
+      setState(()=>bubbles[id]=emoji);
+    });
+    frames??=Timer.periodic(const Duration(milliseconds:80),(_){
+      if(widget.room.sharing!='live')return;
+      final next=app.media.frame();
+      if(next!=null && mounted)setState(()=>image=next);
+    });
+    if(hide==null)wake();
+  }
+  void wake(){
+    if(!visible)setState(()=>visible=true);
+    hide?.cancel();hide=Timer(const Duration(seconds:4),(){if(mounted)setState(()=>visible=false);});
+  }
+  @override
+  void dispose(){hide?.cancel();frames?.cancel();reactions?.cancel();super.dispose();}
+  @override
+  Widget build(BuildContext context){
+    final room=widget.room;
+    final paused=room.sharing=='paused';
+    final media=app.media;
+    final landscape=MediaQuery.orientationOf(context)==Orientation.landscape;
+    Widget button(IconData icon,String label,VoidCallback action)=>IconButton(tooltip:label,onPressed:(){wake();action();},icon:Icon(icon,color:Colors.white));
+    final controls=[
+      button(Icons.chat_bubble_outline,'Chat',()=>showRoomPanel(context,ChatPanel(room:room))),
+      button(media.mic?Icons.mic:Icons.mic_off,'Microphone',app.toggleSelfMute),
+      button(media.speaker?Icons.volume_up:Icons.volume_off,'Speaker',app.toggleSelfDeafen),
+      button(Icons.people_outline,'People',()=>showRoomPanel(context,PeoplePanel(room:room))),
+      button(Icons.add_reaction_outlined,'React',()=>showModalBottomSheet<void>(context:context,builder:(sheet)=>SafeArea(child:Wrap(children:[for(final emoji in ['🔥','❤️','😂','👏','👍','😮','🎉'])TextButton(onPressed:(){Navigator.pop(sheet);app.floatEmoji(emoji);},child:Text(emoji,style:const TextStyle(fontSize:26)))])))),
+      button(Icons.headset,'Voice settings',()=>showRoomPanel(context,VoicePanel(room:room))),
+      button(Icons.settings_outlined,'Room settings',()=>showRoomSettings(context,room)),
+      button(widget.fullscreen?Icons.fullscreen_exit:Icons.fullscreen,'Fullscreen',widget.toggleFullscreen),
+      if(app.isHost)...[
+        button(paused?Icons.play_arrow:Icons.pause,paused?'Resume sharing':'Pause sharing',()=>media.sharing(!paused)),
+        button(Icons.stop_screen_share,'Stop sharing',media.stopVideo),
+        button(Icons.person_add_alt,'Invite friends',()=>showFriends(context)),
+      ],
+      button(Icons.logout,app.isHost?'Close room':'Leave room',(){app.leaveRoom();Navigator.pop(context);}),
+    ];
+    return MouseRegion(onHover:(_)=>wake(),child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:wake,child:ColoredBox(color:Colors.black,child:Stack(fit:StackFit.expand,children:[
+      if(image!=null)Image.memory(image!,gaplessPlayback:true,fit:BoxFit.contain,filterQuality:FilterQuality.low,errorBuilder:(_,_,_)=>const Center(child:Text('Waiting for next frame…'))),
+      if(image==null||paused)Center(child:GlassSurface(tier:GlassTier.thick,padding:const EdgeInsets.all(16),child:Text(paused?'Sharing paused':app.isHost?'Sharing your screen':media.error??'Waiting for screen…'))),
+      for(final entry in bubbles.entries) IgnorePointer(key:ValueKey(entry.key),child:TweenAnimationBuilder<double>(duration:const Duration(milliseconds:1800),tween:Tween(begin:0,end:1),onEnd:(){if(mounted)setState(()=>bubbles.remove(entry.key));},builder:(_,progress,child)=>Align(alignment:Alignment(-.7+(entry.key%5)*.34,.68-progress),child:Opacity(opacity:1-progress,child:child)),child:Text(entry.value,style:const TextStyle(fontSize:38)))),
+      SafeArea(child:Align(alignment:landscape?Alignment.centerRight:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.all(10),child:IgnorePointer(ignoring:!visible,child:AnimatedOpacity(opacity:visible?1:0,duration:const Duration(milliseconds:180),child:GlassSurface(blur:10,fill:const Color(0xad151924),child:SingleChildScrollView(scrollDirection:landscape?Axis.vertical:Axis.horizontal,child:Flex(mainAxisSize:MainAxisSize.min,direction:landscape?Axis.vertical:Axis.horizontal,children:controls)))))))),
+    ]))));
+  }
+}

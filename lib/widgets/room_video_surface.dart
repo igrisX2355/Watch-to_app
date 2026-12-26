@@ -1,0 +1,409 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../models/models.dart';
+import '../services/playback_source.dart';
+import '../services/stream_resolver.dart';
+import '../state/app_state.dart';
+import '../theme/tokens.dart';
+import 'fluid_switcher.dart';
+import 'misc.dart';
+
+class RoomVideoSurface extends StatefulWidget {
+  const RoomVideoSurface({
+    super.key,
+    required this.room,
+    this.fit = BoxFit.contain,
+  });
+  final BoxFit fit;
+  final Room room;
+
+  @override
+  State<RoomVideoSurface> createState() => _RoomVideoSurfaceState();
+}
+
+class _RoomVideoSurfaceState extends State<RoomVideoSurface>
+    with WidgetsBindingObserver {
+  late AppState _state;
+  Player? _player;
+  VideoController? _controller;
+  Future<void>? _initialization;
+  final _subscriptions = <StreamSubscription<dynamic>>[];
+  int _source = -1;
+  int _seek = -1;
+  bool _ready = false;
+  PlaybackSource? _activeSource;
+  bool _requestedPlay = false;
+  static const _channel = MethodChannel('watchto/player');
+  bool _serviceActive = false;
+  Future<void> _controlQueue = Future<void>.value();
+  int? _softwareRevision;
+  int _lastSyncCheck = -1;
+  int? _driftStart;
+  bool _checkingSync = false;
+
+  bool _current(int revision) =>
+      mounted &&
+      _state.activeRoom == widget.room &&
+      _source == revision &&
+      _state.sourceRevision == revision &&
+      _state.playbackError == null;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _acceptEvents) {
+      _backgroundAudio(_player?.state.playing == true);
+      unawaited(_applyControls(_source));
+    }
+  }
+
+  void _backgroundAudio(bool playing) {
+    if (defaultTargetPlatform != TargetPlatform.android || playing == _serviceActive) return;
+    _serviceActive = playing;
+    unawaited(_channel.invokeMethod<void>('playback', playing).catchError((Object error) {
+      if (mounted && playing) _serviceActive = false;
+    }));
+  }
+
+  bool get _acceptEvents => _ready && _current(_source);
+
+  Future<void> _checkSync(Player player, int seconds) async {
+    final native = player.platform;
+    if (_checkingSync || native is! NativePlayer || seconds == _lastSyncCheck)
+      return;
+    final revision = _source;
+    final seek = _seek;
+    final room = widget.room;
+    if (seconds < _lastSyncCheck || seconds - _lastSyncCheck > 3)
+      _driftStart = null;
+    _lastSyncCheck = seconds;
+    if (!room.playing ||
+        room.video.isLive ||
+        player.state.buffering ||
+        room.video.durationSec - seconds < 3 ||
+        player.state.audioParams.sampleRate == null) {
+      _driftStart = null;
+      return;
+    }
+    _checkingSync = true;
+    try {
+      final offset = double.tryParse(await native.getProperty('avsync'));
+      if (!_ready || !_current(revision) || seek != _state.seekRevision) return;
+      if (offset == null || !offset.isFinite || offset.abs() < 1) {
+        _driftStart = null;
+        return;
+      }
+      _driftStart ??= seconds;
+      if (seconds - _driftStart! < 5) return;
+      _driftStart = null;
+      if (_softwareRevision == revision) {
+        _fail(revision, 'Video lost sync with audio');
+        return;
+      }
+      _softwareRevision = revision;
+      setState(() => _ready = false);
+      _activeSource?.release();
+      _activeSource = null;
+      await _load(revision);
+    } finally {
+      _checkingSync = false;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _state = AppScope.of(context);
+    if (_state.resolver == null || _state.activeRoom != widget.room) return;
+    if (_source != _state.sourceRevision) {
+      _source = _state.sourceRevision;
+      _driftStart = null;
+      _ready = false;
+      _activeSource?.release();
+      _activeSource = null;
+      unawaited(_load(_source));
+    } else if (_acceptEvents) {
+      unawaited(_applyControls(_source));
+    }
+  }
+
+  Future<void> _initialize() async {
+    final player = Player(
+      configuration: const PlayerConfiguration(title: 'Watchto'),
+    );
+    _player = player;
+    final controller = VideoController(player);
+    _controller = controller;
+    _subscriptions.addAll([
+      player.stream.position.listen((position) {
+        if (!_acceptEvents || _seek != _state.seekRevision) return;
+        if (position.inSeconds != widget.room.positionSec) {
+          _state.reportPlayback(widget.room, position: position.inSeconds);
+          unawaited(_checkSync(player, position.inSeconds));
+        }
+      }),
+      player.stream.duration.listen(_reportDuration),
+      player.stream.playing.listen((playing) {
+        if (mounted && playing == player.state.playing) _backgroundAudio(playing);
+        if (!_acceptEvents ||
+            _seek != _state.seekRevision ||
+            player.state.completed ||
+            player.state.playing != playing)
+          return;
+        if (widget.room.playing == _requestedPlay &&
+            playing != _requestedPlay) {
+          _requestedPlay = playing;
+          _state.reportPlayback(widget.room, playing: playing);
+        }
+      }),
+      player.stream.buffering.listen((_) => _reportBuffer(player)),
+      player.stream.buffer.listen((_) => _reportBuffer(player)),
+      player.stream.bufferingPercentage.listen((_) => _reportBuffer(player)),
+      player.stream.completed.listen((completed) {
+        if (completed) _backgroundAudio(false);
+        if (_acceptEvents && _seek == _state.seekRevision && completed) {
+          _state.completePlayback(
+            widget.room,
+            position: player.state.position,
+            deliveryError: PlaybackSource.takeError(player),
+          );
+          if (_state.playbackError != null) {
+            _state.resolver?.invalidate(widget.room.video);
+          }
+        }
+      }),
+      player.stream.error.listen((message) {
+        if (_acceptEvents && message.isNotEmpty) {
+          _fail(_source, 'The stream was interrupted');
+        }
+      }),
+    ]);
+    await Future.wait([
+      PlaybackSource.initialize(player),
+      controller.platform.future,
+    ]);
+  }
+
+  void _reportBuffer(Player player) {
+    if (!_acceptEvents || _seek != _state.seekRevision) return;
+    _state.reportBuffer(
+      widget.room,
+      revision: _source,
+      buffered: player.state.buffer,
+      buffering: player.state.buffering,
+      percentage: player.state.bufferingPercentage,
+    );
+  }
+
+  void _reportDuration(Duration duration) {
+    if (!_acceptEvents || duration.inSeconds <= 0) return;
+    if (duration.inSeconds != widget.room.video.durationSec) {
+      _state.reportPlayback(widget.room, duration: duration.inSeconds);
+    }
+  }
+
+  Future<void> _load(int revision) async {
+    final room = widget.room;
+    final video = room.video;
+    final quality = room.quality;
+    var failure = 'Player initialization failed';
+    try {
+      await (_initialization ??= _initialize()).timeout(
+        const Duration(seconds: 12),
+      );
+      if (!_current(revision)) return;
+      final player = _player!;
+      if (player.state.playing)
+        await player.pause().timeout(const Duration(seconds: 5));
+      if (!_current(revision)) return;
+      final native = player.platform;
+      if (native is NativePlayer && _softwareRevision != null) {
+        await native.setProperty(
+          'hwdec',
+          _softwareRevision == revision ? 'no' : 'auto-safe',
+        );
+        if (!_current(revision)) return;
+        if (_softwareRevision != revision) _softwareRevision = null;
+      }
+      final resolver = _state.resolver!;
+      await resolver.openWithFallback(video, quality, (choice, timeout) async {
+        if (!_current(revision)) return;
+        if (choice != quality && _activeSource != null) {
+          _activeSource?.release();
+          _activeSource = null;
+          await player.stop().timeout(const Duration(seconds: 5));
+          if (!_current(revision)) return;
+        }
+        failure = 'Could not get the video stream';
+        final source = await resolver.resolve(video, quality: choice);
+        if (!_current(revision)) {
+          source.release();
+          return;
+        }
+        _state.setAvailableQualities(source.qualities);
+        _activeSource = source;
+        failure = 'Could not open the media tracks';
+        final start = room.positionSec > 0 && !video.isLive && source.isHls
+            ? Duration(seconds: room.positionSec) : null;
+        _seek = start == null && room.positionSec > 0 ? -1 : _state.seekRevision;
+        await source.open(player, current: () => _current(revision), start: start, timeout: timeout);
+      });
+      if (!_current(revision)) return;
+      await _applyControls(revision, initial: true);
+      if (!_current(revision)) return;
+      setState(() => _ready = true);
+      _reportDuration(player.state.duration);
+      _reportBuffer(player);
+      await _applyControls(revision);
+    } on StreamFailure catch (error) {
+      _fail(revision, error.message);
+    } on TimeoutException {
+      _fail(revision, '$failure (timeout)');
+    } catch (_) {
+      _fail(revision, failure);
+    }
+  }
+
+  Future<void> _applyControls(int revision, {bool initial = false}) async {
+    final operation = _controlQueue.then((_) async {
+      if (!_current(revision)) return;
+      final player = _player!;
+      final room = widget.room;
+      final mode = room.loopEnabled ? PlaylistMode.single : PlaylistMode.none;
+      final targetSeek = _state.seekRevision;
+      final seek = _seek != targetSeek;
+      final targetPosition = Duration(seconds: room.positionSec);
+      try {
+        if (player.state.volume != room.volume * 100)
+          await player.setVolume(room.volume * 100);
+        final targetRate = room.rate;
+        if (player.state.rate != targetRate) await player.setRate(targetRate);
+        if (player.state.playlistMode != mode)
+          await player.setPlaylistMode(mode);
+        if (!_current(revision) || targetSeek != _state.seekRevision) return;
+        if (seek && !room.video.isLive) {
+          _driftStart = null;
+          await _activeSource!.seek(player, targetPosition);
+          if (!_current(revision) || targetSeek != _state.seekRevision) return;
+        }
+        if (initial || _requestedPlay != room.playing) {
+          _requestedPlay = room.playing;
+          if (_requestedPlay) {
+            await player.play();
+          } else {
+            await player.pause();
+          }
+        }
+        if (_current(revision)) _seek = targetSeek;
+      } catch (_) {
+        _fail(revision, 'Player controls did not respond');
+      }
+    });
+    _controlQueue = operation;
+    try {
+      await operation.timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      if (_current(revision)) {
+        _controlQueue = Future<void>.value();
+        _fail(revision, 'Player controls timed out');
+      }
+    }
+  }
+
+  void _fail(int revision, String message) {
+    if (!_current(revision)) return;
+    _state.resolver?.invalidate(widget.room.video);
+    _ready = false;
+    _activeSource?.release();
+    _activeSource = null;
+    _state.reportPlayback(widget.room, error: message);
+    _backgroundAudio(false);
+    unawaited(_player?.stop());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _backgroundAudio(false);
+    _ready = false;
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _activeSource?.release();
+    final player = _player;
+    if (player != null) unawaited(PlaybackSource.dispose(player));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final video = widget.room.video;
+    final controller = _controller;
+    final error = _state.playbackError;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FluidSwitcher(
+          child: PosterArt(
+            key: ValueKey(video.id),
+            seed: video.posterSeed,
+            thumbnail: video.thumbnail,
+            radius: 0,
+          ),
+        ),
+        if (controller != null)
+          Video(
+            controller: controller,
+            pauseUponEnteringBackgroundMode: false,
+            controls: NoVideoControls,
+            fit: widget.fit,
+          ),
+        if (error != null)
+          ColoredBox(
+            color: const Color(0xc5080616),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(Spacing.s4),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _state.isHost ? '$error · Tap to retry' : error,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      height: 1.4,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (_state.resolver != null && (!_ready || _state.buffering))
+          Center(
+            child: SizedBox.square(
+              dimension: 72,
+              child: CircularProgressIndicator(
+                value: _state.bufferingProgress,
+                semanticsLabel: 'Buffering',
+                strokeWidth: 2,
+                valueColor: const AlwaysStoppedAnimation(Color(0xffd8c4ff)),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
