@@ -55,13 +55,24 @@ Future<void> main() async {
       await client.voice(room.id, false, true);
       final screen = await client.screen(room.id);
       final voice = await client.relay(room.id);
-      for (final grant in [screen, voice]) {
+      for (final (kind, grant) in [('screen', screen), ('voice', voice)]) {
         final relay = Uri.parse(grant['url'] as String);
         if (grant['transport'] != 'moq' ||
             relay.scheme != 'https' ||
             relay.host.isEmpty ||
             !relay.path.endsWith('/rooms/${room.id}')) {
           throw StateError('Unexpected managed relay');
+        }
+        final parts = (grant['ticket'] as String).split('.');
+        final claims = jsonDecode(
+          utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+        );
+        if (claims['root'] != relay.path.substring(1)) {
+          stderr.writeln(
+            '${entry.key} $kind: signed root differs from the relay path. '
+            'Check the deployed framework archive.',
+          );
+          exitCode = 1;
         }
       }
       grants[entry.key] = {
@@ -78,22 +89,28 @@ Future<void> main() async {
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen((line) {
-          if (line.startsWith('media task') ||
-              line.startsWith('screen received=') ||
+          if (line.startsWith('media task')) {
+            const tasks = ['host screen', 'host voice', 'guest screen', 'guest voice'];
+            final index = int.tryParse(line.split(' ')[2]);
+            if (index != null && index >= 0 && index < tasks.length) {
+              stdout.writeln(line.replaceFirst('media task $index', tasks[index]));
+            }
+          } else if (line.startsWith('screen received=') ||
               line.startsWith('test result:')) {
-            print(line);
+            stdout.writeln(line);
           }
         });
     final errors = process.stderr.drain<void>();
     process.stdin.writeln(jsonEncode(grants));
     await process.stdin.close();
-    exitCode = await process.exitCode.timeout(
+    final result = await process.exitCode.timeout(
       const Duration(seconds: 30),
       onTimeout: () {
         process.kill();
         return 1;
       },
     );
+    if (result != 0) exitCode = result;
     await errors;
     await output.cancel();
   } finally {

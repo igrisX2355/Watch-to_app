@@ -44,7 +44,6 @@ class _RoomScreenState extends State<RoomScreen> {
   bool _barrage = true;
   final _surface = GlobalKey();
   final _mobileContent = GlobalKey();
-  Room? _trackedRoom;
   String? _trackedVideo;
   bool _enteredFullscreen = false;
 
@@ -52,8 +51,7 @@ class _RoomScreenState extends State<RoomScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final room = AppScope.of(context).activeRoom;
-    if (_trackedRoom != room || _trackedVideo != room?.video.id) {
-      _trackedRoom = room;
+    if (_trackedVideo != room?.video.id) {
       _trackedVideo = room?.video.id;
       _enteredFullscreen = false;
     }

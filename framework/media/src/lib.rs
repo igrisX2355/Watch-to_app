@@ -44,6 +44,7 @@ struct Media {
     levels: Mutex<HashMap<String, f32>>,
     rtt: AtomicU32,
     connected: AtomicBool,
+    voice_denied: AtomicBool,
     screen_ready: AtomicBool,
 }
 
@@ -54,6 +55,7 @@ impl Media {
         if let Some(task) = self.voice.lock().unwrap().take() {
             task.abort();
         }
+        self.voice_denied.store(false, Ordering::Release);
         self.capture.lock().unwrap().clear();
         self.voice_tokens.lock().unwrap().take();
         self.output.lock().unwrap().clear();
@@ -121,7 +123,13 @@ fn control(config: Value) -> anyhow::Result<Value> {
             media.speaker.store(true, Ordering::Release);
             media.volume.store(80, Ordering::Release);
             *media.voice.lock().unwrap() = Some(RUNTIME.spawn(async move {
-                if audio::run(client.clone(), config).await.is_err() {
+                if let Err(error) = audio::run(client.clone(), config).await {
+                    if error
+                        .downcast_ref::<moq_tokio::ConnectError>()
+                        .is_some_and(moq_tokio::ConnectError::is_auth)
+                    {
+                        client.voice_denied.store(true, Ordering::Release);
+                    }
                     client.connected.store(false, Ordering::Release);
                 }
             }));
@@ -168,7 +176,7 @@ fn control(config: Value) -> anyhow::Result<Value> {
         }
         "status" => {
             return Ok(
-                json!({"connected":media.connected.load(Ordering::Acquire),"screen":media.screen_ready.load(Ordering::Acquire),"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
+                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"screen":media.screen_ready.load(Ordering::Acquire),"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
             )
         }
         _ => anyhow::bail!("unknown action"),

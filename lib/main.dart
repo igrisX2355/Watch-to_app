@@ -14,6 +14,8 @@ void main() {
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.windows);
-  if (nativePlayback) MediaKit.ensureInitialized();
+  if (nativePlayback && defaultTargetPlatform == TargetPlatform.android) {
+    MediaKit.ensureInitialized();
+  }
   runApp(WatchtoApp(youtube: nativePlayback ? null : YtService()));
 }

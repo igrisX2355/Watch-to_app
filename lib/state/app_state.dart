@@ -433,20 +433,36 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  bool _creatingParty = false;
+
   Future<void> startWatchParty() async {
     final room = _activeRoom;
     final host = _user;
-    if (!_solo || room == null || host == null) return;
+    if (!_solo || room == null || host == null || _creatingParty) return;
     if(backendReady){
+      _creatingParty = true;
+      final revision = sourceRevision;
       try {
         final party=await createRoom(video:room.video,name:room.name,isPublic:false,locked:false,allowVoice:true);
-        if(room!=_activeRoom){await _client.closeRoom(party.id); return;}
+        if (_disposed || room != _activeRoom || revision != sourceRevision) {
+          _rooms = _rooms.where((item) => item != party).toList();
+          await _client.closeRoom(party.id);
+          return;
+        }
+        party.video = room.video;
+        party.quality = room.quality;
+        party.availableQualities = room.availableQualities;
+        party.volume = room.volume;
+        party.rate = room.rate;
+        party.captionsOn = room.captionsOn;
+        party.loopEnabled = room.loopEnabled;
         party.positionSec=room.positionSec;
         party.playing=room.playing;
         party.queue.addAll(room.queue);
-        openRoom(party);
+        openRoom(party, preservePlayback: true);
         await _pushPlayback(party);
       } catch(error){identityError=error.toString();if(!_disposed)notifyListeners();}
+      finally { _creatingParty = false; }
       return;
     }
     _solo = false;
@@ -465,12 +481,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void openRoom(Room room, {bool replace = true, bool solo = false}) {
+  void openRoom(
+    Room room, {
+    bool replace = true,
+    bool solo = false,
+    bool preservePlayback = false,
+  }) {
     _reactionNotice?.cancel();
     reactionFailed = false;
     _solo = solo;
-    room.availableQualities = const [];
-    room.quality = defaultQuality;
+    if (!preservePlayback) {
+      room.availableQualities = const [];
+      room.quality = defaultQuality;
+    }
     room.joined = !solo;
     room.emptySince = null;
     if (!solo) {
@@ -490,7 +513,7 @@ class AppState extends ChangeNotifier {
     }
     _activeRoom = room;
     _connection = ConnectionStatus.connected;
-    _beginSource();
+    if (!preservePlayback) _beginSource();
     _disconnect();
     if(remote){
       _connection=ConnectionStatus.connecting;

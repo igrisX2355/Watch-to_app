@@ -143,6 +143,7 @@ void main() {
     final video = MockService().trending()[1];
     state.watchAlone(video);
     final room = state.activeRoom!;
+    final sourceRevision = state.sourceRevision;
     room.positionSec = 321;
     await tester.pumpWidget(AppScope(state: state,
       child: MaterialApp(theme: AppTheme.dark(), home: const RoomScreen())));
@@ -158,10 +159,33 @@ void main() {
     await tester.tap(find.text('Create room'));
     await tester.pump();
     expect(state.solo, isFalse);
+    expect(state.sourceRevision, sourceRevision);
     expect(state.activeRoom, same(room));
     expect(room.positionSec, 321);
     expect(state.self!.name, 'Meera');
     expect(room.video.id, video.id);
+  });
+
+  testWidgets('desktop room promotion keeps the playing surface and layout', (tester) async {
+    phone(tester);
+    tester.view.physicalSize = const Size(1280, 720);
+    final state = AppState()..setDisplayName('Meera');
+    addTearDown(state.dispose);
+    final video = VideoItem.fromMap({'id': 'abcdefghijk', 'durationSec': 240});
+    state.watchAlone(video);
+    await tester.pumpWidget(AppScope(state: state,
+      child: MaterialApp(theme: AppTheme.dark(), home: const RoomScreen())));
+    final surface = find.byType(RoomVideoSurface);
+    final original = tester.state(surface);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    final party = Room(id: 'party', code: 'TEST', name: 'Room',
+      hostId: state.user!.id, video: video, playing: true);
+    state.openRoom(party, preservePlayback: true);
+    await tester.pump();
+    expect(tester.state(surface), same(original));
+    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.contain);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('keyboard keeps player, latest reply and composer visible', (tester) async {

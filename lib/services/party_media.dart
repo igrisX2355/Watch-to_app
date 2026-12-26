@@ -29,6 +29,7 @@ class PartyMedia {
   int _voiceEpoch=0,_videoEpoch=0;
   bool _wanted=false,_speaking=false,_connecting=false;
   int _silence=0,_ticks=0;
+  int _retries = 0;
   List<int> _size=[1920,1080];
 
   Map<String,dynamic> _call(String action,[Map<String,dynamic> fields=const {}]){
@@ -55,7 +56,13 @@ class PartyMedia {
       final state=_call('status');
       if(_wanted){
         connected=state['connected']==true;
+        if (!_connecting && state['voiceDenied'] == true) {
+          error = 'Voice relay rejected access. Check the relay project and signing key.';
+          stopVoice();
+          return;
+        }
         if(connected){
+          _retries = 0;
           status=_managedVoice?'MoQ voice':'QUIC voice';_ticks=0;
           rtt=state['rtt'];
           levels=(state['levels'] as Map).map((key,value)=>MapEntry(key as String,(value as num).toDouble()));
@@ -63,11 +70,21 @@ class PartyMedia {
           final speaking=mic && _silence<3;
           if(speaking!=_speaking){_speaking=speaking;unawaited(api.voice(id,!mic,speaking).catchError((_){mute();}));}
         }else if(!_connecting && ++_ticks>=45){
-          _ticks=0;unawaited(joinVoice());
+          unawaited(_retryVoice());
         }else if(!_connecting){status='Connecting voice…';}
       }
       changed();
     });
+  }
+  Future<void> _retryVoice() async {
+    if (!_wanted || _connecting) return;
+    if (_retries >= 2) {
+      error = 'Voice unavailable. Check your network and try again.';
+      stopVoice();
+      return;
+    }
+    _retries++;
+    await joinVoice();
   }
   void _scheduleVoiceRenewal(String id,int epoch){
     _voiceRenewal?.cancel();
@@ -82,7 +99,7 @@ class PartyMedia {
           return;
         }
         if(_call('renewVoice',{'ticket':grant['ticket']})['renewed']!=true){
-          await joinVoice();
+          await _retryVoice();
           return;
         }
         _scheduleVoiceRenewal(id,epoch);
@@ -90,8 +107,8 @@ class PartyMedia {
         if(epoch!=_voiceEpoch)return;
         if(failure.status==401 || failure.status==403 || failure.status==404){
           stopVoice();
-        }else{await joinVoice();}
-      }catch(_){if(epoch==_voiceEpoch)await joinVoice();}
+        }else{await _retryVoice();}
+      }catch(_){if(epoch==_voiceEpoch)await _retryVoice();}
     });
   }
   void _scheduleScreenRenewal(String id,int epoch,bool publish){
@@ -114,6 +131,8 @@ class PartyMedia {
   Future<void> joinVoice() async {
     final id=room;if(id==null || _connecting)return;
     final epoch=++_voiceEpoch;
+    _ticks = 0;
+    connected = false;
     _voiceRenewal?.cancel();
     _connecting=true;_wanted=true;error=null;status='Connecting voice…';changed();
     try {
@@ -165,6 +184,7 @@ class PartyMedia {
   void stopVoice(){
     if(!_wanted)return;
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
+    _retries = 0;
     _voiceEpoch++;_connecting=false;mic=false;_speaking=false;connected=false;_wanted=false;levels={};status='Voice off';
     try{_call('stopVoice');}catch(_){}
     if(Platform.isAndroid)unawaited(channel.invokeMethod<void>('stopVoice').catchError((_ ){}));

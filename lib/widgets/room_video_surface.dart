@@ -139,6 +139,7 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface>
   }
 
   Future<void> _initialize() async {
+    MediaKit.ensureInitialized();
     final player = Player(
       configuration: const PlayerConfiguration(title: 'Watchto'),
     );
