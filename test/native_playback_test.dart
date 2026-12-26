@@ -112,6 +112,15 @@ https://edge.example/next.m4s
     expect(source.url, streamUrl);
   });
 
+  test('native playback keeps the original HTTPS URL', () {
+    const streamUrl = 'https://rr.example.googlevideo.com/videoplayback?id=1';
+    final source = PlaybackSource.fromMap({'streamUrl': streamUrl});
+    addTearDown(source.release);
+
+    expect(source.url, 'watchto://rr.example.googlevideo.com/videoplayback?id=1');
+    expect(source.nativeUrl, streamUrl);
+  });
+
   test('timed out Auto retries once; manual quality stays fixed', () async {
     final resolver = StreamResolver();
     final video = VideoItem.fromMap({'id': '3AYEIes83I8'});

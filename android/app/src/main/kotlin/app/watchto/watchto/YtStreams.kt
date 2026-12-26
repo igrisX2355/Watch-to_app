@@ -89,10 +89,9 @@ object YtStreams {
             "source" to "newpipe",
             "qualities" to available.toList(),
         )
-        // For adaptive 1440p/2160p we build an indexed DASH manifest so libmpv
-        // demuxes audio+video in one source (matches RustTube, keeps A/V in sync).
-        // 1080p and below keep the existing separate-track fast path.
-        val dashVideos = if (maxHeight > 0) adaptive.filter { it.qualityEdge == target } else adaptive
+        // Keep the complete capped ladder in DASH so Media3 can adapt to bandwidth
+        // and device decode capability instead of pinning playback to one itag.
+        val dashVideos = adaptive.filter { maxHeight == 0 || it.qualityEdge <= maxHeight }
         val dash = if (!live && chosen != null && chosenAudio != null && chosen.qualityEdge > 1080 &&
             dashVideos.isNotEmpty()) buildDash(info.duration, dashVideos, listOf(chosenAudio)) else null
         if (live) {

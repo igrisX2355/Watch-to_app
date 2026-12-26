@@ -56,5 +56,8 @@ flutter {
 
 dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
+    implementation("androidx.media3:media3-ui:1.11.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

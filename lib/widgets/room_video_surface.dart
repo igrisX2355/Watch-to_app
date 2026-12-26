@@ -13,6 +13,7 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import 'fluid_switcher.dart';
 import 'misc.dart';
+import 'android_media3_surface.dart';
 
 class RoomVideoSurface extends StatefulWidget {
   const RoomVideoSurface({
@@ -69,11 +70,17 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface>
   }
 
   void _backgroundAudio(bool playing) {
-    if (defaultTargetPlatform != TargetPlatform.android || playing == _serviceActive) return;
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        playing == _serviceActive)
+      return;
     _serviceActive = playing;
-    unawaited(_channel.invokeMethod<void>('playback', playing).catchError((Object error) {
-      if (mounted && playing) _serviceActive = false;
-    }));
+    unawaited(
+      _channel.invokeMethod<void>('playback', playing).catchError((
+        Object error,
+      ) {
+        if (mounted && playing) _serviceActive = false;
+      }),
+    );
   }
 
   bool get _acceptEvents => _ready && _current(_source);
@@ -156,7 +163,8 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface>
       }),
       player.stream.duration.listen(_reportDuration),
       player.stream.playing.listen((playing) {
-        if (mounted && playing == player.state.playing) _backgroundAudio(playing);
+        if (mounted && playing == player.state.playing)
+          _backgroundAudio(playing);
         if (!_acceptEvents ||
             _seek != _state.seekRevision ||
             player.state.completed ||
@@ -256,9 +264,17 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface>
         _activeSource = source;
         failure = 'Could not open the media tracks';
         final start = room.positionSec > 0 && !video.isLive && source.isHls
-            ? Duration(seconds: room.positionSec) : null;
-        _seek = start == null && room.positionSec > 0 ? -1 : _state.seekRevision;
-        await source.open(player, current: () => _current(revision), start: start, timeout: timeout);
+            ? Duration(seconds: room.positionSec)
+            : null;
+        _seek = start == null && room.positionSec > 0
+            ? -1
+            : _state.seekRevision;
+        await source.open(
+          player,
+          current: () => _current(revision),
+          start: start,
+          timeout: timeout,
+        );
       });
       if (!_current(revision)) return;
       await _applyControls(revision, initial: true);
@@ -349,6 +365,9 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface>
 
   @override
   Widget build(BuildContext context) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidMedia3Surface(room: widget.room, fit: widget.fit);
+    }
     final video = widget.room.video;
     final controller = _controller;
     final error = _state.playbackError;

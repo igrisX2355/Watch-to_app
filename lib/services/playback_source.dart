@@ -8,6 +8,7 @@ import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 class PlaybackSource {
   PlaybackSource._(
     this.url, {
+    required this.nativeUrl,
     this.audioUrl,
     this.dash,
     this.name,
@@ -15,6 +16,7 @@ class PlaybackSource {
   });
 
   final String url;
+  final String nativeUrl;
   bool get isHls => Uri.parse(url).path.toLowerCase().endsWith('.m3u8');
   final String? audioUrl;
 
@@ -27,8 +29,7 @@ class PlaybackSource {
   Directory? _dashDir;
 
   bool keyframeJump(Duration from, Duration target, Duration buffered) {
-    if (!Uri.parse(url).path.toLowerCase().endsWith('.m3u8'))
-      return false;
+    if (!Uri.parse(url).path.toLowerCase().endsWith('.m3u8')) return false;
     if ((target - from).abs() < const Duration(seconds: 8)) return false;
     return target < from || target > buffered;
   }
@@ -97,8 +98,11 @@ class PlaybackSource {
       return value;
     }
 
+    final nativeUrl = data['streamUrl'] as String?;
+    if (nativeUrl == null) throw const FormatException('Missing media URL');
     return PlaybackSource._(
-      mediaUrl(data['streamUrl']),
+      mediaUrl(nativeUrl),
+      nativeUrl: nativeUrl,
       audioUrl: data['audioUrl'] == null ? null : mediaUrl(data['audioUrl']),
       dash: data['dashUrl'] as String?,
       name: data['id'] as String?,
@@ -157,7 +161,12 @@ class PlaybackSource {
         if (_dashDir != dir) await dir.delete(recursive: true);
       }
       NativeCore.takeStreamStatus(player);
-      await player.open(Media(Uri.file(file.path).toString(), start: start), play: false).timeout(timeout);
+      await player
+          .open(
+            Media(Uri.file(file.path).toString(), start: start),
+            play: false,
+          )
+          .timeout(timeout);
     } else if (url.startsWith('watchto://')) {
       await player.stop().timeout(timeout);
       if (!current()) return;

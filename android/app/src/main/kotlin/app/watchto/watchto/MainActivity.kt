@@ -20,6 +20,10 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "watchto/media3_view",
+            Media3ViewFactory(messenger)
+        )
         media = MethodChannel(messenger,"watchto/media")
         media.setMethodCallHandler { call,result ->
             try {
