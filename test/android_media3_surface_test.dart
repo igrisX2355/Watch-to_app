@@ -93,6 +93,7 @@ void main() {
       final loads = <Completer<void>>[];
       late String events;
       final controls = <String>[];
+      final resizeModes = <bool>[];
       const video = 'https://edge.googlevideo.com/videoplayback?itag=313';
       const audio = 'https://edge.googlevideo.com/videoplayback?itag=140';
       messenger.setMockMethodCallHandler(
@@ -122,7 +123,9 @@ void main() {
         messenger.setMockMethodCallHandler(MethodChannel(channel), (
           call,
         ) async {
-          if (call.method == 'load') {
+          if (call.method == 'cover') {
+            resizeModes.add(call.arguments as bool);
+          } else if (call.method == 'load') {
             expect(call.arguments['maxHeight'], [0, 1440, 2160][loads.length]);
             expect(call.arguments['revision'], state.sourceRevision);
             expect(call.arguments['url'], video);
@@ -137,15 +140,16 @@ void main() {
         });
         return 1;
       });
-      await tester.pumpWidget(
+      Future<void> showSurface(BoxFit fit) => tester.pumpWidget(
         AppScope(
           state: state,
           child: Directionality(
             textDirection: TextDirection.ltr,
-            child: RoomVideoSurface(room: room),
+            child: RoomVideoSurface(room: room, fit: fit),
           ),
         ),
       );
+      await showSurface(BoxFit.cover);
       await tester.pump();
       expect(loads, hasLength(1));
       expect(controls, isNot(contains('play')));
@@ -158,6 +162,11 @@ void main() {
       expect(state.playbackError, isNull);
       expect(controls, containsAllInOrder(['seek', 'play']));
       controls.clear();
+      await showSurface(BoxFit.contain);
+      await showSurface(BoxFit.cover);
+      await tester.pump();
+      expect(resizeModes, [true, false, true]);
+      expect(loads, hasLength(2));
       for (var index = 0; index < 10; index++) {
         state.toggleCaptions();
         await tester.pump();

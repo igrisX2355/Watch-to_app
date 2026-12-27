@@ -146,10 +146,12 @@ class AppState extends ChangeNotifier {
   AppUser? _user;
   AppUser? get user => _user;
   String defaultQuality = 'Auto';
+  bool forceFullscreen = false;
   bool _solo = false;
   bool get solo => _solo;
 
   void restoreProfile(SharedPreferences preferences) {
+    forceFullscreen = preferences.getBool('forceFullscreen') ?? false;
     final quality = preferences.getString('defaultQuality');
     if (quality != null && kVideoQualities.contains(quality))
       defaultQuality = quality;
@@ -164,6 +166,14 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       unawaited(_ensureSession());
     }
+  }
+
+  Future<void> setForceFullscreen(bool enabled) async {
+    if (forceFullscreen == enabled) return;
+    forceFullscreen = enabled;
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('forceFullscreen', enabled);
   }
 
   Future<void> setDefaultQuality(String quality) async {

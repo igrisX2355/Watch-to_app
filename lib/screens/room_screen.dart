@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit_video/media_kit_video.dart'
+    show defaultEnterNativeFullscreen, defaultExitNativeFullscreen;
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
@@ -70,7 +72,13 @@ class _RoomScreenState extends State<RoomScreen> {
   }
 
   Future<void> _systemBars(bool fullscreen) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (kIsWeb) return;
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      return fullscreen
+          ? defaultEnterNativeFullscreen()
+          : defaultExitNativeFullscreen();
+    }
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await const MethodChannel('watchto/player')
           .invokeMethod<void>('fullscreen', fullscreen);
@@ -103,7 +111,9 @@ class _RoomScreenState extends State<RoomScreen> {
     surface: RoomVideoSurface(
       key: _surface,
       room: room,
-      fit: _fullscreen ? BoxFit.cover : BoxFit.contain,
+      fit: _fullscreen && AppScope.of(context).forceFullscreen
+          ? BoxFit.cover
+          : BoxFit.contain,
     ),
   );
 

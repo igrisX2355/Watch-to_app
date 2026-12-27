@@ -93,6 +93,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _section(context, 'Playback', p, t, [
                 _toggleRow(
                   context,
+                  'Force fullscreen',
+                  state.forceFullscreen,
+                  state.setForceFullscreen,
+                ),
+                Text(
+                  'Zoom to fill the screen. Edges may be cropped.',
+                  style: t.caption,
+                ),
+                Divider(color: p.borderHairline, height: Spacing.s6),
+                _toggleRow(
+                  context,
                   'Autoplay when the room starts',
                   _autoplay,
                   (v) => setState(() => _autoplay = v),

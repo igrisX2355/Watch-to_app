@@ -101,7 +101,7 @@ class MediaRangeProxy {
             ? 1
             : started
             ? 1048576
-            : 262144;
+            : 65536;
         final upper = offset + min<int>(last - offset, size - 1);
         final block = await _fetch(
           client,
@@ -176,11 +176,12 @@ class MediaRangeProxy {
           final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
               .firstMatch(upstream.headers['content-range']?.join(',') ?? '');
           final total = int.tryParse(range?.group(3) ?? '') ?? 0;
-          final last = min(end, total - 1);
+          final last = int.tryParse(range?.group(2) ?? '') ?? -1;
           final count = last - start + 1;
           if (count <= 0 ||
               range?.group(1) != '$start' ||
-              range?.group(2) != '$last' ||
+              last > end ||
+              last >= total ||
               (track.length != null && total != track.length) ||
               (upstream.contentLength >= 0 &&
                   upstream.contentLength != count)) {

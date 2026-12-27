@@ -33,7 +33,7 @@ jobs:
       - name: Compile shared NewPipe extractor
         run: |
           $env:JAVA_HOME = $env:JAVA_HOME_21_X64
-          gradle -p windows/extractor installDist --no-daemon
+          gradle -p windows/extractor test installDist --no-daemon
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:JAVA_HOME/bin/jlink.exe" --add-modules java.se,jdk.crypto.ec,jdk.charsets,jdk.unsupported --strip-debug --no-header-files --no-man-pages --output runtime
       - name: Build Windows voice and screen sharing library

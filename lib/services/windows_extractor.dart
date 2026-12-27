@@ -63,7 +63,7 @@ class WindowsExtractor {
       );
       return await result.future.timeout(const Duration(seconds: 20));
     } on TimeoutException {
-      process.kill();
+      if (_pending.length == 1 && method == 'resolve') process.kill();
       rethrow;
     } finally {
       _pending.remove(request);

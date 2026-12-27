@@ -11,11 +11,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -56,6 +59,8 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
     private var revision = -1
     private var pending: MethodChannel.Result? = null
     private var requireAudio = false
+    private var manualDash = false
+    private var decoderFallback: TrackSelectionOverride? = null
     private val timeout = Runnable { failLoad("MEDIA_TIMEOUT") }
     private val tick = Runnable { emit() }
 
@@ -99,8 +104,11 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     val audio = args["audio"] as? String
                     requireAudio = audio != null || dash != null
                     val maxHeight = (args["maxHeight"] as? Number)?.toInt() ?: 0
+                    manualDash = maxHeight > 0 && !dash.isNullOrBlank()
+                    decoderFallback = null
                     val limit = if (maxHeight > 0 && dash == null && audio == null) maxHeight else Int.MAX_VALUE
                     selector.parameters = selector.buildUponParameters()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                         .clearViewportSizeConstraints()
                         .setMaxVideoSize(Int.MAX_VALUE, limit)
                         .setExceedVideoConstraintsIfNecessary(false)
@@ -116,6 +124,11 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     }
                     handler.postDelayed(timeout, 30_000)
                     player.prepare()
+                }
+                "cover" -> {
+                    playerView.resizeMode = if (call.arguments == true) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    result.success(null)
                 }
                 "stop" -> { reset(); result.success(null) }
                 "play" -> { player.play(); result.success(null) }
@@ -139,6 +152,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         pending?.error("cancelled", "Load replaced", null)
         pending = null
         revision = -1
+        decoderFallback = null
         player.pause()
         player.stop()
         player.clearMediaItems()
@@ -155,6 +169,37 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { sink = events; emit() }
     override fun onCancel(arguments: Any?) { sink = null; handler.removeCallbacks(tick) }
+    override fun onTracksChanged(tracks: Tracks) {
+        if (pending == null || !manualDash || tracks.groups.isEmpty()) return
+        var best: TrackSelectionOverride? = null
+        var bestEdge = 0
+        var fallbackEdge = 0
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (index in 0 until group.length) {
+                val format = group.getTrackFormat(index)
+                val edge = minOf(format.width, format.height)
+                if (!group.isTrackSupported(index)) {
+                    Log.d("WatchtoMedia3", "${edge}p ${format.codecs} support=${group.getTrackSupport(index)}")
+                    continue
+                }
+                if (edge > bestEdge || (edge == bestEdge && group.isTrackSelected(index))) {
+                    best = TrackSelectionOverride(group.mediaTrackGroup, index)
+                    bestEdge = edge
+                }
+                if (edge > fallbackEdge && edge <= 1080) {
+                    decoderFallback = TrackSelectionOverride(group.mediaTrackGroup, index)
+                    fallbackEdge = edge
+                }
+            }
+        }
+        manualDash = false
+        if (bestEdge <= 1080) decoderFallback = null
+        if (best != null) {
+            selector.parameters = selector.buildUponParameters().setOverrideForType(best).build()
+        }
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
             Log.d("WatchtoMedia3", "revision=$revision state=${player.playbackState} dropped=$droppedFrames")
@@ -164,6 +209,17 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                 Player.EVENT_VIDEO_SIZE_CHANGED, Player.EVENT_TIMELINE_CHANGED)) emit()
     }
     override fun onPlayerError(error: PlaybackException) {
+        val fallback = decoderFallback
+        val format = (error as? ExoPlaybackException)?.rendererFormat
+        if (fallback != null && format != null && minOf(format.width, format.height) > 1080 &&
+            (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)) {
+            decoderFallback = null
+            Log.w("WatchtoMedia3", "revision=$revision ${error.errorCodeName}; retrying supported video")
+            selector.parameters = selector.buildUponParameters().setOverrideForType(fallback).build()
+            player.prepare()
+            return
+        }
         val causes = generateSequence(error.cause) { it.cause }.take(5).joinToString(" <- ") {
             if (it is HttpDataSource.InvalidResponseCodeException) "HTTP ${it.responseCode}" else it.javaClass.simpleName
         }
@@ -182,8 +238,12 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         val result = pending
         if (result != null && player.playbackState == Player.STATE_READY) {
             val tracks = player.currentTracks
-            if (!tracks.isTypeSelected(C.TRACK_TYPE_VIDEO) || (requireAudio && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO))) {
-                failLoad("UNSUPPORTED_TRACKS")
+            if (!tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                failLoad("No supported video track")
+                return
+            }
+            if (requireAudio && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+                failLoad("No supported audio track")
                 return
             }
             handler.removeCallbacks(timeout)

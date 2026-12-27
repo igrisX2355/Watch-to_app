@@ -66,8 +66,19 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     }
   }
 
+  @override
+  void didUpdateWidget(AndroidMedia3Surface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.fit != widget.fit) _updateFit();
+  }
+
+  void _updateFit() {
+    _channel?.invokeMethod<void>('cover', widget.fit == BoxFit.cover).ignore();
+  }
+
   void _created(int id) {
     _channel = MethodChannel('watchto/media3/$id');
+    _updateFit();
     _events = EventChannel('watchto/media3/$id/events')
         .receiveBroadcastStream()
         .listen(

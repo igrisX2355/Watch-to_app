@@ -102,7 +102,7 @@ void main() {
     await tester.pump();
     expect(find.byTooltip('Exit fullscreen').hitTestable(), findsOneWidget);
     expect(tester.getSize(surface), const Size(844, 390));
-    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.cover);
+    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.contain);
     await capture('fullscreen');
   });
 }

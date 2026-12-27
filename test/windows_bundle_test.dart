@@ -7,14 +7,21 @@ import 'package:media_kit/media_kit.dart';
 import 'package:watchto/services/media_range_proxy.dart';
 import 'package:watchto/services/playback_source.dart';
 
+class _ProbePlayer extends NativePlayer {
+  _ProbePlayer() : super(configuration: const PlayerConfiguration(vo: 'null'));
+
+  void reportProbeError() =>
+      errorController.add('Recoverable libmpv probe error');
+}
+
 void main() {
   final library = Platform.environment['WATCHTO_TEST_MPV'];
   test('bundled libmpv opens proxied 2160p video and audio', () async {
     MediaKit.ensureInitialized(libmpv: library);
-    final player = Player(configuration: const PlayerConfiguration(vo: 'null'));
+    final native = _ProbePlayer();
+    final player = Player(platformPlayer: native);
     addTearDown(() => PlaybackSource.dispose(player));
     await PlaybackSource.initialize(player);
-    final native = player.platform as NativePlayer;
     await native.setProperty('ao', 'null');
     await native.setProperty('vid', 'auto');
 
@@ -26,6 +33,15 @@ void main() {
     };
     final requested = <String>{};
     server.listen((request) async {
+      if (request.uri.path == '/denied') {
+        request.response.statusCode = HttpStatus.forbidden;
+        await request.response.close();
+        return;
+      }
+      if (requested.isEmpty) {
+        native.reportProbeError();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
       requested.add(request.uri.path);
       final data = tracks[request.uri.path]!;
       final range = request.headers.value('range')!.substring(6).split('-');
@@ -57,5 +73,26 @@ void main() {
     await player.pause();
     await source.seek(player, const Duration(seconds: 1));
     expect(source.deliveryFailure, isNull);
+    expect(await source.stoppedAfterError(player), isFalse);
+    final deniedProxy = await MediaRangeProxy.start(
+      '$base/denied',
+      '$base/audio',
+    );
+    final denied = source.throughProxy(deniedProxy);
+    addTearDown(denied.release);
+    await expectLater(
+      denied.open(
+        player,
+        current: () => true,
+        timeout: const Duration(seconds: 3),
+      ),
+      throwsA(
+        isA<PlaybackFailure>().having(
+          (error) => error.message,
+          'message',
+          contains('HTTP 403'),
+        ),
+      ),
+    );
   }, skip: library == null);
 }

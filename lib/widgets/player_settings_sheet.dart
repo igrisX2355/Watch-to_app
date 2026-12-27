@@ -82,6 +82,22 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 selected: room.quality,
                 onPick: (q) => state.setQuality(q),
               ),
+              ListenableBuilder(
+                listenable: state.playbackProgress,
+                builder: (context, _) {
+                  final stats = state.videoStats;
+                  final cap = int.tryParse(room.quality.split('p').first);
+                  if (stats == null ||
+                      cap == null ||
+                      (stats.height >= cap && stats.width >= cap)) {
+                    return const SizedBox.shrink();
+                  }
+                  return Text(
+                    'Playing ${stats.width} × ${stats.height} · ${room.quality} requested',
+                    style: t.caption,
+                  );
+                },
+              ),
               const SizedBox(height: Spacing.s5),
               _label(context, 'SOURCE'),
               Text(
@@ -90,6 +106,17 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
               ),
               const SizedBox(height: Spacing.s5),
               _label(context, 'EXPERIENCE'),
+              _toggleRow(
+                context,
+                'Force fullscreen',
+                state.forceFullscreen,
+                state.setForceFullscreen,
+              ),
+              Text(
+                'Zoom to fill the screen. Edges may be cropped.',
+                style: t.caption,
+              ),
+              Divider(color: p.borderHairline, height: Spacing.s5),
               _toggleRow(
                 context,
                 'Captions',

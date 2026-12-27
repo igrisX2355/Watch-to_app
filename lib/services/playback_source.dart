@@ -193,6 +193,16 @@ class PlaybackSource {
     return 'libmpv could not play the media';
   }
 
+  Future<bool> stoppedAfterError(Player player) async {
+    final native = player.platform;
+    if (native is! NativePlayer) return true;
+    try {
+      return await native.getProperty('idle-active') == 'yes';
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> open(
     Player player, {
     required bool Function() current,
@@ -201,21 +211,45 @@ class PlaybackSource {
   }) async {
     if (!current()) return;
     final failure = Completer<void>();
-    final errors = player.stream.error.listen((message) {
-      if (current() && message.isNotEmpty && !failure.isCompleted) {
-        failure.completeError(
-          PlaybackFailure(deliveryFailure ?? mpvError(message)),
-        );
-      }
-    });
+    Timer? check;
     var active = true;
+    var submitted = false;
+    String? diagnostic;
+    final errors = player.stream.error.listen((message) {
+      if (!current() || message.isEmpty || failure.isCompleted) return;
+      diagnostic = mpvError(message);
+      check ??= Timer(const Duration(milliseconds: 350), () async {
+        check = null;
+        if (!active || !current() || !submitted) return;
+        if (deliveryFailure == null && !await stoppedAfterError(player)) return;
+        if (active && current() && !failure.isCompleted) {
+          failure.completeError(
+            PlaybackFailure(deliveryFailure ?? diagnostic!),
+          );
+        }
+      });
+    });
     try {
       await Future.any([
         failure.future,
-        _openTracks(player, () => active && current(), start),
+        _openTracks(
+          player,
+          () => active && current(),
+          start,
+          () => submitted = true,
+        ),
       ]).timeout(timeout);
+    } on TimeoutException {
+      final detail =
+          deliveryFailure ??
+          (submitted && current() && await stoppedAfterError(player)
+              ? diagnostic
+              : null);
+      if (detail != null) throw PlaybackFailure(detail);
+      rethrow;
     } finally {
       active = false;
+      check?.cancel();
       await errors.cancel();
     }
   }
@@ -224,6 +258,7 @@ class PlaybackSource {
     Player player,
     bool Function() current,
     Duration? start,
+    VoidCallback submitted,
   ) async {
     const timeout = Duration(seconds: 15);
     if (isEdl || url.startsWith('watchto://')) {
@@ -237,6 +272,7 @@ class PlaybackSource {
       NativeCore.takeStreamStatus(player);
       await player.open(Media(url, start: start), play: false).timeout(timeout);
     }
+    submitted();
     if (!current()) return;
     if (isHls) {
       final platform = player.platform;

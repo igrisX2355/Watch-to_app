@@ -7,6 +7,8 @@ import org.junit.Test
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.services.youtube.ItagItem
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 class YtStreamsTest {
@@ -26,6 +28,51 @@ class YtStreamsTest {
         assertFalse(YtStreams.validRanges(0, 120, 120, 499))
         assertFalse(YtStreams.validRanges(0, 120, 121, 121))
         assertFalse(YtStreams.validRanges(0, 120, 499, 121))
+    }
+
+    @Test fun manualDashKeepsIndexedFallbacksButNeverExceedsShortEdgeCap() {
+        fun track(id: Int, edge: Int) = VideoStream.Builder().setId("$id").setContent(signed, true)
+            .setMediaFormat(MediaFormat.WEBM).setIsVideoOnly(true).setResolution("${edge}p")
+            .setItagItem(item(id).apply {
+                width = edge
+                height = edge * 16 / 9
+                codec = "vp9"
+            }).build()
+        val tracks = listOf(track(313, 2160), track(271, 1440), track(248, 1080))
+        assertEquals(tracks, YtStreams.dashLadder(tracks, 2160))
+        assertEquals(tracks.drop(1), YtStreams.dashLadder(tracks, 1440))
+        assertEquals(tracks.takeLast(1), YtStreams.dashLadder(tracks, 720))
+        assertEquals(tracks, YtStreams.dashLadder(tracks, 0))
+    }
+
+    @Test fun changingQualityReusesVodMetadataUntilInvalidated() {
+        val id = "cachedvideo"
+        var requests = 0
+        fun load(height: Int, live: Boolean = false) = YtStreams.resolve(id, height, false) {
+            requests++
+            val type = if (live) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
+            StreamInfo(0, signed, signed, type, id, "test", 0).apply {
+                hlsUrl = "https://example.org/live.m3u8"
+                audioStreams = emptyList()
+                videoOnlyStreams = emptyList()
+                videoStreams = listOf(720, 360).map { edge ->
+                    VideoStream.Builder().setId("$edge").setContent(signed, true)
+                        .setMediaFormat(MediaFormat.MPEG_4).setIsVideoOnly(false).setResolution("${edge}p")
+                        .setItagItem(item(if (edge == 720) 22 else 18).apply {
+                            width = edge * 16 / 9
+                            this.height = edge
+                            codec = "avc1"
+                        }).build()
+                }
+            }
+        }
+        assertEquals("720p", load(720)["quality"])
+        assertEquals("360p", load(360)["quality"])
+        assertEquals(1, requests)
+        YtStreams.invalidate(id)
+        assertEquals("live", load(0, true)["quality"])
+        assertEquals("live", load(0, true)["quality"])
+        assertEquals(3, requests)
     }
 
     @Test fun includesBothIndexedTracksWithExactUrlsAndMetadata() {

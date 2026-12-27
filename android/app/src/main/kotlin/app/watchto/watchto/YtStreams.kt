@@ -14,8 +14,9 @@ import java.util.Locale
 object YtStreams {
     private val yt get() = ServiceList.YouTube
 
-    private data class Entry(val at: Long, val data: Map<String, Any?>)
+    private data class Entry(val at: Long, val info: StreamInfo)
     private val cache = LinkedHashMap<String, Entry>()
+    private var generation = 0L
     private data class SearchEntry(val at: Long, val data: List<Map<String, Any?>>)
     private val searchCache = LinkedHashMap<String, SearchEntry>()
     private const val TTL = 4 * 3600_000L
@@ -29,26 +30,21 @@ object YtStreams {
     private fun qualityLabel(edge: Int): String = "${edge}p"
 
     @Synchronized
-    private fun recall(key: String): Map<String, Any?>? {
-        val e = cache[key] ?: return null
-        if (System.currentTimeMillis() - e.at > TTL) { cache.remove(key); return null }
-        return e.data
+    fun invalidate(id: String) {
+        cache.remove(id)
+        generation++
     }
-
-    @Synchronized
-    private fun remember(key: String, data: Map<String, Any?>) {
-        cache[key] = Entry(System.currentTimeMillis(), data)
-        if (cache.size > 24) cache.remove(cache.keys.first())
-    }
-
-    @Synchronized
-    fun invalidate(id: String) { cache.keys.removeAll { it.startsWith("$id@") } }
 
     /** Resolve playable URLs for [id], capped at [maxHeight] (0 = best available). */
-    fun resolve(id: String, maxHeight: Int, includeDash: Boolean = true): Map<String, Any?> {
-        val key = "$id@$maxHeight@$includeDash"
-        recall(key)?.let { return it }
-        val info = StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id")
+    fun resolve(
+        id: String, maxHeight: Int, includeDash: Boolean = true,
+        fetch: () -> StreamInfo = { StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id") }
+    ): Map<String, Any?> {
+        val (cached, version) = synchronized(this) {
+            val entry = cache[id]?.takeIf { System.currentTimeMillis() - it.at < TTL }
+            entry?.info to generation
+        }
+        val info = cached ?: fetch()
         val live = info.streamType == StreamType.LIVE_STREAM ||
             info.streamType == StreamType.AUDIO_LIVE_STREAM
         val video = info.videoOnlyStreams.progressiveVideo().filter(::usableVideo).sortedWith(
@@ -101,8 +97,12 @@ object YtStreams {
             base["streamUrl"] = chosen.content
             base["audioUrl"] = chosenAudio.content
             if (canDash && hasIndexedRanges(chosen)) {
-                val ladder = adaptive.filter { hasIndexedRanges(it) && (maxHeight == 0 || it.qualityEdge == target) }
-                base["dashUrl"] = checkNotNull(buildDash(info.duration, ladder, listOf(chosenAudio)))
+                val ladder = dashLadder(adaptive, maxHeight)
+                val compatibleAudio = audio.filter {
+                    indexedAudio(it) && it.audioLocale == chosenAudio.audioLocale &&
+                        it.audioTrackType == chosenAudio.audioTrackType
+                }.distinctBy { Triple(it.format?.mimeType, it.codec, it.itagItem?.audioChannels) }
+                base["dashUrl"] = checkNotNull(buildDash(info.duration, ladder, compatibleAudio))
             }
             base["videoItag"] = chosen.itag
             base["fps"] = chosen.fps
@@ -124,7 +124,12 @@ object YtStreams {
         } else {
             throw IllegalStateException("No playable streams were found for this video")
         }
-        if (!live) remember(key, base)
+        if (!live && cached == null) synchronized(this) {
+            if (version == generation) {
+                cache[id] = Entry(System.currentTimeMillis(), info)
+                if (cache.size > 4) cache.remove(cache.keys.first())
+            }
+        }
         return base
     }
 
@@ -152,6 +157,13 @@ object YtStreams {
 
     private fun hasIndexedRanges(stream: VideoStream) =
         validRanges(stream.initStart, stream.initEnd, stream.indexStart, stream.indexEnd)
+
+    internal fun dashLadder(streams: List<VideoStream>, maxHeight: Int): List<VideoStream> {
+        val indexed = streams.filter(::hasIndexedRanges)
+        if (maxHeight == 0) return indexed
+        val cap = maxOf(maxHeight, indexed.minOfOrNull { it.qualityEdge } ?: 0)
+        return indexed.filter { it.qualityEdge <= cap }
+    }
 
     private fun indexedAudio(stream: AudioStream) = !stream.codec.isNullOrBlank() &&
         !stream.format?.mimeType.isNullOrBlank() &&

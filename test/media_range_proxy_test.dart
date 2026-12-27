@@ -67,13 +67,37 @@ void main() {
     expect(bytes.length, length - 2);
     expect(bytes.sublist(bytes.length - 5), [1, 2, 3, 4, 5]);
     expect(requests, [
-      'bytes=2-262145',
-      'bytes=262146-262149',
-      'bytes=262146-262149',
+      'bytes=2-65537',
+      'bytes=65538-262149',
+      'bytes=65538-262149',
     ]);
     final seek = await fetch(proxy.urls.first, 'bytes=262147-');
     expect(await seek.expand((chunk) => chunk).toList(), [3, 4, 5]);
     expect(logs.join(), isNot(contains('private')));
+    expect(proxy.failure, isNull);
+  });
+
+  test('continues a short 206 response from the actual next byte', () async {
+    server.listen((request) {
+      requests.add(request.headers.value('range')!);
+      final start = requests.length == 1 ? 2 : 5;
+      request.response
+        ..statusCode = 206
+        ..headers.set('Content-Range', 'bytes $start-${start + 2}/10')
+        ..add([start, start + 1, start + 2])
+        ..close();
+    });
+    final response = await fetch(proxy.urls.first, 'bytes=2-7');
+    expect(response.statusCode, 206);
+    expect(await response.expand((chunk) => chunk).toList(), [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+    ]);
+    expect(requests, ['bytes=2-7', 'bytes=5-7']);
     expect(proxy.failure, isNull);
   });
 

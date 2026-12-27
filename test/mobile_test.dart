@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/models/models.dart';
 import 'package:watchto/state/app_state.dart';
 import 'package:watchto/services/mock_service.dart';
@@ -21,6 +22,7 @@ void main() {
   }
 
   testWidgets('fullscreen follows first play and respects exit until next video', (tester) async {
+    SharedPreferences.setMockInitialValues({});
     phone(tester);
     final state = AppState()..setDisplayName('Meera');
     addTearDown(state.dispose);
@@ -35,7 +37,26 @@ void main() {
     state.togglePlayback();
     await tester.pump();
     expect(tester.getSize(surface), const Size(390, 844));
+    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.contain);
+    final revision = state.sourceRevision;
+    await tester.tap(find.byTooltip('Playback options'));
+    await tester.pumpAndSettle();
+    final row = find.ancestor(
+      of: find.text('Force fullscreen'),
+      matching: find.byType(Row),
+    ).first;
+    final toggle = find.descendant(of: row, matching: find.byType(Switch));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
     expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.cover);
+    expect(state.sourceRevision, revision);
+    expect(tester.state(surface), same(original));
+    final restored = AppState()..restoreProfile(await SharedPreferences.getInstance());
+    addTearDown(restored.dispose);
+    expect(restored.forceFullscreen, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pump();
     state.togglePlayback();
@@ -248,7 +269,7 @@ void main() {
     expect(find.byTooltip('Exit fullscreen'), findsOneWidget);
     expect(find.byTooltip('Reactions'), findsOneWidget);
     expect(state.self!.name, 'Meera');
-    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.cover);
+    expect(tester.widget<RoomVideoSurface>(surface).fit, BoxFit.contain);
     final before = state.self!.voiceState;
     await tester.tap(find.byKey(const ValueKey('fullscreen-mic')));
     await tester.pump();

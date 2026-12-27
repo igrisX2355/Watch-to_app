@@ -60,6 +60,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   int _lastSyncCheck = -1;
   int? _driftStart;
   bool _checkingSync = false;
+  Timer? _errorCheck;
 
   bool _current(int revision) =>
       mounted &&
@@ -196,12 +197,21 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
         }
       }),
       player.stream.error.listen((message) {
-        if (_acceptEvents && message.isNotEmpty) {
-          _fail(
-            _source,
-            _activeSource?.deliveryFailure ?? PlaybackSource.mpvError(message),
-          );
-        }
+        final source = _activeSource;
+        final revision = _source;
+        if (!_acceptEvents || source == null || message.isEmpty) return;
+        _errorCheck ??= Timer(const Duration(milliseconds: 350), () async {
+          _errorCheck = null;
+          if (!_acceptEvents || !identical(source, _activeSource)) return;
+          if (await source.stoppedAfterError(player) &&
+              !player.state.completed &&
+              identical(source, _activeSource)) {
+            _fail(
+              revision,
+              source.deliveryFailure ?? PlaybackSource.mpvError(message),
+            );
+          }
+        });
       }),
       player.stream.log.listen((entry) {
         if (entry.level != 'error' && entry.level != 'fatal') return;
@@ -238,6 +248,8 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   }
 
   Future<void> _load(int revision) async {
+    _errorCheck?.cancel();
+    _errorCheck = null;
     final room = widget.room;
     final video = room.video;
     final quality = room.quality;
@@ -375,6 +387,8 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   }
 
   void _releasePlayer() {
+    _errorCheck?.cancel();
+    _errorCheck = null;
     _initialization = null;
     _controller = null;
     for (final subscription in _subscriptions) {
