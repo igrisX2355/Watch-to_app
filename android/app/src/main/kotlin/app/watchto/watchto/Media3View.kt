@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
@@ -78,7 +79,12 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         dataSource = DefaultDataSource.Factory(context, http)
         sourceFactory = DefaultMediaSourceFactory(dataSource)
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         player = ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setRenderersFactory(renderers)
             .setTrackSelector(selector)
             .setMediaSourceFactory(sourceFactory)
@@ -116,14 +122,16 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                         .setExceedVideoConstraintsIfNecessary(false)
                         .setExceedRendererCapabilitiesIfNecessary(false)
                         .build()
-                    if (!dash.isNullOrBlank()) {
+                    val source = if (!dash.isNullOrBlank()) {
                         val manifest = dash.byteInputStream().use { DashManifestParser().parse(Uri.EMPTY, it) }
-                        player.setMediaSource(DashMediaSource.Factory(dataSource).createMediaSource(manifest))
+                        DashMediaSource.Factory(dataSource).createMediaSource(manifest)
                     } else {
                         val video = sourceFactory.createMediaSource(MediaItem.fromUri(requireNotNull(url)))
-                        player.setMediaSource(if (audio == null) video else MergingMediaSource(
-                            video, sourceFactory.createMediaSource(MediaItem.fromUri(audio))))
+                        if (audio == null) video else MergingMediaSource(
+                            video, sourceFactory.createMediaSource(MediaItem.fromUri(audio)))
                     }
+                    val startMs = (args["startMs"] as? Number)?.toLong()
+                    if (startMs == null) player.setMediaSource(source) else player.setMediaSource(source, startMs)
                     handler.postDelayed(timeout, 30_000)
                     player.prepare()
                 }
@@ -160,12 +168,12 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         player.clearMediaItems()
     }
 
-    private fun failLoad(reason: String) {
+    private fun failLoad(reason: String, httpStatus: Int? = null) {
         handler.removeCallbacks(timeout)
         val result = pending
         pending = null
         Log.w("WatchtoMedia3", "revision=$revision $reason dropped=$droppedFrames")
-        if (result != null) result.error("media3", reason, null) else emit(reason)
+        if (result != null) result.error("media3", reason, null) else emit(reason, httpStatus)
         player.stop()
     }
 
@@ -226,10 +234,17 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             player.prepare()
             return
         }
-        val causes = generateSequence(error.cause) { it.cause }.take(5).joinToString(" <- ") {
+        val chain = generateSequence(error.cause) { it.cause }.take(5).toList()
+        val response = chain.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        val causes = chain.joinToString(" <- ") {
             if (it is HttpDataSource.InvalidResponseCodeException) "HTTP ${it.responseCode}" else it.javaClass.simpleName
         }
-        failLoad("${error.errorCodeName}: $causes")
+        val status = when {
+            response == null -> if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) 0 else null
+            response.headerFields.keys.any { it.equals("Retry-After", ignoreCase = true) } -> null
+            else -> response.responseCode
+        }
+        failLoad("${error.errorCodeName}: $causes", status)
     }
 
     override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedVideoFrames: Int, elapsedMs: Long) {
@@ -237,7 +252,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         Log.d("WatchtoMedia3", "revision=$revision dropped=$droppedFrames")
     }
 
-    private fun emit(error: String? = null) {
+    private fun emit(error: String? = null, httpStatus: Int? = null) {
         if (closed || revision < 0) return
         handler.removeCallbacks(tick)
         val video = player.videoFormat
@@ -281,6 +296,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             "fps" to video?.frameRate,
             "codec" to video?.codecs,
             "droppedFrames" to droppedFrames,
+            "httpStatus" to httpStatus,
             "error" to error
         ))
     }

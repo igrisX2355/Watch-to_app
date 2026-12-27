@@ -40,6 +40,8 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   bool? _lastPlaying;
   int _lastSeek = -1;
   int _lastPosition = -1;
+  int? _recoveredRevision;
+  int _healthySeconds = 0;
   bool _current(int revision) =>
       mounted &&
       _state?.activeRoom == widget.room &&
@@ -92,7 +94,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     }
   }
 
-  Future<void> _load(int revision) async {
+  Future<void> _load(int revision, {int? resumeMs}) async {
     final state = _state;
     final channel = _channel;
     if (state == null || channel == null || !_current(revision)) return;
@@ -117,9 +119,13 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       _source = source;
       state.setAvailableQualities(source.qualities);
       stage = 'Media3';
+      final resumeSeek = resumeMs != null && _lastSeek == state.seekRevision
+          ? _lastSeek
+          : null;
       await channel
           .invokeMethod<void>('load', {
             'revision': revision,
+            if (resumeSeek != null) 'startMs': resumeMs,
             'dash': source.dash,
             'url': source.nativeUrl,
             'audio': source.nativeAudioUrl,
@@ -127,7 +133,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
           })
           .timeout(const Duration(seconds: 32));
       if (!_current(revision)) return;
-      _lastSeek = -1;
+      _lastSeek = resumeSeek ?? -1;
       _settings = null;
       _lastPlaying = null;
       _lastPosition = -1;
@@ -201,13 +207,15 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         !_current(_revision)) {
       return;
     }
+    if (!_ready) return;
     final state = _state!;
     final eventError = value['error'];
     if (eventError is String && eventError.isNotEmpty) {
+      final position = (value['positionMs'] as num?)?.toInt();
+      if (_recoverSegment(value['httpStatus'], position)) return;
       _fail(_revision, 'Media3: $eventError');
       return;
     }
-    if (!_ready) return;
     final width = value['width'];
     final height = value['height'];
     if (width is int && height is int && width > 0 && height > 0) {
@@ -226,6 +234,13 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     final buffered = (value['bufferedMs'] as num?)?.toInt() ?? 0;
     final buffering = value['buffering'] == true;
     if (position ~/ 1000 != _lastPosition && _lastSeek == state.seekRevision) {
+      if (_recoveredRevision == _revision && value['playing'] == true) {
+        final delta = position ~/ 1000 - _lastPosition;
+        if (_lastPosition >= 0 && delta > 0 && delta <= 3) {
+          _healthySeconds += delta;
+          if (_healthySeconds >= 30) _recoveredRevision = null;
+        }
+      }
       _lastPosition = position ~/ 1000;
       state.reportPlayback(widget.room, position: _lastPosition);
     }
@@ -237,7 +252,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       revision: _revision,
       buffered: Duration(milliseconds: buffered),
       buffering: buffering,
-      percentage: duration > 0 ? (buffered * 100 / duration).clamp(0, 100) : 0,
+      percentage: ((buffered - position) / 100).clamp(0, 100),
     );
     if (value['completed'] == true) {
       state.completePlayback(
@@ -245,6 +260,40 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         position: Duration(milliseconds: position),
       );
     }
+  }
+
+  bool _recoverSegment(Object? status, int? positionMs) {
+    final room = widget.room;
+    final revision = _revision;
+    if (_recoveredRevision == revision || room.video.isLive) return false;
+    final expired =
+        room.video.fromYouTube &&
+        (positionMs ?? 0) > 0 &&
+        const {0, 403, 404, 410}.contains(status);
+    if (!expired && !const {408, 500, 502, 503, 504}.contains(status)) {
+      return false;
+    }
+    _recoveredRevision = revision;
+    _healthySeconds = 0;
+    setState(() => _ready = false);
+    final state = _state!;
+    final resumeMs = positionMs != null && positionMs > 0
+        ? positionMs
+        : room.positionSec * 1000;
+    state.reportBuffer(
+      room,
+      revision: revision,
+      buffered: Duration(milliseconds: resumeMs),
+      buffering: true,
+      percentage: 0,
+    );
+    state.resolver?.invalidate(room.video);
+    unawaited(
+      Future<void>.delayed(const Duration(seconds: 1), () {
+        if (_current(revision)) return _load(revision, resumeMs: resumeMs);
+      }),
+    );
+    return true;
   }
 
   void _fail(int revision, String message) {

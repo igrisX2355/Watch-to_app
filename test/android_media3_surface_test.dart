@@ -91,8 +91,11 @@ void main() {
       });
       final messenger = tester.binding.defaultBinaryMessenger;
       final loads = <Completer<void>>[];
+      final starts = <int?>[];
+      final requests = <String>[];
       late String events;
       final controls = <String>[];
+      final seeks = <int>[];
       final resizeModes = <bool>[];
       final hybridFallbacks = <bool>[];
       const video = 'https://edge.googlevideo.com/videoplayback?itag=313';
@@ -100,6 +103,7 @@ void main() {
       messenger.setMockMethodCallHandler(
         const MethodChannel('watchto/stream'),
         (call) async {
+          requests.add(call.method);
           if (call.method != 'resolve') return null;
           return {
             'id': room.video.id,
@@ -128,7 +132,11 @@ void main() {
           if (call.method == 'cover') {
             resizeModes.add(call.arguments as bool);
           } else if (call.method == 'load') {
-            expect(call.arguments['maxHeight'], [0, 1440, 2160][loads.length]);
+            expect(
+              call.arguments['maxHeight'],
+              int.tryParse(room.quality.split('p').first) ?? 0,
+            );
+            starts.add(call.arguments['startMs'] as int?);
             expect(call.arguments['revision'], state.sourceRevision);
             expect(call.arguments['url'], video);
             expect(call.arguments['audio'], audio);
@@ -136,6 +144,7 @@ void main() {
             loads.add(load);
             await load.future;
           } else {
+            if (call.method == 'seek') seeks.add(call.arguments as int);
             controls.add(call.method);
           }
           return null;
@@ -223,6 +232,71 @@ void main() {
       expect(room.positionSec, 68);
       expect(state.bufferedUntilSec, 88);
       expect(controls, isEmpty);
+      Future<void> failSegment([int status = 503]) async {
+        await messenger.handlePlatformMessage(
+          events,
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'revision': state.sourceRevision,
+            'positionMs': 68750,
+            'error': 'ERROR_CODE_IO_BAD_HTTP_STATUS: HTTP $status',
+            'httpStatus': status,
+          }),
+          null,
+        );
+        await tester.pump();
+      }
+
+      requests.clear();
+      await failSegment();
+      await failSegment();
+      expect(state.playbackError, isNull);
+      expect(state.buffering, isTrue);
+      expect(room.playing, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(requests, ['invalidate', 'resolve']);
+      expect(starts.last, 68750);
+      expect(loads, hasLength(4));
+      loads.last.complete();
+      await tester.pump();
+      expect(controls, contains('play'));
+      expect(controls, isNot(contains('seek')));
+      await failSegment();
+      await tester.pump(const Duration(seconds: 1));
+      expect(loads, hasLength(4));
+      expect(state.playbackError, contains('HTTP 503'));
+
+      state.togglePlayback();
+      await tester.pump();
+      loads.last.complete();
+      await tester.pump();
+      await failSegment(403);
+      state.seekTo(145);
+      state.togglePlayback();
+      await tester.pump(const Duration(seconds: 1));
+      expect(starts.last, isNull);
+      expect(loads, hasLength(6));
+      controls.clear();
+      loads.last.complete();
+      await tester.pump();
+      expect(seeks.last, 145000);
+      expect(controls, contains('pause'));
+      expect(controls, isNot(contains('play')));
+
+      state.togglePlayback();
+      await tester.pump();
+      for (var seconds = 145; seconds <= 175; seconds++) {
+        await report(state.sourceRevision, 2160, seconds);
+      }
+      await failSegment(0);
+      expect(state.buffering, isTrue);
+      state.setQuality('Auto');
+      await tester.pump();
+      loads.last.complete();
+      await tester.pump(const Duration(seconds: 2));
+      expect(loads, hasLength(7));
+      expect(state.playbackError, isNull);
+      await failSegment(429);
+      expect(state.playbackError, contains('HTTP 429'));
       await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
