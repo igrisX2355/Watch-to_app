@@ -95,8 +95,9 @@ class _VideoFeedViewState extends State<VideoFeedView> {
             if (!mounted ||
                 feed != _feed ||
                 !_scroll.hasClients ||
-                !widget.fillViewport)
+                !widget.fillViewport) {
               return;
+            }
             if (_scroll.position.maxScrollExtent == 0) _nearEnd();
           });
         }
@@ -113,8 +114,9 @@ class FeedFooter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (feed.pending) {
-      if (feed.items.isNotEmpty && !feed.hasMore)
+      if (feed.items.isNotEmpty && !feed.hasMore) {
         return const SizedBox.shrink();
+      }
       return const Padding(
         padding: EdgeInsets.all(24),
         child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
