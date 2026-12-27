@@ -93,6 +93,18 @@ void main() {
     await source.seek(player, const Duration(seconds: 1));
     expect(source.deliveryFailure, isNull);
     expect(await source.stoppedAfterError(player), isFalse);
+    final indexed = await PlaybackSource.fromResolved({
+      'streamUrl': 'https://example.org/video.m3u8',
+      'hlsMaster': '# mpv EDL v0\n${proxy.urls.first}\n!new_stream\n${proxy.urls.last}\n',
+      'quality': '2160p',
+      'fps': 60,
+    }, windowsEdl: true);
+    addTearDown(indexed.release);
+    await player.stop();
+    await indexed.open(player, current: () => true);
+    expect(player.state.height, 2160);
+    expect(player.state.audioParams.sampleRate, 48000);
+    expect(indexed.highFrameRate, isTrue);
     requested.clear();
     native.stallEdl = true;
     await source.open(
@@ -124,5 +136,6 @@ void main() {
         ),
       ),
     );
+    expect(denied.canRefreshDelivery, isTrue);
   }, skip: library == null);
 }

@@ -92,7 +92,10 @@ class NativeCore {
       ? _windows.invoke(method, args)
       : _streamChannel.invokeMethod<dynamic>(method, args);
 
-  static Future<Map<String, dynamic>> search(String query, String? cursor) async {
+  static Future<Map<String, dynamic>> search(
+    String query,
+    String? cursor,
+  ) async {
     final data = await _invoke(query.isEmpty ? 'trending' : 'search', {
       'query': query,
       if (cursor != null) 'cursor': cursor,
@@ -103,11 +106,14 @@ class NativeCore {
   static Future<Map<String, dynamic>> stream(
     String id, {
     int? maxHeight,
+    bool? windowsHls,
   }) async {
-    final data = await _invoke('resolve', {
-      'id': id,
-      'maxHeight': maxHeight ?? 0,
-    });
+    final method = switch (Platform.isWindows ? windowsHls : null) {
+      true => 'resolveHls',
+      false => 'resolveTracks',
+      null => 'resolve',
+    };
+    final data = await _invoke(method, {'id': id, 'maxHeight': maxHeight ?? 0});
     if (data == null || data['id'] != id) {
       throw const FormatException('Invalid video response');
     }

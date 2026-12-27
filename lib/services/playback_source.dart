@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:flutter/foundation.dart';
 
 import 'media_range_proxy.dart';
+import 'hls_server_io.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 
 class PlaybackSource {
@@ -18,6 +19,7 @@ class PlaybackSource {
     this.name,
     this.qualities = const [],
     this.highFrameRate = false,
+    this.localMaster = false,
     this._proxy,
   });
 
@@ -31,10 +33,13 @@ class PlaybackSource {
   final String? name;
   final List<String> qualities;
   final bool highFrameRate;
+  final bool localMaster;
   bool get isDash => dash != null;
   bool get isEdl => url.startsWith('edl://');
   final MediaRangeProxy? _proxy;
   String? get deliveryFailure => deliveryError(_proxy?.failure ?? 0);
+  bool get canRefreshDelivery =>
+      const {401, 403, 404, 410, 598, 599}.contains(_proxy?.failure);
 
   bool keyframeJump(Duration from, Duration target, Duration buffered) {
     if (!isHls) return false;
@@ -59,6 +64,7 @@ class PlaybackSource {
   }
 
   void release() {
+    if (localMaster) LocalHlsServer.release(url);
     _proxy?.close();
   }
 
@@ -140,7 +146,40 @@ class PlaybackSource {
   }) async {
     final source = PlaybackSource.fromMap(data);
     if (data['videoItag'] is int) debugPrint(formatSummary(data));
-    if (!(windowsEdl ?? Platform.isWindows) || source.isHls) return source;
+    if (!(windowsEdl ?? Platform.isWindows)) return source;
+    final master = data['hlsMaster'];
+    if (source.isHls && master is String) {
+      await LocalHlsServer.ensureStarted();
+      final paired = data['hlsAudio'];
+      String? index;
+      if (!live &&
+          data['isLive'] != true &&
+          paired is String &&
+          paired.isNotEmpty &&
+          (int.tryParse('${data['quality']}'.split('p').first) ?? 0) >= 1440) {
+        try {
+          index = await LocalHlsServer.registerHighResolution(
+            source.nativeUrl,
+            paired,
+          );
+        } on FormatException {
+          debugPrint('Using native HLS for a non-fragmented playlist');
+        } on IOException {
+          debugPrint('Could not fetch the fragment index; using native HLS');
+        } on TimeoutException {
+          debugPrint('Fragment index timed out; using native HLS');
+        }
+      }
+      return PlaybackSource._(
+        index ?? LocalHlsServer.register(master),
+        nativeUrl: source.nativeUrl,
+        name: source.name,
+        qualities: source.qualities,
+        highFrameRate: source.highFrameRate,
+        localMaster: true,
+      );
+    }
+    if (source.isHls) return source;
     final audio = live ? null : source.nativeAudioUrl;
     if (audio == null && !source.url.startsWith('watchto://')) return source;
     final proxy = await MediaRangeProxy.start(source.nativeUrl, audio);
@@ -348,8 +387,8 @@ class PlaybackSource {
         'libmpv ${player.state.width}x${player.state.height} hwdec=$decoder',
       );
     }
-    if (audio == null || !current()) return;
-    if (!isEdl) {
+    if ((audio == null && !localMaster) || !current()) return;
+    if (!isEdl && audio != null) {
       await player.setAudioTrack(AudioTrack.uri(audio)).timeout(timeout);
     }
     if (!current()) return;

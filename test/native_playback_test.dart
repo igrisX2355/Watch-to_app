@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:watchto/models/models.dart';
@@ -8,6 +10,28 @@ import 'package:watchto/state/app_state.dart';
 import 'package:watchto/services/hls_server_io.dart';
 
 void main() {
+  test('Windows HLS recovery keeps 1440p60, paired audio and frees the master', () async {
+    const master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",URI="https://example.org/audio.m3u8"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=12000000,AUDIO="audio"\nhttps://example.org/video.m3u8\n';
+    final source = await PlaybackSource.fromResolved({
+      'streamUrl': 'https://example.org/video.m3u8',
+      'hlsMaster': master,
+      'quality': '1440p',
+      'fps': 59.94,
+    }, windowsEdl: true);
+    addTearDown(source.release);
+    expect(source.highFrameRate, isTrue);
+    expect(source.isHls, isTrue);
+    final uri = Uri.parse(source.url);
+    expect(uri.host, '127.0.0.1');
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final response = await (await client.getUrl(uri)).close();
+    expect(await utf8.decoder.bind(response).join(), master);
+    source.release();
+    expect((await (await client.getUrl(uri)).close()).statusCode, 404);
+  });
+
   test('anonymous resolver denial is reported without prompting for sign-in', () async {
     const id = 'f-9IaGAlgEA';
     final calls = <int?>[];

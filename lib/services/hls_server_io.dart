@@ -96,7 +96,16 @@ class LocalHlsServer {
         'High-resolution HLS playlist returned HTTP ${response.statusCode}',
       );
     }
-    return response.transform(utf8.decoder).join();
+    var bytes = 0;
+    return response
+        .map((chunk) {
+          bytes += chunk.length;
+          if (bytes > 4 * 1024 * 1024)
+            throw const FormatException('Playlist too large');
+          return chunk;
+        })
+        .transform(utf8.decoder)
+        .join();
   }
 
   static String fragmentIndex(

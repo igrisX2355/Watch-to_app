@@ -57,6 +57,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   bool _requestedPlay = false;
   Future<void> _controlQueue = Future<void>.value();
   int? _recoveryRevision;
+  int? _deliveryRetry;
   int _lastSyncCheck = -1;
   int? _driftStart;
   bool _checkingSync = false;
@@ -184,6 +185,10 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       player.stream.bufferingPercentage.listen((_) => _reportBuffer(player)),
       player.stream.completed.listen((completed) {
         if (_acceptEvents && _seek == _state.seekRevision && completed) {
+          final early =
+              player.state.position.inSeconds + 2 <
+              widget.room.video.durationSec;
+          if (early && _refreshDelivery(_source)) return;
           _state.completePlayback(
             widget.room,
             position: player.state.position,
@@ -206,6 +211,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
           if (await source.stoppedAfterError(player) &&
               !player.state.completed &&
               identical(source, _activeSource)) {
+            if (_refreshDelivery(revision)) return;
             _fail(
               revision,
               source.deliveryFailure ?? PlaybackSource.mpvError(message),
@@ -247,7 +253,36 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _load(int revision) async {
+  bool _refreshDelivery(int revision) {
+    final source = _activeSource;
+    if (!_current(revision) ||
+        _deliveryRetry == revision ||
+        source == null ||
+        (!source.localMaster && !source.canRefreshDelivery) ||
+        !widget.room.video.fromYouTube ||
+        widget.room.video.isLive) {
+      return false;
+    }
+    _deliveryRetry = revision;
+    setState(() => _ready = false);
+    _state.resolver?.invalidate(widget.room.video);
+    source.release();
+    _activeSource = null;
+    unawaited(
+      _load(
+        revision,
+        windowsHls: !source.localMaster,
+        originalFailure: source.deliveryFailure,
+      ),
+    );
+    return true;
+  }
+
+  Future<void> _load(
+    int revision, {
+    bool? windowsHls,
+    String? originalFailure,
+  }) async {
     _errorCheck?.cancel();
     _errorCheck = null;
     final room = widget.room;
@@ -278,7 +313,11 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
           if (!_current(revision)) return;
         }
         failure = 'Stream acquisition failed';
-        final source = await resolver.resolve(video, quality: choice);
+        final source = await resolver.resolve(
+          video,
+          quality: choice,
+          windowsHls: windowsHls,
+        );
         if (!_current(revision)) {
           source.release();
           return;
@@ -316,11 +355,13 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       _reportBuffer(player);
       await _applyControls(revision);
     } on StreamFailure catch (error) {
-      _fail(revision, error.message);
+      _fail(revision, originalFailure ?? error.message);
     } on PlaybackFailure catch (error) {
+      if (_refreshDelivery(revision)) return;
       _fail(revision, error.message);
     } on TimeoutException catch (error) {
       if (!_current(revision)) return;
+      if (_refreshDelivery(revision)) return;
       if (initializing) _releasePlayer();
       _fail(
         revision,

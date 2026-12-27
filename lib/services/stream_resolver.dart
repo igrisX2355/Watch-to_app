@@ -9,8 +9,13 @@ import 'video_feed.dart';
 bool nativePlayback = false;
 
 enum StreamFailure implements Exception {
-  anonymousUnavailable('YouTube did not offer a stream for this video. Try another video.'),
+  anonymousUnavailable(
+    'YouTube did not offer a stream for this video. Try another video.',
+  ),
   unavailable('YouTube did not offer a playable stream'),
+  runtime(
+    'Windows playback runtime is incomplete. Extract the entire release and try again.',
+  ),
   timeout('YouTube took too long to respond'),
   network('Could not reach YouTube');
 
@@ -51,12 +56,27 @@ class StreamResolver {
     NativeCore.invalidateStream(video.id);
   }
 
-  Future<Map<String, dynamic>> _request(String id, {int? maxHeight}) async {
+  Future<Map<String, dynamic>> _request(
+    String id, {
+    int? maxHeight,
+    bool? windowsHls,
+  }) async {
     try {
+      if (windowsHls != null) {
+        return await NativeCore.stream(
+          id,
+          maxHeight: maxHeight,
+          windowsHls: windowsHls,
+        ).timeout(_timeout);
+      }
       return await _stream(id, maxHeight: maxHeight).timeout(_timeout);
     } on StateError catch (error) {
       final reason = error.message;
       if (reason == 'LOGIN_REQUIRED') throw StreamFailure.anonymousUnavailable;
+      if (reason == 'UNAVAILABLE') throw StreamFailure.unavailable;
+      if (reason == 'TIMEOUT') throw StreamFailure.timeout;
+      if (reason == 'NETWORK') throw StreamFailure.network;
+      if (reason == 'RUNTIME') throw StreamFailure.runtime;
       if (reason.contains('missing HLS manifest') ||
           reason.contains('no HLS variant') ||
           reason.contains('UNPLAYABLE')) {
@@ -69,7 +89,10 @@ class StreamResolver {
   }
 
   Future<VideoPage> search(String query, String? cursor) async {
-    final page = await NativeCore.search(query.trim(), cursor).timeout(_timeout);
+    final page = await NativeCore.search(
+      query.trim(),
+      cursor,
+    ).timeout(_timeout);
     return (
       items: [
         for (final item in page['items'] as List)
@@ -119,22 +142,26 @@ class StreamResolver {
   Future<PlaybackSource> resolve(
     VideoItem video, {
     required String quality,
+    bool? windowsHls,
   }) async {
     if (!video.fromYouTube) {
       if (!video.isPlayable) throw StateError('Missing media URL');
-      return PlaybackSource.fromResolved({'streamUrl': video.streamUrl}, live: video.isLive);
+      return PlaybackSource.fromResolved({
+        'streamUrl': video.streamUrl,
+      }, live: video.isLive);
     }
     final height = int.tryParse(quality.split('p').first);
     final preview = _preview;
     _preview = null;
     final data =
-        preview != null &&
+        windowsHls == null &&
+            preview != null &&
             preview['id'] == video.id &&
             quality == 'Auto' &&
             !video.isLive &&
             _previewAge.elapsed < const Duration(minutes: 1)
         ? preview
-        : await _request(video.id, maxHeight: height);
+        : await _request(video.id, maxHeight: height, windowsHls: windowsHls);
     return PlaybackSource.fromResolved(data, live: video.isLive);
   }
 }

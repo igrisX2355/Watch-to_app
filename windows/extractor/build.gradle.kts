@@ -16,7 +16,7 @@ dependencies {
 
 kotlin.sourceSets.main {
     kotlin.srcDir("../../android/app/src/main/kotlin")
-    kotlin.include("**/YtStreams.kt", "**/WatchtoDownloader.kt", "**/Extractor.kt")
+    kotlin.include("**/YtStreams.kt", "**/WatchtoDownloader.kt", "**/Extractor.kt", "**/WindowsHls.kt")
 }
 
 application { mainClass = "app.watchto.watchto.ExtractorKt" }

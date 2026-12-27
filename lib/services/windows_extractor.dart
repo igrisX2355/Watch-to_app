@@ -28,13 +28,15 @@ class WindowsExtractor {
             if (response['ok'] == true) {
               pending?.complete(response['data']);
             } else {
-              pending?.completeError(StateError('YouTube extraction failed'));
+              pending?.completeError(
+                StateError(response['error'] as String? ?? 'UNPLAYABLE'),
+              );
             }
           },
           onDone: () {
             _starting = null;
             for (final pending in _pending.values) {
-              pending.completeError(StateError('YouTube extractor stopped'));
+              pending.completeError(StateError('RUNTIME'));
             }
             _pending.clear();
           },
@@ -48,8 +50,9 @@ class WindowsExtractor {
     final Process process;
     try {
       process = await startup;
-    } catch (_) {
+    } catch (error) {
       if (_starting == startup) _starting = null;
+      if (error is ProcessException) throw StateError('RUNTIME');
       rethrow;
     }
     final request = ++_sequence;
@@ -63,7 +66,7 @@ class WindowsExtractor {
       );
       return await result.future.timeout(const Duration(seconds: 20));
     } on TimeoutException {
-      if (_pending.length == 1 && method == 'resolve') process.kill();
+      if (_pending.length == 1 && method.startsWith('resolve')) process.kill();
       rethrow;
     } finally {
       _pending.remove(request);
