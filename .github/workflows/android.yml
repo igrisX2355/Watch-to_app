@@ -46,9 +46,24 @@ jobs:
           trap 'rm -f "$config"' EXIT
           printf '{"WATCHTO_API_URL":"%s"}\n' "$WATCHTO_API_URL" > "$config"
           flutter build apk --release --target-platform android-arm64 \
+            --split-debug-info="$RUNNER_TEMP/watchto-symbols" --tree-shake-icons \
             --build-number="${{ github.run_number }}" \
             --dart-define-from-file="$config"
+          unzip -q build/app/outputs/flutter-apk/app-release.apk 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
+          for library in "$RUNNER_TEMP"/apk-check/lib/arm64-v8a/*.so; do
+            sections=$(readelf -SW "$library")
+            if grep -Eq '\.(debug_info|debug_line|symtab) ' <<< "$sections"; then
+              echo "Unstripped library: ${library##*/}" >&2
+              exit 1
+            fi
+          done
           mv build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/Watchto-${GITHUB_SHA:0:7}-arm64.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Watchto-Android-symbols-${{ github.run_number }}
+          path: ${{ runner.temp }}/watchto-symbols/*.symbols
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Watchto-Android-arm64-${{ github.run_number }}
