@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
+import '../soul_night/themes.dart';
 
 Future<void> showPlayerSettings(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -54,6 +55,7 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const ThemeEntry(room:true),
               _label(context, 'PLAYBACK SPEED'),
               _chips(
                 context,

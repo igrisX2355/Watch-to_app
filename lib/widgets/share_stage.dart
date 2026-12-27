@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../models/models.dart';
+import '../soul_night/appearance.dart';
 import '../state/app_state.dart';
+import '../theme/tokens.dart';
 import 'chat_panel.dart';
 import 'glass_surface.dart';
 import 'people_panel.dart';
@@ -17,7 +19,7 @@ Future<void> startScreen(BuildContext context,AppState state)async{
   if(context.mounted && state.media.error!=null)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(state.media.error!)));
 }
 
-Future<void> showRoomPanel(BuildContext context,Widget child)=>showModalBottomSheet<void>(context:context,backgroundColor:Colors.transparent,isScrollControlled:true,useSafeArea:true,builder:(context)=>Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(context).bottom),child:FractionallySizedBox(heightFactor:.82,child:GlassSurface(blur:12,fill:const Color(0xec111522),padding:const EdgeInsets.only(top:10),child:child))));
+Future<void> showRoomPanel(BuildContext context,Widget child)=>showModalBottomSheet<void>(context:context,backgroundColor:Colors.transparent,isScrollControlled:true,useSafeArea:true,sheetAnimationStyle:context.sheetMotion,builder:(context)=>Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(context).bottom),child:FractionallySizedBox(heightFactor:.82,child:GlassSurface(tier:GlassTier.thick,radius:BorderRadius.circular(Radii.xl),padding:const EdgeInsets.only(top:10),child:child))));
 
 class ShareStage extends StatefulWidget {
   const ShareStage({super.key,required this.room,required this.fullscreen,required this.toggleFullscreen});
@@ -35,11 +37,19 @@ class _ShareStageState extends State<ShareStage>{
   int sequence=0;
   Uint8List? image;
   late AppState app;
+  bool _clean=false;
+  @override
+  void didUpdateWidget(ShareStage oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(_clean && widget.fullscreen) bubbles.clear();
+  }
   @override
   void didChangeDependencies(){
     super.didChangeDependencies();app=AppScope.of(context);
+    _clean=context.soulNight;
+    if(_clean && widget.fullscreen) bubbles.clear();
     reactions??=app.floating.stream.listen((emoji){
-      if(!mounted||bubbles.length>=5)return;
+      if(!mounted||(_clean && widget.fullscreen)||bubbles.length>=5)return;
       final id=sequence++;
       setState(()=>bubbles[id]=emoji);
     });
@@ -62,7 +72,7 @@ class _ShareStageState extends State<ShareStage>{
     final paused=room.sharing=='paused';
     final media=app.media;
     final landscape=MediaQuery.orientationOf(context)==Orientation.landscape;
-    Widget button(IconData icon,String label,VoidCallback action)=>IconButton(tooltip:label,onPressed:(){wake();action();},icon:Icon(icon,color:Colors.white));
+    Widget button(IconData icon,String label,VoidCallback action)=>IconButton(style:IconButton.styleFrom(minimumSize:const Size.square(48)),tooltip:label,onPressed:(){wake();action();},icon:Icon(icon,color:Colors.white));
     final controls=[
       button(Icons.chat_bubble_outline,'Chat',()=>showRoomPanel(context,ChatPanel(room:room))),
       button(media.mic?Icons.mic:Icons.mic_off,'Microphone',app.toggleSelfMute),
@@ -81,9 +91,9 @@ class _ShareStageState extends State<ShareStage>{
     ];
     return MouseRegion(onHover:(_)=>wake(),child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:wake,child:ColoredBox(color:Colors.black,child:Stack(fit:StackFit.expand,children:[
       if(image!=null)Image.memory(image!,gaplessPlayback:true,fit:BoxFit.contain,filterQuality:FilterQuality.low,errorBuilder:(_,_,_)=>const Center(child:Text('Waiting for next frame…'))),
-      if(image==null||paused)Center(child:GlassSurface(tier:GlassTier.thick,padding:const EdgeInsets.all(16),child:Text(paused?'Sharing paused':app.isHost?'Sharing your screen':media.error??'Waiting for screen…'))),
+      if(image==null||paused)Center(child:GlassSurface(tier:GlassTier.cinema,padding:const EdgeInsets.all(16),child:Text(paused?'Sharing paused':app.isHost?'Sharing your screen':media.error??'Waiting for screen…',style:const TextStyle(color:Colors.white)))),
       for(final entry in bubbles.entries) IgnorePointer(key:ValueKey(entry.key),child:TweenAnimationBuilder<double>(duration:const Duration(milliseconds:1800),tween:Tween(begin:0,end:1),onEnd:(){if(mounted)setState(()=>bubbles.remove(entry.key));},builder:(_,progress,child)=>Align(alignment:Alignment(-.7+(entry.key%5)*.34,.68-progress),child:Opacity(opacity:1-progress,child:child)),child:Text(entry.value,style:const TextStyle(fontSize:38)))),
-      SafeArea(child:Align(alignment:landscape?Alignment.centerRight:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.all(10),child:IgnorePointer(ignoring:!visible,child:AnimatedOpacity(opacity:visible?1:0,duration:const Duration(milliseconds:180),child:GlassSurface(blur:10,fill:const Color(0xad151924),child:SingleChildScrollView(scrollDirection:landscape?Axis.vertical:Axis.horizontal,child:Flex(mainAxisSize:MainAxisSize.min,direction:landscape?Axis.vertical:Axis.horizontal,children:controls)))))))),
+      SafeArea(child:Align(alignment:landscape?Alignment.centerRight:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.all(10),child:IgnorePointer(ignoring:!visible,child:AnimatedOpacity(opacity:visible?1:0,duration:context.motion(WtMotion.arrival),child:GlassSurface(tier:GlassTier.cinema,radius:BorderRadius.circular(Radii.composer),child:SingleChildScrollView(scrollDirection:landscape?Axis.vertical:Axis.horizontal,child:Flex(mainAxisSize:MainAxisSize.min,direction:landscape?Axis.vertical:Axis.horizontal,children:controls)))))))),
     ]))));
   }
 }

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
 
-enum GlassTier { thin, regular, thick }
+enum GlassTier { thin, regular, liquid, smoked, thick, cinema }
 
 /// Layered translucent surface: fill + backdrop blur + top-lit hairline border
 /// + soft shadow. Falls back to a solid raised surface when motion is reduced.
@@ -39,39 +39,45 @@ class GlassSurface extends StatelessWidget {
     final p = context.palette;
     final reduce = context.reduceMotion;
     final r = radius ?? BorderRadius.circular(Radii.lg);
-    final sigma = blur ?? 0;
+    final sigma = reduce || tier == GlassTier.cinema ? 0.0 : blur ?? 0.0;
     final baseFill =
         fill ??
         switch (tier) {
           GlassTier.thin => p.glassThin,
           GlassTier.regular => p.glassRegular,
-          GlassTier.thick => p.bgRaised.withValues(alpha: .93),
+          GlassTier.liquid => p.glassThick,
+          GlassTier.smoked => p.smoked,
+          GlassTier.thick => p.obsidian,
+          GlassTier.cinema => const Color(0xe0090914),
         };
-    final effectiveFill = reduce
-        ? p.bgRaised.withValues(alpha: 0.94)
+    final effectiveFill = reduce && tier != GlassTier.cinema
+        ? Color.alphaBlend(baseFill, p.bgRaised)
         : baseFill;
-    final b = border ?? Border.all(color: p.borderHairline, width: 1);
-    final sh = shadow ?? const [];
 
     Widget content = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: gradient == null ? effectiveFill : null,
-        gradient: gradient,
+        gradient: gradient ?? p.sheen(effectiveFill),
         borderRadius: r,
-        border: b,
-        boxShadow: sh,
+        border: border ?? p.reflection,
       ),
       child: child,
     );
 
-    if (!reduce && sigma > 0) {
+    if (sigma > 0) {
       content = ClipRRect(
         borderRadius: r,
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
           child: content,
         ),
+      );
+    }
+
+    if (shadow != null) {
+      content = DecoratedBox(
+        decoration: BoxDecoration(borderRadius: r, boxShadow: shadow),
+        child: content,
       );
     }
 

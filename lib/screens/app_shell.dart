@@ -13,6 +13,8 @@ import 'profile_screen.dart';
 import 'create_room_screen.dart';
 import 'join_room_screen.dart';
 import '../routing/routes.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/lobby.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -23,6 +25,13 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
   final _visited = {0};
+  void _select(int index) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _visited.add(index);
+      _index = index;
+    });
+  }
 
   static const _destinations = <(IconData, String)>[
     (Icons.explore_rounded, 'Discover'),
@@ -42,45 +51,52 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final compact = context.isMedium;
     final state = AppScope.of(context);
-    final pages = [
-      const DiscoveryScreen(),
-      HomeScreen(
-        onCreate: () => _openCreate(context),
-        onJoin: () => _openJoin(context),
-      ),
-      const ProfileScreen(),
-    ];
+    final night = context.soulNight;
+    final pages = night
+        ? [
+            CinemaLobby(
+              onCreate: () => _openCreate(context),
+              onJoin: () => _openJoin(context),
+              onExplore: () => _select(1),
+            ),
+            const DiscoveryScreen(),
+            const ProfileScreen(),
+          ]
+        : [
+            const DiscoveryScreen(),
+            HomeScreen(
+              onCreate: () => _openCreate(context),
+              onJoin: () => _openJoin(context),
+            ),
+            const ProfileScreen(),
+          ];
 
     final size = MediaQuery.sizeOf(context);
     final rail = !compact || size.width >= 640 && size.height < 500;
-    final navigation = GlassSurface(
-      tier: GlassTier.thick,
-      radius: BorderRadius.circular(Radii.xl),
-      border: Border.all(color: context.palette.borderStrong),
-      padding: const EdgeInsets.all(6),
-      child: _Navigation(
-        index: _index,
-        rail: rail,
-        destinations: _destinations,
-        avatar: compact
-            ? null
-            : WtAvatar(
-                seed: state.user?.avatarSeed ?? 'you',
-                name: state.user?.name ?? 'You',
-                size: 36,
-                showRing: false,
-              ),
-        onCreate: () => _openCreate(context),
-        onJoin: compact ? () => _openJoin(context) : null,
-        onSelect: (index) {
-          FocusScope.of(context).unfocus();
-          setState(() {
-            _visited.add(index);
-            _index = index;
-          });
-        },
-      ),
-    );
+    final navigation = night
+        ? NightDock(index: _index, rail: rail, onSelect: _select)
+        : GlassSurface(
+            tier: GlassTier.smoked,
+            radius: BorderRadius.circular(Radii.xl),
+            shadow: WtElevation.e2(context.palette.isDark),
+            padding: const EdgeInsets.all(6),
+            child: _Navigation(
+              index: _index,
+              rail: rail,
+              destinations: _destinations,
+              avatar: compact
+                  ? null
+                  : WtAvatar(
+                      seed: state.user?.avatarSeed ?? 'you',
+                      name: state.user?.name ?? 'You',
+                      size: 36,
+                      showRing: false,
+                    ),
+              onCreate: () => _openCreate(context),
+              onJoin: compact ? () => _openJoin(context) : null,
+              onSelect: _select,
+            ),
+          );
     return Scaffold(
       body: AmbientBackground(
         child: SafeArea(
@@ -100,7 +116,9 @@ class _AppShellState extends State<AppShell> {
                     for (final (index, page) in pages.indexed)
                       TickerMode(
                         enabled: index == _index,
-                        child: _visited.contains(index) || state.resolver == null
+                        child:
+                            _visited.contains(index) ||
+                                !night && state.resolver == null
                             ? page
                             : const SizedBox.shrink(),
                       ),
@@ -169,7 +187,7 @@ class _Navigation extends StatelessWidget {
                     curve: WtMotion.standard,
                     decoration: BoxDecoration(
                       color: selected ? palette.accentSoft : Colors.transparent,
-                      borderRadius: BorderRadius.circular(Radii.pill),
+                      borderRadius: BorderRadius.circular(Radii.lg),
                     ),
                     width: selected ? 44 : 32,
                     height: 28,

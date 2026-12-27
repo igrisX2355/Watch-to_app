@@ -7,6 +7,7 @@ import '../state/app_state.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'buttons.dart';
+import '../soul_night/themes.dart';
 
 Future<void> showRoomSettings(BuildContext context, Room room) {
   return showModalBottomSheet<void>(
@@ -40,6 +41,7 @@ class _RoomSettingsSheet extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const ThemeEntry(room:true),
               _label(context, 'ROOM'),
               _row(
                 context,
@@ -71,7 +73,7 @@ class _RoomSettingsSheet extends StatelessWidget {
                     WtIconButton(
                       icon: Icons.copy_rounded,
                       tooltip: 'Copy code',
-                      size: 30,
+                      size: WtSize.target,
                       filled: false,
                       onPressed: () {},
                     ),
@@ -111,22 +113,32 @@ class _RoomSettingsSheet extends StatelessWidget {
               const SizedBox(height: Spacing.s5),
               if (host) ...[
                 _label(context, 'DANGER ZONE'),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'End the party for everyone.',
-                        style: t.caption.copyWith(color: p.textSecondary),
+                Container(
+                  decoration: BoxDecoration(
+                    color: p.signalDanger.withValues(alpha: .075),
+                    border: Border.all(
+                      color: p.signalDanger.withValues(alpha: .25),
+                    ),
+                    borderRadius: BorderRadius.circular(Radii.lg),
+                  ),
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'End the party for everyone.',
+                          style: t.caption.copyWith(color: p.textSecondary),
+                        ),
                       ),
-                    ),
-                    WtButton(
-                      label: 'End room',
-                      variant: WtButtonVariant.danger,
-                      size: WtButtonSize.sm,
-                      icon: Icons.stop_circle_outlined,
-                      onPressed: () => _endRoom(context, state),
-                    ),
-                  ],
+                      WtButton(
+                        label: 'End room',
+                        variant: WtButtonVariant.danger,
+                        size: WtButtonSize.sm,
+                        icon: Icons.stop_circle_outlined,
+                        onPressed: () => _endRoom(context, state),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: Spacing.s5),
               ],
@@ -190,7 +202,7 @@ class _RoomSettingsSheet extends StatelessWidget {
           color: context.palette.signalDanger,
           size: 32,
         ),
-        backgroundColor: context.palette.bgOverlay,
+        backgroundColor: context.palette.obsidian,
         title: Text('End this party?', style: context.type.title),
         content: Text(
           'Everyone will be disconnected from the room.',

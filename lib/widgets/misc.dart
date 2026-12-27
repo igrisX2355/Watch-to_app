@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import 'buttons.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/souls.dart';
 
 List<Color> posterPalette(String seed) {
   const sets = [
@@ -398,18 +400,22 @@ class EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 64,
-              height: 64,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: p.accentSoft,
-                border: Border.all(color: p.borderHairline),
+            if (context.soulNight &&
+                context.appearance!.enabled(SoulFeature.companion))
+              const Momo(size: 64, mood: Mood.curious)
+            else
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(Radii.desktopPanel),
+                  gradient: p.sheen(p.accentSoft),
+                  border: p.reflection,
+                ),
+                child: Icon(icon, size: 28, color: p.accentStrong),
               ),
-              child: Icon(icon, size: 28, color: p.accentStrong),
-            ),
             const SizedBox(height: Spacing.s5),
-            Text(title, style: t.title, textAlign: TextAlign.center),
+            Text(title, style: t.h3, textAlign: TextAlign.center),
             const SizedBox(height: Spacing.s2),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 320),

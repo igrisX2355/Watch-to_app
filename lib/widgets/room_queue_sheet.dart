@@ -65,18 +65,28 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
                       final video = room.queue[index];
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
-                        leading: CircleAvatar(
-                          radius: 17,
-                          backgroundColor: context.palette.accentSoft,
-                          child: Text(
-                            '${index + 1}',
-                            style: context.type.label.copyWith(
-                              color: context.palette.accentStrong,
+                        leading: SizedBox(
+                          width: 60,
+                          height: 42,
+                          child: PosterArt(
+                            seed: video.posterSeed,
+                            radius: Radii.quote,
+                            child: Center(
+                              child: Text(
+                                '${index + 1}',
+                                style: context.type.mono.copyWith(
+                                  color: Colors.white,
+                                  shadows: const [
+                                    Shadow(color: Colors.black, blurRadius: 5),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
                         title: Text(
                           video.title,
+                          style: context.type.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

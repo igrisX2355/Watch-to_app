@@ -42,6 +42,8 @@ void main() {
     final client = _ChatFixture();
     addTearDown(client.events.close);
     final state = AppState(client: client);
+    final effects=<Expression>[];
+    state.expressions.listen(effects.add);
     addTearDown(state.dispose);
     final room = Room(
       id: 'room',
@@ -66,6 +68,7 @@ void main() {
     ]);
     await tester.pump();
     final original = room.messages.first;
+    expect(effects,isEmpty);
     expect(room.messages.every((message) => !message.showBarrage), isTrue);
     expect(room.messages.last.replyTo, same(original));
     client.events.add({'type': 'chat', 'data': chat('live', 'original')});
@@ -85,6 +88,7 @@ void main() {
     react('guest');
     await tester.pump();
     expect(original.reactions['💜'], {'you'});
+    expect(effects.where((event)=>event.emoji=='💜').map((event)=>event.actor),unorderedEquals(['you','guest']));
   });
 
   testWidgets('rejected toggles undo only local changes and clear notice', (
@@ -93,6 +97,8 @@ void main() {
     final client = _ChatFixture()..rejectReaction = true;
     addTearDown(client.events.close);
     final state = AppState(client: client);
+    final effects=<Expression>[];
+    state.expressions.listen(effects.add);
     addTearDown(state.dispose);
     final room = Room(
       id: 'room',
@@ -122,6 +128,7 @@ void main() {
     expect(message.reactions['💜'], {'guest', 'you'});
     await tester.pump(const Duration(seconds: 3));
     expect(state.reactionFailed, isFalse);
+    expect(effects,isEmpty);
   });
 
   testWidgets('mock playback pauses, resumes and advances the queue', (

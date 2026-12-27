@@ -44,10 +44,10 @@ void showWtToast(
                     vertical: Spacing.s3,
                   ),
                   decoration: BoxDecoration(
-                    color: p.bgOverlay,
+                    gradient: p.sheen(p.obsidian),
                     borderRadius: BorderRadius.circular(Radii.pill),
-                    border: Border.all(color: p.borderHairline),
-                    boxShadow: WtElevation.e3(p.isDark),
+                    border: p.reflection,
+                    boxShadow: WtElevation.e2(p.isDark),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,

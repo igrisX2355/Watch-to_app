@@ -4,6 +4,7 @@ import 'tokens.dart';
 import 'text_styles.dart';
 
 class AppTheme {
+  static ThemeData soulNight() => _build(WatchtoPalette.night, Brightness.dark);
   static ThemeData light() => _build(WatchtoPalette.light, Brightness.light);
   static ThemeData dark() => _build(WatchtoPalette.dark, Brightness.dark);
 
@@ -45,6 +46,11 @@ class AppTheme {
       iconTheme: IconThemeData(color: p.textSecondary, size: 22),
       dividerColor: p.borderHairline,
       focusColor: p.accentSoft,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: p.accentBase,
+        selectionColor: p.accentBase.withValues(alpha: .3),
+        selectionHandleColor: p.accentBase,
+      ),
       disabledColor: p.textDisabled,
       sliderTheme: SliderThemeData(
         trackHeight: 4,
@@ -59,15 +65,15 @@ class AppTheme {
         linearTrackColor: p.glassThick,
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: p.bgOverlay,
+        color: p.bgOverlay.withValues(alpha: .97),
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.send),
           side: BorderSide(color: p.borderStrong),
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: p.bgOverlay,
+        backgroundColor: p.obsidian,
         surfaceTintColor: Colors.transparent,
         dragHandleColor: p.textTertiary,
         modalBarrierColor: p.scrim,
@@ -80,7 +86,7 @@ class AppTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: p.bgOverlay,
+        backgroundColor: p.obsidian,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(Radii.xl),

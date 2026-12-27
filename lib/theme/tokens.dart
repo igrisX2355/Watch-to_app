@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../soul_night/appearance.dart';
+
 /// Watchto design tokens — single source of truth (mirrors docs/design-system.md).
 class WatchtoPalette {
   final bool isDark;
@@ -67,58 +69,112 @@ class WatchtoPalette {
     end: Alignment.bottomRight,
     colors: [accentGradientStart, accentGradientEnd],
   );
+  Color get ink => isDark ? const Color(0xff0d0e1c) : const Color(0xfff7f6ff);
+  Color get frost => isDark ? const Color(0xff19192d) : const Color(0xffefedff);
+  Color get smoked => ink.withValues(alpha: .88);
+  Color get obsidian => bgRaised.withValues(alpha: .97);
+  Color get electric => isDark ? const Color(0xff8656f4) : accentBase;
+
+  Border get reflection => Border(
+    top: BorderSide(color: borderStrong),
+    left: BorderSide(color: borderStrong, width: .8),
+    right: BorderSide(color: borderStrong, width: .6),
+    bottom: BorderSide(color: borderStrong, width: .4),
+  );
+
+  LinearGradient sheen(Color foundation) => LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [
+      Color.alphaBlend(const Color(0x0effffff), foundation),
+      foundation,
+      Color.alphaBlend(electric.withValues(alpha: .035), foundation),
+    ],
+  );
+
   LinearGradient get panel => LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     stops: const [0, .48, 1],
     colors: isDark
-        ? const [Color(0xff231e40), Color(0xff100f21), Color(0xff131224)]
+        ? [const Color(0xf52a2345), obsidian, ink.withValues(alpha: .98)]
         : [bgRaised, bgBase, bgCanvas],
   );
   BoxDecoration socialPanel(BorderRadius radius) => BoxDecoration(
     borderRadius: radius,
-    border: Border.all(color: borderStrong),
+    border: reflection,
     gradient: isDark
         ? const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Color(0xff2d2048),
-              Color(0xff141124),
-              Color(0xff0b0a16),
-              Color(0xff281823),
+              Color(0xd6322355),
+              Color(0xe00d0e1c),
+              Color(0xe0080914),
+              Color(0xd938202b),
             ],
-            stops: [0, .25, .73, 1],
+            stops: [0, .31, .74, 1],
           )
         : panel,
   );
+  static const night = WatchtoPalette(
+    isDark: true,
+    bgCanvas: Color(0xff070b19),
+    bgBase: Color(0xff0b1024),
+    bgRaised: Color(0xff111630),
+    bgOverlay: Color(0xff1e2848),
+    bgPlayer: Colors.black,
+    glassThin: Color(0x0de1eaff),
+    glassRegular: Color(0x19cbddff),
+    glassThick: Color(0x2cb3cfff),
+    borderHairline: Color(0x24c7deff),
+    borderStrong: Color(0x42d0eaff),
+    borderFocus: Color(0xff70e5f5),
+    textPrimary: Color(0xffe9edff),
+    textSecondary: Color(0xffc5cde5),
+    textTertiary: Color(0xffa5b1d0),
+    textDisabled: Color(0xff8791ae),
+    textOnAccent: Colors.white,
+    accentBase: Color(0xffa99bff),
+    accentStrong: Color(0xffc6beff),
+    accentSoft: Color(0x32a99bff),
+    accentGradientStart: Color(0xff6848d6),
+    accentGradientEnd: Color(0xff3f54bd),
+    signalSync: Color(0xff68efd5),
+    signalWarning: Color(0xffffd58a),
+    signalDanger: Color(0xffff8e9d),
+    signalInfo: Color(0xff70e5f5),
+    scrim: Color(0xb3070b19),
+    shadow: Color(0xff020513),
+  );
+
   static const dark = WatchtoPalette(
     isDark: true,
-    bgCanvas: Color(0xFF070711),
-    bgBase: Color(0xFF0B0B17),
+    bgCanvas: Color(0xFF05050B),
+    bgBase: Color(0xFF080914),
     bgRaised: Color(0xFF141425),
-    bgOverlay: Color(0xFF1A192F),
-    bgPlayer: Color(0xFF040409),
-    glassThin: Color(0x0AFFFFFF),
-    glassRegular: Color(0x10FFFFFF),
-    glassThick: Color(0x1FFFFFFF),
-    borderHairline: Color(0x1FFFFFFF),
-    borderStrong: Color(0x38FFFFFF),
+    bgOverlay: Color(0xFF22213A),
+    bgPlayer: Colors.black,
+    glassThin: Color(0x0FFFFFFF),
+    glassRegular: Color(0x18F1EEFF),
+    glassThick: Color(0x27E5E1FF),
+    borderHairline: Color(0x20E8E4FF),
+    borderStrong: Color(0x36E8E4FF),
     borderFocus: Color(0xFFAF92FF),
     textPrimary: Color(0xFFF8F7FF),
     textSecondary: Color(0xFFD3D1EA),
     textTertiary: Color(0xFFA6A4C2),
     textDisabled: Color(0xFF88869E),
     textOnAccent: Color(0xFFFFFFFF),
-    accentBase: Color(0xFFAC83FF),
+    accentBase: Color(0xFFA985FF),
     accentStrong: Color(0xFFCDAAFF),
     accentSoft: Color(0x308A54FF),
-    accentGradientStart: Color(0xFF862BE9),
-    accentGradientEnd: Color(0xFF524EE4),
+    accentGradientStart: Color(0xFF6940DA),
+    accentGradientEnd: Color(0xFF5241C9),
     signalSync: Color(0xFF51E6C2),
-    signalWarning: Color(0xFFFFC170),
+    signalWarning: Color(0xFFFFB977),
     signalDanger: Color(0xFFFF849D),
-    signalInfo: Color(0xFF70DDFB),
+    signalInfo: Color(0xFF83D9F9),
     scrim: Color(0xA3070614),
     shadow: Color(0xFF030310),
   );
@@ -129,7 +185,7 @@ class WatchtoPalette {
     bgBase: Color(0xFFFAF9FF),
     bgRaised: Color(0xFFFFFFFF),
     bgOverlay: Color(0xFFFFFFFF),
-    bgPlayer: Color(0xFF040409),
+    bgPlayer: Colors.black,
     glassThin: Color(0x08291770),
     glassRegular: Color(0x10291770),
     glassThick: Color(0x1E291770),
@@ -138,7 +194,7 @@ class WatchtoPalette {
     borderFocus: Color(0xFF6643DD),
     textPrimary: Color(0xFF18172E),
     textSecondary: Color(0xFF43415E),
-    textTertiary: Color(0xFF65617C),
+    textTertiary: Color(0xFF5E5977),
     textDisabled: Color(0xFF817E99),
     textOnAccent: Color(0xFFFFFFFF),
     accentBase: Color(0xFF6030D4),
@@ -160,7 +216,9 @@ class WtSize {
   static const double smallGlyph = 18;
   static const double target = 48;
   static const double keyline = 1;
-  static const double focus = 1.6;
+  static const double focus = 2;
+  static const double composer = 52;
+  static double conversationInset(double width) => width < 360 ? 12 : 16;
   static const double column = 480;
   static const double sheet = 560;
 }
@@ -186,7 +244,11 @@ class Radii {
   static const double sm = 12;
   static const double md = 16;
   static const double lg = 20;
-  static const double xl = 26;
+  static const double quote = 14;
+  static const double send = 18;
+  static const double desktopPanel = 24;
+  static const double composer = 26;
+  static const double xl = 28;
   static const double xxl = 32;
   static const double pill = 999;
 }
@@ -198,6 +260,11 @@ class Breakpoints {
 }
 
 class WtMotion {
+  static const Duration press = Duration(milliseconds: 80);
+  static const Duration hover = Duration(milliseconds: 120);
+  static const Duration feedback = Duration(milliseconds: 160);
+  static const Duration arrival = Duration(milliseconds: 180);
+  static const Duration panel = Duration(milliseconds: 240);
   static const Duration instant = Duration(milliseconds: 90);
   static const Duration fast = Duration(milliseconds: 140);
   static const Duration base = Duration(milliseconds: 200);
@@ -238,7 +305,9 @@ class WtElevation {
 }
 
 extension WatchtoPaletteX on BuildContext {
-  WatchtoPalette get palette => Theme.of(this).brightness == Brightness.dark
+  WatchtoPalette get palette => soulNight
+      ? WatchtoPalette.night
+      : Theme.of(this).brightness == Brightness.dark
       ? WatchtoPalette.dark
       : WatchtoPalette.light;
   bool get isCompact => MediaQuery.sizeOf(this).width < Breakpoints.compact;
@@ -262,5 +331,6 @@ extension WatchtoPaletteX on BuildContext {
           duration: WtMotion.gentle,
           reverseDuration: WtMotion.base,
         );
-  bool get reduceMotion => MediaQuery.disableAnimationsOf(this);
+  bool get reduceMotion =>
+      soulNight ? soulStill : MediaQuery.disableAnimationsOf(this);
 }

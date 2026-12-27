@@ -5,6 +5,7 @@ import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
 import 'avatar.dart';
+import '../soul_night/appearance.dart';
 
 class VoicePanel extends StatefulWidget {
   const VoicePanel({super.key, required this.room, this.embedded = false});
@@ -50,7 +51,13 @@ class _VoicePanelState extends State<VoicePanel> {
             padding: const EdgeInsets.all(Spacing.s3),
             children: [
               if(state.remote)...[
-                Text(state.media.error??(widget.room.allowVoice?'${state.media.status} · ${state.media.rtt} ms':'Voice disabled by host')),
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    state.media.error ?? (widget.room.allowVoice ? '${state.media.status} · ${state.media.rtt} ms' : 'Voice disabled by host'),
+                    style: t.label.copyWith(color: state.media.error != null ? p.signalDanger : !widget.room.allowVoice ? p.textSecondary : state.media.connected ? p.signalSync : p.signalWarning),
+                  ),
+                ),
                 Wrap(children:[
                   TextButton(onPressed:!widget.room.allowVoice?null:state.media.connected?state.media.stopVoice:state.media.joinVoice,child:Text(state.media.connected?'Leave voice':'Join voice')),
                   if(state.isHost)TextButton(onPressed:()=>state.setAllowVoice(!widget.room.allowVoice),child:Text(widget.room.allowVoice?'End voice for all':'Enable voice')),
@@ -111,9 +118,8 @@ class _VoicePanelState extends State<VoicePanel> {
         ),
         Container(
           padding: const EdgeInsets.all(Spacing.s3),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: p.borderHairline)),
-          ),
+          decoration: BoxDecoration(color: p.glassThin, borderRadius: BorderRadius.circular(Radii.desktopPanel)),
+          margin: const EdgeInsets.all(8),
           child: Row(
             children: [
               Expanded(
@@ -122,7 +128,8 @@ class _VoicePanelState extends State<VoicePanel> {
                   icon: Icon(muted ? Icons.mic_off_rounded : Icons.mic_rounded),
                   label: Text(muted ? 'Unmute' : 'Mute'),
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(80, 46),
+                    minimumSize: const Size(80, 48),
+                    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.horizontal(left: Radius.circular(24), right: Radius.circular(10))),
                     backgroundColor: (muted ? p.signalDanger : p.signalSync)
                         .withValues(alpha: .13),
                     foregroundColor: muted ? p.signalDanger : p.signalSync,
@@ -141,6 +148,8 @@ class _VoicePanelState extends State<VoicePanel> {
                 onPressed: state.toggleSelfDeafen,
                 style: IconButton.styleFrom(
                   backgroundColor: p.glassRegular,
+                  minimumSize: const Size.square(48),
+                  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.horizontal(left: Radius.circular(10), right: Radius.circular(24))),
                   foregroundColor: deafened ? p.signalWarning : p.textSecondary,
                 ),
                 icon: Icon(
@@ -171,7 +180,7 @@ class _VoicePanelState extends State<VoicePanel> {
           WtAvatar(
             seed: person.avatarSeed,
             name: person.name,
-            size: 36,
+            size: context.soulNight ? 48 : 35,
             voiceState: person.voiceState,
             speaking: speaking && !muted,
           ),
@@ -179,13 +188,17 @@ class _VoicePanelState extends State<VoicePanel> {
           Expanded(
             child: Text(
               person.name,
-              style: t.label.copyWith(color: p.textPrimary),
+              style: t.author,
             ),
           ),
-          if (speaking && !muted)
-            Icon(Icons.graphic_eq_rounded, size: 18, color: p.signalSync),
-          if (muted)
-            Icon(Icons.mic_off_rounded, size: 16, color: p.signalDanger),
+          if (person.blocked)
+            Icon(Icons.lock_rounded, color: p.signalDanger, size: 18, semanticLabel: 'Mic locked')
+          else switch (person.voiceState) {
+            VoiceState.connecting => Icon(Icons.hourglass_top_rounded, color: p.signalWarning, size: 18, semanticLabel: 'Connecting'),
+            VoiceState.deafened => Icon(Icons.headset_off_rounded, color: p.signalWarning, size: 18, semanticLabel: 'Deafened'),
+            VoiceState.muted => Icon(Icons.mic_off_rounded, color: p.signalDanger, size: 18, semanticLabel: 'Muted'),
+            VoiceState.live => Icon(speaking ? Icons.graphic_eq_rounded : Icons.mic_rounded, color: speaking ? p.signalSync : p.textSecondary, size: 18, semanticLabel: speaking ? 'Speaking' : 'In voice'),
+          },
         ],
       ),
     );

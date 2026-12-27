@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/sky.dart';
 
 class AmbientBackground extends StatelessWidget {
   const AmbientBackground({
@@ -16,20 +18,25 @@ class AmbientBackground extends StatelessWidget {
   final bool player;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: context.palette.bgCanvas,
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        RepaintBoundary(
-          child: CustomPaint(
-            painter: _Light(context.palette.isDark, player ? .6 : intensity),
+  Widget build(BuildContext context) => context.soulNight
+      ? NightSky(festoon: !player, child: child ?? const SizedBox.expand())
+      : ColoredBox(
+          color: context.palette.bgCanvas,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RepaintBoundary(
+                child: CustomPaint(
+                  painter: _Light(
+                    context.palette.isDark,
+                    player ? .86 : intensity,
+                  ),
+                ),
+              ),
+              ?child,
+            ],
           ),
-        ),
-        ?child,
-      ],
-    ),
-  );
+        );
 }
 
 class _Light extends CustomPainter {
@@ -58,21 +65,21 @@ class _Light extends CustomPainter {
 
     wash(
       Offset(width * .17, -height * .06),
-      const Color(0xff5442e7),
+      const Color(0xff8656f4),
       extent * .94,
       .23,
     );
     wash(
-      Offset(width, height * .14),
-      const Color(0xff9e38fd),
-      extent * .58,
-      .14,
+      Offset(width * .78, height * .37),
+      const Color(0xff5241c9),
+      extent * .74,
+      .22,
     );
     wash(
       Offset(width * .92, height),
-      const Color(0xff2844ec),
-      extent * .75,
-      .13,
+      const Color(0xffffb977),
+      extent * .56,
+      .14,
     );
     if (intensity <= 1) return;
     final path = Path()

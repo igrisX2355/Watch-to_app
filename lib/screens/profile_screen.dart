@@ -4,6 +4,8 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/avatar.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/themes.dart';
 import '../widgets/social_sheet.dart';
 import '../widgets/inputs.dart';
 import '../state/app_state.dart';
@@ -36,10 +38,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Profile & preferences', style: compact ? t.h2 : t.h1),
+              Text(context.soulNight ? 'Your constellation' : 'Profile & preferences', style: compact ? t.h2 : t.h1),
               const SizedBox(height: 24),
-              GlassSurface(
+              if(context.soulNight) Center(child:Column(children:[
+                WtAvatar(seed:user?.avatarSeed??'you',name:user?.name??'You',size:112,showRing:false),
+                Text(user?.name??'You',style:t.h2,textAlign:TextAlign.center),
+                Text('Ready to watch',style:t.label.copyWith(color:p.signalInfo)),
+              ])) else GlassSurface(
                 gradient: p.panel,
+                radius: BorderRadius.circular(Radii.xl),
+                shadow: WtElevation.e2(p.isDark),
                 padding: const EdgeInsets.all(20),
                 child: Row(
                   children: [
@@ -71,7 +79,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 if(state.backendReady)TextButton.icon(onPressed:()=>showFriends(context),icon:Badge.count(count:state.notifications,isLabelVisible:state.notifications>0,child:const Icon(Icons.people_alt_outlined)),label:const Text('Friends & invites')),
               ]),
               _section(context, 'Appearance', p, t, [
-                Wrap(
+                const ThemeEntry(),
+                if(!context.soulNight) Wrap(
                   spacing: 16,
                   runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
@@ -194,11 +203,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
     );
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: p.borderHairline)),
-      ),
-      padding: const EdgeInsets.only(top: 20, bottom: 8),
+    return GlassSurface(
+      tier: GlassTier.thin,
+      radius: BorderRadius.circular(Radii.desktopPanel),
+      padding: EdgeInsets.all(context.isCompact ? 16 : 20),
       child: LayoutBuilder(
         builder: (context, bounds) => bounds.maxWidth >= 680
             ? Row(

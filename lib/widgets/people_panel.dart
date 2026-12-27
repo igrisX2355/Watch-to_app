@@ -5,6 +5,7 @@ import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
 import 'avatar.dart';
+import '../soul_night/appearance.dart';
 import 'feedback.dart';
 
 Future<void> _manage(BuildContext context, AppState state,String id,String action)async{
@@ -117,17 +118,16 @@ class _ParticipantRow extends StatelessWidget {
     final manageable = !participant.isHost && (state.isHost || (state.canManage && participant.role!=Role.leader));
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       decoration: BoxDecoration(
-        color: participant.isHost ? p.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border(bottom: BorderSide(color: p.borderHairline, width: .5)),
       ),
       child: Row(
         children: [
           WtAvatar(
             seed: participant.avatarSeed,
             name: participant.name,
-            size: 36,
+            size: context.soulNight ? 44 : 35,
             voiceState: participant.voiceState,
             speaking: participant.speaking,
             isHost: participant.isHost,
@@ -142,7 +142,8 @@ class _ParticipantRow extends StatelessWidget {
                     Flexible(
                       child: Text(
                         participant.name + (participant.isYou ? ' (You)' : ''),
-                        style: t.label.copyWith(color: p.textPrimary),
+                        style: t.author.copyWith(color: participant.isHost ? p.accentStrong : p.textPrimary),
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -211,12 +212,12 @@ class _ParticipantRow extends StatelessWidget {
     final color = danger ? p.signalDanger : p.textPrimary;
     return PopupMenuItem(
       value: value,
-      height: 40,
+      height: WtSize.target,
       child: Row(
         children: [
           Icon(icon, size: 18, color: color),
           const SizedBox(width: Spacing.s3),
-          Text(label, style: t.body.copyWith(color: color)),
+          Flexible(child: Text(label, style: t.body.copyWith(color: color))),
         ],
       ),
     );

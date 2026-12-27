@@ -84,7 +84,7 @@ class WtTextField extends StatelessWidget {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(Radii.md),
-              borderSide: BorderSide(color: p.borderFocus, width: 1.6),
+              borderSide: BorderSide(color: p.borderFocus, width: WtSize.focus),
             ),
             errorBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(Radii.md),
@@ -92,7 +92,10 @@ class WtTextField extends StatelessWidget {
             ),
             focusedErrorBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(Radii.md),
-              borderSide: BorderSide(color: p.signalDanger, width: 1.6),
+              borderSide: BorderSide(
+                color: p.signalDanger,
+                width: WtSize.focus,
+              ),
             ),
             errorText: errorText,
             errorStyle: t.caption.copyWith(color: p.signalDanger),
@@ -124,6 +127,11 @@ class WtSearchField extends StatelessWidget {
     final t = context.type;
     return Container(
       constraints: const BoxConstraints(minHeight: WtSize.target),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(Radii.composer),
+        gradient: p.sheen(p.smoked),
+        boxShadow: WtElevation.e2(p.isDark),
+      ),
       child: TextField(
         controller: controller,
         onChanged: onChanged,
@@ -135,11 +143,11 @@ class WtSearchField extends StatelessWidget {
           filled: true,
           fillColor: p.glassRegular,
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.composer),
             borderSide: BorderSide(color: p.borderStrong),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.composer),
             borderSide: BorderSide(color: p.borderFocus, width: WtSize.focus),
           ),
           hintText: hint,

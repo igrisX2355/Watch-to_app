@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/souls.dart';
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 
@@ -42,35 +44,42 @@ class WtAvatar extends StatelessWidget {
     final ring = _ringColor(p);
     final ringWidth = speaking ? 2.5 : 1.5;
 
-    Widget core = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            colors.first,
-            Color.lerp(colors.last, const Color(0xff1b103d), .46)!,
-          ],
-        ),
-      ),
-      alignment: Alignment.center,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-          initials(name),
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: size * 0.38,
-            shadows: const [Shadow(color: Colors.black54, blurRadius: 4)],
-            fontWeight: FontWeight.w600,
-            height: 1,
-          ),
-        ),
-      ),
-    );
+    Widget core = context.soulNight
+        ? SoulAvatar(
+            Soul.fromSeed(seed, name),
+            size: size,
+            animate: speaking || size >= 44,
+            speaking: speaking,
+          )
+        : Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  colors.first,
+                  Color.lerp(colors.last, const Color(0xff1b103d), .46)!,
+                ],
+              ),
+            ),
+            alignment: Alignment.center,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                initials(name),
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: size * 0.38,
+                  shadows: const [Shadow(color: Colors.black54, blurRadius: 4)],
+                  fontWeight: FontWeight.w600,
+                  height: 1,
+                ),
+              ),
+            ),
+          );
 
     if (ring != null) {
       core = AnimatedContainer(
@@ -150,7 +159,11 @@ class AvatarStack extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.all(1.5),
                 decoration: BoxDecoration(
-                  color: p.bgRaised,
+                  color:
+                      shown[i].speaking &&
+                          shown[i].voiceState == VoiceState.live
+                      ? p.signalSync
+                      : p.bgRaised,
                   shape: BoxShape.circle,
                 ),
                 child: WtAvatar(
@@ -168,7 +181,7 @@ class AvatarStack extends StatelessWidget {
                 width: size + 3,
                 height: size + 3,
                 decoration: BoxDecoration(
-                  color: p.glassThick,
+                  color: p.frost,
                   shape: BoxShape.circle,
                   border: Border.all(color: p.borderHairline),
                 ),

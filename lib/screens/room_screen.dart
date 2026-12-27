@@ -30,6 +30,10 @@ import '../widgets/room_video_surface.dart';
 import '../widgets/cinema_player.dart';
 import '../widgets/room_queue_sheet.dart';
 import '../utils/utils.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/cinema.dart';
+import '../soul_night/souls.dart';
+import '../soul_night/themes.dart';
 
 enum _MobileTab { chat, people, voice }
 
@@ -45,6 +49,8 @@ class _RoomScreenState extends State<RoomScreen> {
   bool _fullscreen = false;
   bool _barrage = true;
   final _surface = GlobalKey();
+  final _draft = ChatDraft();
+  int _nightTab=0;
   final _mobileContent = GlobalKey();
   String? _trackedVideo;
   bool _enteredFullscreen = false;
@@ -60,6 +66,10 @@ class _RoomScreenState extends State<RoomScreen> {
     if (room == null) {
       if (_fullscreen) unawaited(_systemBars(false));
       _fullscreen = false;
+      return;
+    }
+    if(context.soulNight){
+      _enteredFullscreen=true;
       return;
     }
     if (_enteredFullscreen || !room.playing ||
@@ -98,6 +108,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   @override
   void dispose() {
+    _draft.dispose();
     if (_fullscreen) unawaited(_systemBars(false));
     super.dispose();
   }
@@ -105,7 +116,7 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _player(Room room) => CinemaPlayer(
     room: room,
     fullscreen: _fullscreen,
-    barrage: _barrage,
+    barrage: !context.soulNight && _barrage,
     onFullscreen: _toggleFullscreen,
     onBarrage: () => setState(() => _barrage = !_barrage),
     surface: RoomVideoSurface(
@@ -160,6 +171,8 @@ class _RoomScreenState extends State<RoomScreen> {
                       top: true,
                       child: state.solo
                           ? _solo(context, state, room)
+                          : context.soulNight
+                          ? SocialCinema(room:room,player:_player(room),more:_moreMenu(context,room),invite:()=>_invite(context,room),theatre:_theatre,toggleTheatre:()=>setState(()=>_theatre=!_theatre),draft:_draft,tab:_nightTab,select:(index)=>setState(()=>_nightTab=index))
                           : compact
                           ? _mobile(context, state, room)
                           : _desktop(context, state, room),
@@ -196,7 +209,7 @@ class _RoomScreenState extends State<RoomScreen> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.groups_rounded, color: palette.accentStrong),
+                  if(context.soulNight) const Momo(mood:Mood.wave) else Icon(Icons.groups_rounded, color: palette.accentStrong),
                   const SizedBox(width: 10),
                   Expanded(child: Text('Watch together', style: type.title)),
                 ],
@@ -313,7 +326,7 @@ class _RoomScreenState extends State<RoomScreen> {
           width: both
               ? (MediaQuery.sizeOf(context).width * .27).clamp(272, 324)
               : 360,
-          child: _panelShell(context, ChatPanel(room: room)),
+          child: _panelShell(context, ChatPanel(room: room,draft:_draft)),
         ),
       const SizedBox(width: Spacing.s3),
     ];
@@ -323,11 +336,7 @@ class _RoomScreenState extends State<RoomScreen> {
     final p = context.palette;
     return Container(
       margin: const EdgeInsets.symmetric(vertical: Spacing.s3),
-      decoration: BoxDecoration(
-        gradient: p.panel,
-        borderRadius: BorderRadius.circular(Radii.xl),
-        border: Border.all(color: p.borderHairline),
-      ),
+      decoration: p.socialPanel(BorderRadius.circular(Radii.desktopPanel)),
       clipBehavior: Clip.antiAlias,
       child: child,
     );
@@ -363,7 +372,7 @@ class _RoomScreenState extends State<RoomScreen> {
                     Flexible(
                       child: Text(
                         room.name,
-                        style: t.title,
+                        style: t.h3,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -531,6 +540,9 @@ class _RoomScreenState extends State<RoomScreen> {
       icon: Icon(Icons.more_horiz_rounded, color: p.textSecondary),
       onSelected: (v) {
         switch (v) {
+          case 'appearance':
+            showThemes(context);
+            break;
           case 'room':
             showRoomSettings(context, room);
             break;
@@ -548,6 +560,7 @@ class _RoomScreenState extends State<RoomScreen> {
       itemBuilder: (context) => const [
         PopupMenuItem(value: 'player', child: Text('Player settings')),
         PopupMenuItem(value: 'room', child: Text('Room settings')),
+        PopupMenuItem(value: 'appearance', child: Text('My appearance')),
         PopupMenuItem(value: 'search', child: Text('Search & play')),
         PopupMenuItem(value: 'queue', child: Text('Queue')),
       ],
@@ -1032,6 +1045,7 @@ class _RoomScreenState extends State<RoomScreen> {
         tooltip: tip,
         onPressed: onTap,
         style: IconButton.styleFrom(
+          minimumSize: const Size.square(WtSize.target),
           backgroundColor: active ? p.accentSoft : p.glassRegular,
           foregroundColor: active ? p.accentStrong : color,
         ),
@@ -1049,25 +1063,27 @@ class _RoomScreenState extends State<RoomScreen> {
         self?.voiceState == VoiceState.muted ||
         self?.voiceState == VoiceState.deafened;
     Widget header() => Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: Row(
         children: [
           WtIconButton(
             icon: Icons.arrow_back_rounded,
             tooltip: 'Leave',
+            filled: false,
+            size: WtSize.target,
             onPressed: () {
               state.leaveRoom();
               Navigator.of(context).pop();
             },
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 4),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   room.name,
-                  style: t.title,
+                  style: t.h3,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1094,45 +1110,59 @@ class _RoomScreenState extends State<RoomScreen> {
           WtIconButton(
             icon: Icons.link_rounded,
             tooltip: 'Invite',
+            filled: false,
+            size: WtSize.target,
             onPressed: () => _invite(context, room),
           ),
           _queueButton(context, room),
           WtIconButton(
             icon: Icons.tune_rounded,
             tooltip: 'Player settings',
+            filled: false,
+            size: WtSize.target,
             onPressed: () => showPlayerSettings(context),
           ),
         ],
       ),
     );
-    Widget presence() => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      child: Row(
-        children: [
-          AvatarStack(participants: room.participants, size: 32, max: 3),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              '${room.participants.length} watching',
-              style: t.label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+    final narrow = MediaQuery.sizeOf(context).width < 360;
+    Widget presence() => MeshGlow(
+      seed: room.video.posterSeed,
+      intensity: .26,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          children: [
+            AvatarStack(
+              participants: room.participants,
+              size: narrow ? 28 : 32,
+              max: narrow ? 2 : 3,
             ),
-          ),
-          WtIconButton(
-            icon: Icons.search_rounded,
-            tooltip: 'Search & play in this room',
-            onPressed: () => showRoomSearch(context),
-          ),
-          const SizedBox(width: 8),
-          _stripBtn(
-            context,
-            muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-            muted ? 'Unmute' : 'Mute',
-            muted ? p.signalDanger : p.signalSync,
-            state.toggleSelfMute,
-          ),
-        ],
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${room.participants.length} watching',
+                style: narrow ? t.author : t.label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            WtIconButton(
+              icon: Icons.search_rounded,
+              tooltip: 'Search & play in this room',
+              filled: false,
+              size: WtSize.target,
+              onPressed: () => showRoomSearch(context),
+            ),
+            _stripBtn(
+              context,
+              muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+              muted ? 'Unmute' : 'Mute',
+              muted ? p.signalDanger : p.signalSync,
+              state.toggleSelfMute,
+            ),
+          ],
+        ),
       ),
     );
     return LayoutBuilder(
@@ -1144,7 +1174,7 @@ class _RoomScreenState extends State<RoomScreen> {
           clipBehavior: Clip.antiAlias,
           decoration: p.socialPanel(
             landscape
-                ? BorderRadius.circular(Radii.lg)
+                ? BorderRadius.circular(Radii.desktopPanel)
                 : const BorderRadius.vertical(top: Radius.circular(Radii.xl)),
           ),
           child: Column(
@@ -1156,7 +1186,8 @@ class _RoomScreenState extends State<RoomScreen> {
                     Expanded(
                       child: Text(
                         room.name,
-                        style: t.title,
+                        style: t.h3,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -1168,6 +1199,7 @@ class _RoomScreenState extends State<RoomScreen> {
                 child: KeyedSubtree(
                   key: _mobileContent,
                   child: FluidSwitcher(
+                    duration: WtMotion.panel,
                     child: KeyedSubtree(
                       key: ValueKey(_tab),
                       child: _mobilePanel(room),
@@ -1225,6 +1257,7 @@ class _RoomScreenState extends State<RoomScreen> {
     Widget tab(_MobileTab tab, String label, IconData icon) {
       final active = _tab == tab;
       final color = active ? palette.accentStrong : palette.textSecondary;
+      final large = MediaQuery.textScalerOf(context).scale(14) > 18;
       return Expanded(
         child: Semantics(
           selected: active,
@@ -1233,29 +1266,25 @@ class _RoomScreenState extends State<RoomScreen> {
             type: MaterialType.transparency,
             child: InkWell(
               onTap: () => setState(() => _tab = tab),
-              child: AnimatedContainer(
-                duration: context.motion(),
-                curve: WtMotion.standard,
+              borderRadius: BorderRadius.circular(Radii.lg),
+              child: Container(
                 constraints: const BoxConstraints(minHeight: 48),
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      color: active
-                          ? palette.accentBase
-                          : palette.borderHairline,
-                      width: 2,
-                    ),
-                  ),
-                ),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(icon, size: 18, color: color),
-                    const SizedBox(width: 6),
+                    if (!large) ...[
+                      Icon(icon, size: 18, color: color),
+                      const SizedBox(width: 6),
+                    ],
                     Flexible(
                       child: Text(
                         label,
-                        style: type.label.copyWith(color: color),
+                        textAlign: TextAlign.center,
+                        style: type.label.copyWith(
+                          color: color,
+                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                        ),
                       ),
                     ),
                   ],
@@ -1268,12 +1297,56 @@ class _RoomScreenState extends State<RoomScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          tab(_MobileTab.chat, _tab!=_MobileTab.chat && (AppScope.of(context).activeRoom?.unread??0)>0?'Chat •':'Chat', Icons.chat_bubble_rounded),
-          tab(_MobileTab.people, 'People', Icons.group_rounded),
-          tab(_MobileTab.voice, 'Voice', Icons.headset_rounded),
+          AnimatedAlign(
+            duration: context.motion(),
+            curve: WtMotion.standard,
+            alignment: AlignmentDirectional(_tab.index - 1.0, 0),
+            child: FractionallySizedBox(
+              widthFactor: 1 / 3,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    height: 36,
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(Radii.lg),
+                    ),
+                  ),
+                  Container(
+                    height: 3,
+                    width: 28,
+                    decoration: BoxDecoration(
+                      color: palette.accentBase,
+                      borderRadius: BorderRadius.circular(2),
+                      boxShadow: [
+                        BoxShadow(color: palette.accentSoft, blurRadius: 7),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              tab(
+                _MobileTab.chat,
+                _tab != _MobileTab.chat &&
+                        (AppScope.of(context).activeRoom?.unread ?? 0) > 0
+                    ? 'Chat •'
+                    : 'Chat',
+                Icons.chat_bubble_rounded,
+              ),
+              tab(_MobileTab.people, 'People', Icons.group_rounded),
+              tab(_MobileTab.voice, 'Voice', Icons.headset_rounded),
+            ],
+          ),
         ],
       ),
     );
@@ -1282,7 +1355,7 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _mobilePanel(Room room) {
     switch (_tab) {
       case _MobileTab.chat:
-        return ChatPanel(room: room, embedded: true);
+        return ChatPanel(room: room, embedded: true,draft:_draft);
       case _MobileTab.people:
         return PeoplePanel(room: room, embedded: true);
       case _MobileTab.voice:
@@ -1300,6 +1373,7 @@ class _RoomScreenState extends State<RoomScreen> {
   }
 
   Widget _queueButton(BuildContext context, Room room) => IconButton(
+    style: IconButton.styleFrom(minimumSize: const Size.square(WtSize.target)),
     tooltip: 'Queue (${room.queue.length})',
     icon: Badge(
       isLabelVisible: room.queue.isNotEmpty,

@@ -9,6 +9,7 @@ import '../theme/tokens.dart';
 import '../utils/utils.dart';
 import 'player_settings_sheet.dart';
 import 'reaction_picker.dart';
+import '../soul_night/appearance.dart';
 import 'sync_badge.dart';
 
 class CinemaPlayer extends StatefulWidget {
@@ -83,7 +84,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         : const AlwaysStoppedAnimation<int>(0);
     final canSeek = state.isHost && duration > 0 && !room.video.isLive;
     final failed = state.playbackError != null;
-    const accent = WatchtoPalette.dark;
+    final accent = context.soulNight
+        ? WatchtoPalette.night
+        : WatchtoPalette.dark;
     return ColoredBox(
       color: Colors.black,
       child: Listener(
@@ -103,7 +106,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
             fit: StackFit.expand,
             children: [
               IgnorePointer(child: widget.surface),
-              if (full && !state.solo && widget.barrage)
+              if (full && !context.soulNight && !state.solo && widget.barrage)
                 Positioned(
                   top: 56,
                   left: 0,
@@ -215,15 +218,17 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                         ),
                                       ),
                                       if (full && !state.solo) ...[
-                                        _Control(
-                                          widget.barrage
-                                              ? 'Hide flying chat'
-                                              : 'Show flying chat',
-                                          widget.barrage
-                                              ? Icons.speaker_notes_rounded
-                                              : Icons.speaker_notes_off_rounded,
-                                          widget.onBarrage,
-                                        ),
+                                        if (!context.soulNight)
+                                          _Control(
+                                            widget.barrage
+                                                ? 'Hide flying chat'
+                                                : 'Show flying chat',
+                                            widget.barrage
+                                                ? Icons.speaker_notes_rounded
+                                                : Icons
+                                                      .speaker_notes_off_rounded,
+                                            widget.onBarrage,
+                                          ),
                                         _Control(
                                           'Reactions',
                                           Icons.add_reaction_outlined,

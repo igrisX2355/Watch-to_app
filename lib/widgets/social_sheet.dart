@@ -2,19 +2,29 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../state/app_state.dart';
+import '../theme/tokens.dart';
 import '../routing/nav.dart';
 import '../services/framework_client.dart';
 import 'avatar.dart';
 import 'glass_surface.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/souls.dart';
 
 class AvatarChoices extends StatelessWidget {
   const AvatarChoices({super.key,required this.name,required this.seed,required this.select});
   final String name,seed;
   final ValueChanged<String> select;
   @override
-  Widget build(BuildContext context)=>Wrap(alignment:WrapAlignment.center,spacing:4,children:[
+  Widget build(BuildContext context)=>context.soulNight ? Column(children:[
+    const Text('Choose your soul'),
+    SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(crossAxisAlignment:CrossAxisAlignment.end,children:[
+      for(final soul in Soul.avatars) Semantics(selected:seed=='orbit${soul.index}',button:true,child:InkWell(onTap:()=>select('orbit${soul.index}'),child:Padding(padding:const EdgeInsets.fromLTRB(6,6,6,16),child:Column(children:[
+        SoulAvatar(soul,size:seed=='orbit${soul.index}'?70:48),Text(soul.name,style:TextStyle(color:seed=='orbit${soul.index}'?context.palette.signalInfo:context.palette.textSecondary)),
+      ]))))
+    ]))
+  ]) : Wrap(alignment:WrapAlignment.center,spacing:4,children:[
     for(final choice in ['orbit0','orbit1','orbit2','orbit3','orbit4','orbit5'])
-      IconButton(tooltip:'Avatar ${choice.substring(5)}',onPressed:()=>select(choice),icon:DecoratedBox(decoration:BoxDecoration(shape:BoxShape.circle,border:Border.all(color:seed==choice?Colors.white:Colors.transparent,width:2)),child:WtAvatar(seed:choice,name:name.isEmpty?'You':name,size:30,showRing:false)))
+      Semantics(selected:seed==choice,child:IconButton(tooltip:'Avatar ${choice.substring(5)}',onPressed:()=>select(choice),icon:DecoratedBox(decoration:BoxDecoration(shape:BoxShape.circle,border:Border.all(color:seed==choice?context.palette.borderFocus:Colors.transparent,width:2)),child:WtAvatar(seed:choice,name:name.isEmpty?'You':name,size:30,showRing:false))))
   ]);
 }
 
@@ -72,10 +82,16 @@ class _FriendsState extends State<_Friends>{
     final user=state.identity;
     final room=state.activeRoom;
     final profiles=feed['profiles'] as Map? ?? {};
-    Widget tile(Map person,String label,Widget? trailing)=>ListTile(contentPadding:EdgeInsets.zero,leading:WtAvatar(seed:person['avatar']??'orbit',name:person['display_name']??'Guest'),title:Text(person['display_name']??'Guest',maxLines:1,overflow:TextOverflow.ellipsis),subtitle:Text(label),trailing:trailing);
+    Widget tile(Map person,String label,Widget? trailing)=>ListTile(contentPadding:EdgeInsets.zero,leading:WtAvatar(seed:person['avatar']??'orbit',name:person['display_name']??'Guest'),title:Text(person['display_name']??'Guest',maxLines:1,overflow:TextOverflow.ellipsis),subtitle:Text(label,style:TextStyle(color:label=='Online'?context.palette.signalSync:context.palette.textSecondary)),trailing:trailing);
     Widget resolve(FriendRequest request,String status,IconData icon)=>IconButton(tooltip:status,onPressed:busy?null:()=>load((api)=>api.resolveFriend(request.id,status)),icon:Icon(icon));
-    return Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(context).bottom),child:FractionallySizedBox(heightFactor:.88,child:GlassSurface(tier:GlassTier.thick,blur:12,child:ListView(padding:const EdgeInsets.all(20),children:[
+    return Padding(padding:EdgeInsets.only(bottom:MediaQuery.viewInsetsOf(context).bottom),child:FractionallySizedBox(heightFactor:.88,child:GlassSurface(tier:GlassTier.thick,radius:BorderRadius.circular(Radii.xl),child:ListView(padding:const EdgeInsets.all(20),children:[
       Row(children:[Expanded(child:Text('Friends',style:Theme.of(context).textTheme.headlineSmall)),IconButton(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.close))]),
+      if(context.soulNight && contacts.isNotEmpty) SizedBox(height:92,child:ListView(scrollDirection:Axis.horizontal,children:[
+        for(final person in contacts) SizedBox(width:78,child:Column(children:[
+          WtAvatar(seed:person['avatar']??'orbit',name:person['display_name']??'Guest',size:52,showRing:false),
+          Text(person['display_name']??'Guest',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:person['online']==true?context.palette.signalSync:context.palette.textTertiary)),
+        ])),
+      ])),
       if(user!=null)ListTile(contentPadding:EdgeInsets.zero,title:SelectableText(user.friendCode),subtitle:const Text('Your friend code'),trailing:IconButton(tooltip:'Copy friend code',icon:const Icon(Icons.copy),onPressed:(){Clipboard.setData(ClipboardData(text:user.friendCode));setState(()=>notice='Code copied');})),
       TextField(controller:code,decoration:InputDecoration(labelText:'Friend code',suffixIcon:IconButton(tooltip:'Send request',icon:const Icon(Icons.person_add_alt_1),onPressed:busy?null:()=>load((api)async{await api.requestFriend(code.text.trim().toUpperCase());code.clear();},'Request sent')))),
       if(busy)const LinearProgressIndicator(),if(notice!=null)Text(notice!),

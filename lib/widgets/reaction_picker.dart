@@ -114,12 +114,16 @@ class _BadgeArt extends StatelessWidget {
                   colors: [light, deep],
                 ),
                 borderRadius: BorderRadius.circular(size * .24),
-                border: Border.all(color: Colors.white70, width: size * .024),
+                border: Border.all(
+                  color: Colors.white70,
+                  width: (size * .024).clamp(.8, 2),
+                ),
                 boxShadow: [
-                  BoxShadow(
-                    color: light.withValues(alpha: .38),
-                    blurRadius: size * .21,
-                  ),
+                  if (size >= 40)
+                    BoxShadow(
+                      color: light.withValues(alpha: .24),
+                      blurRadius: size * .14,
+                    ),
                 ],
               ),
             ),
@@ -127,7 +131,7 @@ class _BadgeArt extends StatelessWidget {
           Icon(
             badge.icon,
             color: Colors.white,
-            size: size * .44,
+            size: size * (size < 32 ? .55 : .46),
             shadows: [
               Shadow(
                 color: deep,
@@ -136,15 +140,16 @@ class _BadgeArt extends StatelessWidget {
               ),
             ],
           ),
-          Positioned(
-            top: size * .06,
-            right: size * .04,
-            child: Icon(
-              Icons.auto_awesome,
-              color: Colors.white,
-              size: size * .24,
+          if (size >= 32)
+            Positioned(
+              top: size * .06,
+              right: size * .04,
+              child: Icon(
+                Icons.auto_awesome,
+                color: Colors.white,
+                size: size * .24,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -179,7 +184,7 @@ Future<bool> showReactions(
     useSafeArea: true,
     isScrollControlled: true,
     showDragHandle: true,
-    backgroundColor: context.palette.bgOverlay,
+    backgroundColor: context.palette.obsidian,
     sheetAnimationStyle: context.sheetMotion,
     builder: (context) => _ReactionPicker(target: target),
   );
@@ -241,6 +246,54 @@ class _ReactionPickerState extends State<_ReactionPicker> {
     final custom = badges.map((badge) => badge.emoji).toSet();
     final reacted = widget.target?.reactions;
     final viewer = AppScope.of(context).self?.id ?? 'you';
+    Widget cell(
+      String symbol,
+      Widget content, {
+      Color? tint,
+      bool compact = false,
+    }) {
+      final chosen = reacted?[symbol]?.contains(viewer) == true;
+      return MergeSemantics(
+        child: Semantics(
+          selected: widget.target == null ? null : chosen,
+          child: TextButton(
+            onPressed: () => Navigator.pop(context, symbol),
+            style:
+                TextButton.styleFrom(
+                  minimumSize: const Size.square(50),
+                  foregroundColor: palette.textPrimary,
+                  animationDuration: context.motion(WtMotion.feedback),
+                  backgroundColor: chosen
+                      ? palette.accentSoft
+                      : tint ?? palette.glassThin,
+                  padding: compact
+                      ? EdgeInsets.zero
+                      : const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(compact ? 16 : 20),
+                  ),
+                ).copyWith(
+                  side: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.focused)) {
+                      return BorderSide(
+                        color: palette.borderFocus,
+                        width: WtSize.focus,
+                      );
+                    }
+                    return BorderSide(
+                      color: chosen
+                          ? palette.accentBase
+                          : palette.borderHairline,
+                      width: chosen ? 2 : 1,
+                    );
+                  }),
+                ),
+            child: content,
+          ),
+        ),
+      );
+    }
+
     final emoji = packs[selected]!
         .split(' ')
         .where((emoji) => !custom.contains(emoji));
@@ -261,7 +314,7 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                           : 'React to ${widget.target!.authorName}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: context.type.h3,
+                      style: context.type.h2,
                     ),
                   ),
                 ),
@@ -280,6 +333,14 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                         selected: selected == name,
                         showCheckmark: false,
                         selectedColor: context.palette.accentSoft,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(Radii.lg),
+                        ),
+                        labelStyle: context.type.label.copyWith(
+                          color: selected == name
+                              ? palette.accentStrong
+                              : palette.textSecondary,
+                        ),
                         side: BorderSide(
                           color: selected == name
                               ? context.palette.accentBase
@@ -302,22 +363,9 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.all(2),
-                          child: TextButton(
-                            onPressed: () =>
-                                Navigator.pop(context, badge.emoji),
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 8,
-                                horizontal: 2,
-                              ),
-                              backgroundColor:
-                                  reacted?[badge.emoji]?.contains(viewer) ==
-                                      true
-                                  ? palette.accentSoft
-                                  : palette.glassThin,
-                              foregroundColor: palette.textPrimary,
-                            ),
-                            child: Column(
+                          child: cell(
+                            badge.emoji,
+                            Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _BadgeArt(badge, 50),
@@ -343,50 +391,55 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                 runSpacing: 6,
                 children: [
                   for (final symbol in emoji)
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size.square(50),
-                        backgroundColor:
-                            reacted?[symbol]?.contains(viewer) == true
-                            ? palette.accentSoft
-                            : palette.glassRegular,
-                        padding: EdgeInsets.zero,
-                      ),
-                      onPressed: () => Navigator.pop(context, symbol),
-                      child: Text(symbol, style: const TextStyle(fontSize: 26)),
+                    cell(
+                      symbol,
+                      Text(symbol, style: const TextStyle(fontSize: 26)),
+                      compact: true,
                     ),
                 ],
               )
             else
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: Spacing.s3,
-                runSpacing: Spacing.s3,
-                children: [
-                  for (final reaction in _Reaction.values)
-                    TextButton(
-                      onPressed: () => Navigator.pop(context, reaction.emoji),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.all(Spacing.s3),
-                        backgroundColor: Color(reaction.deep)
-                            .withValues(alpha: .14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(Radii.lg),
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _Sticker(reaction, size: 72),
-                          Text(
-                            reaction.label,
-                            semanticsLabel: 'Send ${reaction.label} reaction',
-                            style: context.type.label,
+              LayoutBuilder(
+                builder: (context, bounds) {
+                  final columns =
+                      MediaQuery.textScalerOf(context).scale(14) > 19 ||
+                          bounds.maxWidth < 280
+                      ? 2
+                      : 3;
+                  final width =
+                      (bounds.maxWidth - (columns - 1) * Spacing.s3) / columns;
+                  return Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: Spacing.s3,
+                    runSpacing: Spacing.s3,
+                    children: [
+                      for (final reaction in _Reaction.values)
+                        SizedBox(
+                          width: width,
+                          child: cell(
+                            reaction.emoji,
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _Sticker(
+                                  reaction,
+                                  size: (width - 12).clamp(48, 76),
+                                ),
+                                Text(
+                                  reaction.label,
+                                  semanticsLabel: widget.target == null
+                                      ? 'Send ${reaction.label} reaction'
+                                      : '${reaction.label} reaction',
+                                  style: context.type.label,
+                                ),
+                              ],
+                            ),
+                            tint: Color(reaction.deep).withValues(alpha: .12),
                           ),
-                        ],
-                      ),
-                    ),
-                ],
+                        ),
+                    ],
+                  );
+                },
               ),
           ],
         ),
@@ -426,13 +479,15 @@ class _FacePainter extends CustomPainter {
       ..cubicTo(41, 29, 24, 38, 0, 38)
       ..cubicTo(-24, 38, -41, 29, -41, 7)
       ..cubicTo(-41, -16, -25, -39, 0, -39);
-    canvas.drawShadow(face, Color(reaction.deep), 5, false);
+    if (size.width >= 40) {
+      canvas.drawShadow(face, Color(reaction.deep), 3, false);
+    }
     canvas.drawPath(
       face,
       Paint()
         ..color = Colors.white
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 7,
+        ..strokeWidth = size.width < 32 ? 5 : 6,
     );
     canvas.drawPath(
       face,
@@ -440,7 +495,12 @@ class _FacePainter extends CustomPainter {
         ..shader = RadialGradient(
           center: const Alignment(-0.28, -0.55),
           radius: 0.78,
-          colors: [Color(reaction.light), Color(reaction.deep)],
+          colors: [
+            Color(reaction.light),
+            Color(reaction.deep),
+            Color.lerp(Color(reaction.deep), _ink, .18)!,
+          ],
+          stops: const [0, .83, 1],
         ).createShader(face.getBounds()),
     );
     final shine = Paint()..color = const Color(0xaaffffff);

@@ -32,7 +32,8 @@ class PanelSheet extends StatelessWidget {
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(Radii.xl),
           ),
-          border: Border.all(color: palette.borderStrong),
+          border: palette.reflection,
+          boxShadow: WtElevation.e3(palette.isDark),
         ),
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
         child: Column(
@@ -60,6 +61,8 @@ class PanelSheet extends StatelessWidget {
                 WtIconButton(
                   icon: Icons.close_rounded,
                   tooltip: 'Close',
+                  size: WtSize.target,
+                  filled: false,
                   onPressed: () => Navigator.pop(context),
                 ),
               ],

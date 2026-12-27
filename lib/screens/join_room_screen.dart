@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/souls.dart';
 import '../theme/text_styles.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/wordmark.dart';
@@ -126,7 +128,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (_preview == null)
+                            if(context.soulNight) Center(child:Momo(size:110,mood:_error!=null ? Mood.lost : _preview==null ? Mood.curious : Mood.wave)) else if (_preview == null)
                               const Center(child: OrbitMark(size: 78)),
                             const SizedBox(height: 24),
                             Text(
@@ -174,9 +176,10 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                             ] else ...[
                               Container(
                                 decoration: BoxDecoration(
-                                  color: p.bgRaised,
-                                  borderRadius: BorderRadius.circular(Radii.md),
-                                  border: Border.all(color: p.borderHairline),
+                                  gradient: p.panel,
+                                  borderRadius: BorderRadius.circular(Radii.desktopPanel),
+                                  border: p.reflection,
+                                  boxShadow: WtElevation.e2(p.isDark),
                                 ),
                                 clipBehavior: Clip.antiAlias,
                                 child: Column(

@@ -5,12 +5,28 @@ import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
 import 'avatar.dart';
+import 'glass_surface.dart';
 import 'reaction_picker.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/celebrations.dart';
+import '../soul_night/souls.dart';
 
 export 'reaction_picker.dart' show showReactions;
 
+class ChatDraft {
+  final controller = TextEditingController();
+  ChatMessage? reply;
+  void dispose() => controller.dispose();
+}
+
 class ChatPanel extends StatefulWidget {
-  const ChatPanel({super.key, required this.room, this.embedded = false});
+  const ChatPanel({
+    super.key,
+    required this.room,
+    this.embedded = false,
+    this.draft,
+  });
+  final ChatDraft? draft;
   final Room room;
   final bool embedded;
   @override
@@ -18,14 +34,18 @@ class ChatPanel extends StatefulWidget {
 }
 
 class _ChatPanelState extends State<ChatPanel> {
-  final _controller = TextEditingController();
+  late final _draft = widget.draft ?? ChatDraft();
+  TextEditingController get _controller => _draft.controller;
   final _scroll = ScrollController();
   final _focus = FocusNode();
-  ChatMessage? _reply;
+  ChatMessage? get _reply => _draft.reply;
+  set _reply(ChatMessage? message) => _draft.reply = message;
+  String? _latestId;
+  int _historyLength = -1;
 
   @override
   void dispose() {
-    _controller.dispose();
+    if (widget.draft == null) _draft.dispose();
     _scroll.dispose();
     _focus.dispose();
     super.dispose();
@@ -65,13 +85,67 @@ class _ChatPanelState extends State<ChatPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final messages = widget.room.messages;
+    final arriving =
+        messages.isNotEmpty &&
+        messages.length == _historyLength + 1 &&
+        (_historyLength == 0 ||
+            messages[messages.length - 2].id == _latestId) &&
+        (!_scroll.hasClients || _scroll.offset < 100) &&
+        !context.reduceMotion;
+    _historyLength = messages.length;
+    _latestId = messages.lastOrNull?.id;
+    if (widget.room.unread > 0 &&
+        (!_scroll.hasClients || _scroll.offset < 100)) {
+      widget.room.unread = 0;
+      _scrollToLatest();
+    }
+    return LayoutBuilder(
+      builder: (context, bounds) => _conversation(context, bounds, arriving),
+    );
+  }
+
+  Widget _conversation(
+    BuildContext context,
+    BoxConstraints bounds,
+    bool arriving,
+  ) {
     final p = context.palette;
     final t = context.type;
     final messages = widget.room.messages;
-    if(widget.room.unread>0 && (!_scroll.hasClients || _scroll.offset<100)){
-      widget.room.unread=0;
-      _scrollToLatest();
+    final short = bounds.maxHeight < 200;
+    final night = context.soulNight;
+    final showMomo =
+        night &&
+        widget.draft != null &&
+        !short &&
+        bounds.maxWidth >= 306 &&
+        context.appearance!.enabled(SoulFeature.companion);
+    final right = context.appearance?.dockRight ?? false;
+    Widget mascot() {
+      final state = AppScope.of(context);
+      final last = widget.room.messages.lastOrNull;
+      return ListenableBuilder(
+        listenable: _controller,
+        builder: (context, _) => Momo(
+          draggable: true,
+          people: widget.room.participants.length,
+          sentId: last != null && last.isOwn && last.showBarrage
+              ? last.id.replaceFirst('pending-', '')
+              : null,
+          mood: state.connection != ConnectionStatus.connected
+              ? Mood.lost
+              : state.buffering
+              ? Mood.surprised
+              : _controller.text.isNotEmpty
+              ? Mood.curious
+              : !widget.room.playing
+              ? Mood.sleepy
+              : Mood.calm,
+        ),
+      );
     }
+
     return Column(
       children: [
         if (!widget.embedded)
@@ -87,7 +161,11 @@ class _ChatPanelState extends State<ChatPanel> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [BoxShadow(color: p.accentSoft, blurRadius: 14)],
                   ),
-                  child: const Icon(Icons.forum_rounded, size: 18, color: Colors.white),
+                  child: const Icon(
+                    Icons.forum_rounded,
+                    size: 18,
+                    color: Colors.white,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -105,18 +183,15 @@ class _ChatPanelState extends State<ChatPanel> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: p.glassRegular,
-                    borderRadius: BorderRadius.circular(Radii.pill),
-                    border: Border.all(color: p.borderHairline),
+                Flexible(
+                  child: GlassSurface(
+                    tier: GlassTier.thin,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Text('${messages.length} messages', style: t.count),
                   ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Container(width: 7, height: 7, decoration: BoxDecoration(color: p.signalSync, shape: BoxShape.circle, boxShadow: [BoxShadow(color: p.signalSync.withValues(alpha: .65), blurRadius: 7)])),
-                    const SizedBox(width: 7),
-                    Text('${messages.length} messages', style: t.caption.copyWith(color: p.textSecondary)),
-                  ]),
                 ),
               ],
             ),
@@ -130,19 +205,33 @@ class _ChatPanelState extends State<ChatPanel> {
                   ),
                 )
               : ListView.builder(
+                  key: widget.draft == null
+                      ? null
+                      : PageStorageKey(widget.draft),
                   controller: _scroll,
                   reverse: true,
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: WtSize.conversationInset(bounds.maxWidth),
+                    vertical: 6,
                   ),
                   itemCount: messages.length,
                   itemBuilder: (context, index) {
                     final message = messages[messages.length - 1 - index];
+                    final previous = index + 1 < messages.length
+                        ? messages[messages.length - 2 - index]
+                        : null;
                     return _MessageRow(
+                      grouped:
+                          night &&
+                          previous != null &&
+                          !previous.isSystem &&
+                          previous.authorId == message.authorId &&
+                          message.time.difference(previous.time).inMinutes < 3,
                       message: message,
+                      latest: index == 0,
+                      arriving: index == 0 && arriving,
                       onReply: () {
                         setState(() => _reply = message);
                         _focus.requestFocus();
@@ -151,91 +240,181 @@ class _ChatPanelState extends State<ChatPanel> {
                   },
                 ),
         ),
+        if (night && !short && widget.room.unread > 0)
+          TextButton.icon(
+            onPressed: () {
+              setState(() => widget.room.unread = 0);
+              _scrollToLatest();
+            },
+            icon: const Icon(Icons.arrow_downward_rounded),
+            label: Text('${widget.room.unread} new'),
+          ),
         if (AppScope.of(context).reactionFailed)
           Semantics(
             liveRegion: true,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Text('Could not sync reaction. Change undone.', style: context.type.caption),
+              padding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: short ? 0 : 4,
+              ),
+              child: Text(
+                'Could not sync reaction. Change undone.',
+                style: t.caption.copyWith(color: p.signalDanger),
+              ),
             ),
           ),
-        if (_reply case final target?)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-            child: _ReplyComposerPreview(
-              target: target,
-              onCancel: () => setState(() => _reply = null),
-            ),
+        AnimatedSwitcher(
+          duration: context.motion(WtMotion.arrival),
+          switchInCurve: WtMotion.standard,
+          transitionBuilder: (child, animation) => SizeTransition(
+            sizeFactor: animation,
+            child: FadeTransition(opacity: animation, child: child),
           ),
-        Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [p.bgBase.withValues(alpha: .72), p.bgBase],
-            ),
-            border: Border(top: BorderSide(color: p.borderHairline)),
-            boxShadow: [BoxShadow(color: p.shadow.withValues(alpha: .18), blurRadius: 18, offset: const Offset(0, -5))],
+          child: _reply == null
+              ? null
+              : Padding(
+                  padding: EdgeInsets.fromLTRB(12, short ? 0 : 4, 12, 0),
+                  child: _ReplyComposerPreview(
+                    target: _reply!,
+                    onCancel: () => setState(() => _reply = null),
+                  ),
+                ),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: short ? 3 : 10,
           ),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           child: Row(
             children: [
+              if (showMomo && !right) mascot(),
               Expanded(
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: p.glassRegular,
-                    borderRadius: BorderRadius.circular(Radii.pill),
-                    border: Border.all(color: p.borderStrong),
-                  ),
-                  child: TextField(
-                    focusNode: _focus,
-                    onEditingComplete: () {},
-                    controller: _controller,
-                    onSubmitted: (_) => _send(),
-                    textInputAction: TextInputAction.send,
-                    style: t.body.copyWith(color: p.textPrimary),
-                    cursorColor: p.accentBase,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: 'Type a message…',
-                      prefixIcon: IconButton(
-                        tooltip: 'Reactions',
-                        onPressed: _react,
-                        color: p.accentStrong,
-                        icon: const Icon(Icons.add_reaction_outlined),
+                child: ListenableBuilder(
+                  listenable: _focus,
+                  builder: (context, child) => AnimatedContainer(
+                    duration: context.motion(WtMotion.feedback),
+                    curve: WtMotion.standard,
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(Radii.composer),
+                      border: Border.all(
+                        width: WtSize.focus,
+                        color: _focus.hasFocus
+                            ? p.borderFocus
+                            : Colors.transparent,
                       ),
-                      hintStyle: t.body.copyWith(color: p.textTertiary),
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: Spacing.s4,
-                        vertical: 12,
+                    ),
+                    child: child,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: WtSize.composer,
+                    ),
+                    child: GlassSurface(
+                      tier: GlassTier.liquid,
+                      radius: BorderRadius.circular(Radii.composer),
+                      shadow: WtElevation.e1(p.isDark),
+                      child: TextField(
+                        focusNode: _focus,
+                        onEditingComplete: () {},
+                        controller: _controller,
+                        onSubmitted: (_) => _send(),
+                        textInputAction: TextInputAction.send,
+                        textAlignVertical: TextAlignVertical.center,
+                        style: t.bodyL,
+                        cursorColor: p.accentBase,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Type a message…',
+                          prefixIcon: IconButton(
+                            tooltip: 'Reactions',
+                            onPressed: _react,
+                            color: p.accentStrong,
+                            icon: const Icon(
+                              Icons.add_reaction_outlined,
+                              size: WtSize.glyph,
+                            ),
+                          ),
+                          hintStyle: t.bodyL.copyWith(color: p.textSecondary),
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: short ? 6 : 14,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: Spacing.s2),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: p.action,
-                  borderRadius: BorderRadius.circular(Radii.md),
-                  border: Border.all(color: Colors.white24),
-                  boxShadow: [BoxShadow(color: p.accentSoft, blurRadius: 16)],
-                ),
-                child: IconButton(
-                  tooltip: 'Send',
-                  onPressed: _send,
-                  icon: Icon(
-                    Icons.send_rounded,
-                    color: p.textOnAccent,
-                    size: 21,
-                  ),
-                ),
-              ),
+              const SizedBox(width: 8),
+              _SendButton(onSend: _send),
+              if (showMomo && right) mascot(),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SendButton extends StatefulWidget {
+  const _SendButton({required this.onSend});
+  final VoidCallback onSend;
+
+  @override
+  State<_SendButton> createState() => _SendButtonState();
+}
+
+class _SendButtonState extends State<_SendButton> {
+  final _states = WidgetStatesController();
+
+  @override
+  void dispose() {
+    _states.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return ValueListenableBuilder(
+      valueListenable: _states,
+      builder: (context, states, child) {
+        final pressed = states.contains(WidgetState.pressed);
+        final duration = context.motion(
+          pressed ? WtMotion.press : WtMotion.fast,
+        );
+        return AnimatedScale(
+          duration: duration,
+          scale: pressed ? .96 : 1,
+          child: AnimatedContainer(
+            duration: duration,
+            width: WtSize.composer,
+            height: WtSize.composer,
+            decoration: BoxDecoration(
+              gradient: palette.action,
+              borderRadius: BorderRadius.circular(pressed ? 14 : Radii.send),
+              border: states.contains(WidgetState.focused)
+                  ? Border.all(color: palette.borderFocus, width: WtSize.focus)
+                  : Border.all(
+                      color: pressed ? Colors.white54 : Colors.white24,
+                    ),
+              boxShadow: WtElevation.e2(palette.isDark),
+            ),
+            child: child,
+          ),
+        );
+      },
+      child: IconButton(
+        statesController: _states,
+        tooltip: 'Send',
+        onPressed: widget.onSend,
+        icon: const Icon(
+          Icons.send_rounded,
+          color: Colors.white,
+          size: WtSize.glyph,
+        ),
+      ),
     );
   }
 }
@@ -255,8 +434,7 @@ class _ReplyComposerPreview extends StatelessWidget {
         gradient: LinearGradient(
           colors: [palette.accentSoft, palette.glassRegular],
         ),
-        border: Border.all(color: palette.borderStrong),
-        borderRadius: BorderRadius.circular(Radii.md),
+        borderRadius: BorderRadius.circular(Radii.quote),
       ),
       child: Row(
         children: [
@@ -284,6 +462,7 @@ class _ReplyComposerPreview extends StatelessWidget {
           ),
           IconButton(
             tooltip: 'Cancel reply',
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
             onPressed: onCancel,
             icon: const Icon(Icons.close_rounded, size: 18),
           ),
@@ -301,27 +480,56 @@ class _Quote extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      margin: const EdgeInsets.only(top: 4, bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: palette.accentSoft,
-        borderRadius: BorderRadius.circular(Radii.sm),
-        border: Border.all(color: palette.borderStrong),
+        color: palette.glassThin,
+        borderRadius: BorderRadius.circular(Radii.quote),
       ),
-      child: Text(
-        '${target.authorName} · ${target.text}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: context.type.caption.copyWith(color: palette.textPrimary),
+      child: Container(
+        padding: const EdgeInsetsDirectional.only(start: 8),
+        decoration: BoxDecoration(
+          border: BorderDirectional(
+            start: BorderSide(color: palette.accentBase, width: 2),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              target.authorName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.type.author.copyWith(color: palette.accentStrong),
+            ),
+            reactionStickerFor(target.text, size: 24) ??
+                Text(
+                  target.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.type.caption,
+                ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _MessageRow extends StatelessWidget {
-  const _MessageRow({required this.message, required this.onReply});
+  const _MessageRow({
+    required this.grouped,
+    required this.message,
+    required this.onReply,
+    required this.latest,
+    required this.arriving,
+  });
   final ChatMessage message;
   final VoidCallback onReply;
+  final bool latest;
+  final bool arriving;
+  final bool grouped;
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -338,7 +546,7 @@ class _MessageRow extends StatelessWidget {
               child: Text(
                 message.text,
                 textAlign: TextAlign.center,
-                style: t.caption.copyWith(color: p.textTertiary, fontSize: 11),
+                style: t.caption.copyWith(color: p.textTertiary),
               ),
             ),
             Expanded(child: Divider(color: p.borderHairline)),
@@ -350,7 +558,7 @@ class _MessageRow extends StatelessWidget {
     Future<void> actions() async {
       final choice = await showModalBottomSheet<String>(
         context: context,
-        backgroundColor: p.bgOverlay,
+        backgroundColor: p.obsidian,
         showDragHandle: true,
         useSafeArea: true,
         isScrollControlled: true,
@@ -391,7 +599,7 @@ class _MessageRow extends StatelessWidget {
       if (choice == 'react') await showReactions(context, target: message);
     }
 
-    return Semantics(
+    final row = Semantics(
       hint: 'Tap for reply and reactions',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -399,7 +607,7 @@ class _MessageRow extends StatelessWidget {
         onLongPress: actions,
         onDoubleTap: () => AppScope.of(context).toggleReaction(message, '💜'),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: EdgeInsets.symmetric(vertical: grouped ? 1 : 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: mine
@@ -407,12 +615,26 @@ class _MessageRow extends StatelessWidget {
                 : MainAxisAlignment.start,
             children: [
               if (!mine) ...[
-                WtAvatar(
-                  seed: message.avatarSeed,
-                  name: message.authorName,
-                  size: 34,
-                ),
-                const SizedBox(width: 12),
+                if (grouped)
+                  const SizedBox(width: 34)
+                else if (context.soulNight)
+                  SoulAnchor(
+                    actor: message.authorId,
+                    child: WtAvatar(
+                      seed: message.avatarSeed,
+                      name: message.authorName,
+                      size: 34,
+                      showRing: false,
+                    ),
+                  )
+                else
+                  WtAvatar(
+                    seed: message.avatarSeed,
+                    name: message.authorName,
+                    size: 34,
+                    showRing: false,
+                  ),
+                const SizedBox(width: 10),
               ],
               Flexible(
                 child: Column(
@@ -420,135 +642,190 @@ class _MessageRow extends StatelessWidget {
                       ? CrossAxisAlignment.end
                       : CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            mine ? 'You' : message.authorName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t.caption.copyWith(
-                              color: mine ? p.accentStrong : p.signalInfo,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          TimeOfDay.fromDateTime(message.time).format(context),
-                          style: t.caption.copyWith(
-                            fontSize: 12,
-                            color: p.textTertiary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (message.replyTo case final target?) _Quote(target),
-                    const SizedBox(height: 3),
-                    reactionStickerFor(message.text) ??
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 15,
-                            vertical: 11,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: mine
-                                ? LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      p.accentGradientStart.withValues(
-                                        alpha: .95,
-                                      ),
-                                      p.accentGradientEnd.withValues(
-                                        alpha: .86,
-                                      ),
-                                    ],
-                                  )
-                                : LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      Colors.white.withValues(alpha: .10),
-                                      Colors.white.withValues(alpha: .035),
-                                    ],
-                                  ),
-                            borderRadius: BorderRadius.only(
-                              topLeft: const Radius.circular(Radii.lg),
-                              topRight: const Radius.circular(Radii.lg),
-                              bottomLeft: Radius.circular(mine ? Radii.lg : 6),
-                              bottomRight: Radius.circular(mine ? 6 : Radii.lg),
-                            ),
-                            border: Border.all(
-                              color: mine
-                                  ? Colors.white.withValues(alpha: .32)
-                                  : p.borderStrong,
-                            ),
-                            boxShadow: mine
-                                ? [
-                                    BoxShadow(
-                                      color: p.accentGradientEnd.withValues(
-                                        alpha: .48,
-                                      ),
-                                      blurRadius: 22,
-                                      spreadRadius: -3,
-                                      offset: const Offset(0, 7),
-                                    ),
-                                  ]
-                                : [
-                                    BoxShadow(
-                                      color: p.shadow.withValues(alpha: .30),
-                                      blurRadius: 18,
-                                      spreadRadius: -8,
-                                      offset: const Offset(0, 5),
-                                    ),
-                                  ],
-                          ),
-                          child: Text(
-                            message.text,
-                            style: t.body.copyWith(
-                              color: mine ? Colors.white : p.textPrimary,
-                              height: 1.32,
-                            ),
-                          ),
-                        ),
-                    if (message.reactions.isNotEmpty)
-                      Wrap(
-                        spacing: 4,
+                    if (!grouped)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          for (final entry in message.reactions.entries)
-                            Semantics(
-                              selected: entry.value.contains(
-                                AppScope.of(context).self?.id ?? 'you',
-                              ),
-                              child: TextButton(
-                                style: TextButton.styleFrom(
-                                  backgroundColor:
-                                      entry.value.contains(
-                                        AppScope.of(context).self?.id ?? 'you',
+                          Flexible(
+                            child: Text(
+                              mine ? 'You' : message.authorName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: t.author.copyWith(
+                                color: context.soulNight
+                                    ? Color(
+                                        Soul.fromSeed(
+                                          message.avatarSeed,
+                                          message.authorName,
+                                        ).light,
                                       )
-                                      ? p.accentSoft
-                                      : p.glassRegular,
-                                  foregroundColor: p.textPrimary,
-                                ),
-                                onPressed: () =>
-                                    AppScope.of(context)
-                                        .toggleReaction(message, entry.key),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    reactionStickerFor(entry.key, size: 22) ??
-                                        Text(entry.key),
-                                    const SizedBox(width: 4),
-                                    Text('${entry.value.length}'),
-                                  ],
-                                ),
+                                    : mine
+                                    ? p.accentStrong
+                                    : p.signalInfo,
                               ),
                             ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            TimeOfDay.fromDateTime(message.time)
+                                .format(context),
+                            style: t.timestamp.copyWith(color: p.textTertiary),
+                          ),
                         ],
                       ),
+                    if (message.replyTo case final target?) _Quote(target),
+                    const SizedBox(height: 3),
+                    reactionStickerFor(message.text) ?? _MessageText(message),
+                    if (message.reactions.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Wrap(
+                          spacing: 5,
+                          alignment: mine
+                              ? WrapAlignment.end
+                              : WrapAlignment.start,
+                          children: [
+                            for (final entry in message.reactions.entries)
+                              _ReactionCapsule(
+                                key: ValueKey(entry.key),
+                                symbol: entry.key,
+                                count: entry.value.length,
+                                selected: entry.value.contains(
+                                  AppScope.of(context).self?.id ?? 'you',
+                                ),
+                                onToggle: () =>
+                                    AppScope.of(context)
+                                        .toggleReaction(message, entry.key),
+                              ),
+                          ],
+                        ),
+                      ),
                   ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!latest || context.reduceMotion) return row;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(message.id),
+      duration: WtMotion.arrival,
+      tween: Tween(begin: arriving ? 0 : 1, end: 1),
+      curve: WtMotion.standard,
+      child: row,
+      builder: (context, progress, child) => Transform.translate(
+        offset: Offset(0, (1 - progress) * 4),
+        child: Opacity(opacity: .7 + .3 * progress, child: child),
+      ),
+    );
+  }
+}
+
+class _MessageText extends StatelessWidget {
+  const _MessageText(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final body = Text(
+      message.text,
+      style: context.soulNight
+          ? context.type.body.copyWith(
+              fontFamilyFallback: const ['NotoColorEmoji', 'Segoe UI Emoji'],
+            )
+          : context.type.body,
+    );
+    if (!message.isOwn) return body;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        gradient: palette.sheen(palette.accentSoft),
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(18),
+          topRight: Radius.circular(18),
+          bottomLeft: Radius.circular(18),
+          bottomRight: Radius.circular(7),
+        ),
+        border: Border(top: BorderSide(color: palette.borderStrong)),
+      ),
+      child: body,
+    );
+  }
+}
+
+class _ReactionCapsule extends StatelessWidget {
+  const _ReactionCapsule({
+    super.key,
+    required this.symbol,
+    required this.count,
+    required this.selected,
+    required this.onToggle,
+  });
+  final String symbol;
+  final int count;
+  final bool selected;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return MergeSemantics(
+      child: Semantics(
+        selected: selected,
+        child: TextButton(
+          onPressed: onToggle,
+          style:
+              TextButton.styleFrom(
+                foregroundColor: selected
+                    ? palette.accentStrong
+                    : palette.textSecondary,
+                backgroundColor: selected
+                    ? palette.accentSoft
+                    : palette.glassThin,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                minimumSize: const Size(48, 30),
+                tapTargetSize: MaterialTapTargetSize.padded,
+                animationDuration: context.motion(WtMotion.feedback),
+              ).copyWith(
+                side: WidgetStateProperty.resolveWith((states) {
+                  if (states.contains(WidgetState.focused)) {
+                    return BorderSide(
+                      color: palette.borderFocus,
+                      width: WtSize.focus,
+                    );
+                  }
+                  return BorderSide(
+                    color: selected
+                        ? palette.accentBase
+                        : palette.borderHairline,
+                  );
+                }),
+              ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedScale(
+                duration: context.motion(WtMotion.feedback),
+                scale: selected ? 1.08 : 1,
+                child:
+                    reactionStickerFor(symbol, size: 20) ??
+                    Text(
+                      symbol,
+                      style: const TextStyle(fontSize: 19, height: 1.1),
+                    ),
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  '$count',
+                  style: context.type.count.copyWith(
+                    color: selected
+                        ? palette.accentStrong
+                        : palette.textSecondary,
+                  ),
                 ),
               ),
             ],

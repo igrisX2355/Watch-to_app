@@ -9,6 +9,7 @@ import 'state/app_state.dart';
 import 'services/yt_service.dart';
 import 'screens/welcome_screen.dart';
 import 'screens/app_shell.dart';
+import 'soul_night/appearance.dart';
 
 class WatchtoApp extends StatefulWidget {
   const WatchtoApp({super.key, this.youtube});
@@ -25,15 +26,21 @@ class _WatchtoAppState extends State<WatchtoApp> {
   @override
   void initState() {
     super.initState();
-    _lifecycle=AppLifecycleListener(onStateChange:_state.lifecycle);
+    _lifecycle = AppLifecycleListener(onStateChange: _state.lifecycle);
     _restore();
-    _state.addListener(_updateTheme);
+    _state.appearance.addListener(_updateTheme);
   }
 
   ThemeMode _theme = ThemeMode.dark;
+  bool _night = false;
 
   void _updateTheme() {
-    if (_theme != _state.themeMode) setState(() => _theme = _state.themeMode);
+    if (_theme != _state.themeMode || _night != _state.appearance.night) {
+      setState(() {
+        _theme = _state.themeMode;
+        _night = _state.appearance.night;
+      });
+    }
   }
 
   Future<void> _restore() async {
@@ -62,8 +69,10 @@ class _WatchtoAppState extends State<WatchtoApp> {
         themeAnimationDuration: Duration.zero,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
-        themeMode: _theme,
+        darkTheme: _night ? AppTheme.soulNight() : AppTheme.dark(),
+        themeMode: _night ? ThemeMode.dark : _theme,
+        builder: (context, child) =>
+            AppearanceScope(appearance: _state.appearance, child: child!),
         home: _loaded
             ? const _RootView()
             : const Scaffold(

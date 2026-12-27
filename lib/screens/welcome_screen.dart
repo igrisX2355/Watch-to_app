@@ -9,6 +9,9 @@ import '../widgets/buttons.dart';
 
 import '../widgets/wordmark.dart';
 import '../widgets/social_sheet.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/themes.dart';
+import '../soul_night/souls.dart';
 
 class WelcomeScreen extends StatefulWidget {
   const WelcomeScreen({super.key});
@@ -65,7 +68,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     final brand = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        OrbitMark(
+        if(context.soulNight) Momo(size:tight?80:148,mood:Mood.wave) else OrbitMark(
           size: wide
               ? 112
               : tight
@@ -73,7 +76,9 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               : 96,
         ),
         const SizedBox(height: 12),
-        Wordmark(showMark: false, size: wide ? 44 : 32),
+        Wordmark(showMark: false, size: wide ? 48 : 36),
+        if(context.soulNight) Text('Same sky. Same scene.',style:type.body),
+        TextButton.icon(onPressed:()=>showThemes(context),icon:const Icon(Icons.auto_awesome_rounded),label:const Text('Themes')),
       ],
     );
     final form = Column(
@@ -95,7 +100,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         TextField(
           controller: _name,
           onChanged:(_)=>setState((){}),
-          autofocus: true,
+          autofocus: !context.soulNight,
           maxLength: 32,
           textCapitalization: TextCapitalization.words,
           onSubmitted: (_) => _submit(),
@@ -107,11 +112,15 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
             filled: true,
             fillColor: palette.glassRegular,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(Radii.md),
+              borderRadius: BorderRadius.circular(Radii.lg),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(Radii.md),
+              borderRadius: BorderRadius.circular(Radii.lg),
               borderSide: BorderSide(color: palette.borderStrong),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(Radii.lg),
+              borderSide: BorderSide(color: palette.borderFocus, width: WtSize.focus),
             ),
           ),
         ),

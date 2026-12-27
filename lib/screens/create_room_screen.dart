@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/souls.dart';
 import '../theme/text_styles.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
@@ -193,9 +195,10 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
                         ? ListView(
                             padding: const EdgeInsets.all(Spacing.s5),
                             children: [
+                              if(context.soulNight) _preview(context,p,t),
                               ...content,
                               const SizedBox(height: Spacing.s5),
-                              _preview(context, p, t),
+                              if(!context.soulNight) _preview(context, p, t),
                             ],
                           )
                         : Row(
@@ -367,12 +370,13 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
     final v = _video;
     return GlassSurface(
       gradient: p.panel,
+      shadow: WtElevation.e2(p.isDark),
       radius: BorderRadius.circular(Radii.xl),
       padding: const EdgeInsets.all(Spacing.s4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('PREVIEW', style: t.overline.copyWith(color: p.textTertiary)),
+          if(context.soulNight) Row(children:[const Momo(mood:Mood.wave),Expanded(child:Text('Your screening',style:t.h3))]) else Text('PREVIEW', style: t.overline.copyWith(color: p.accentStrong)),
           const SizedBox(height: Spacing.s3),
           AspectRatio(
             aspectRatio: 16 / 9,
@@ -385,7 +389,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
           const SizedBox(height: Spacing.s4),
           Text(
             _name.text.isEmpty ? (v?.title ?? 'Your room') : _name.text,
-            style: t.title,
+            style: t.h3,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),

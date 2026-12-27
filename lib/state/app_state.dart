@@ -11,6 +11,9 @@ import '../services/stream_resolver.dart';
 import '../services/yt_service.dart';
 import '../services/video_feed.dart';
 import '../utils/utils.dart';
+import '../soul_night/appearance.dart';
+
+typedef Expression = ({Room room, String actor, String emoji});
 
 class AppState extends ChangeNotifier {
   AppState({MockService? service, YtService? youtube, FrameworkClient? client})
@@ -141,8 +144,15 @@ class AppState extends ChangeNotifier {
   bool demoCatalog = false;
   double _fractionalPosition = 0;
 
-  ThemeMode _themeMode = ThemeMode.dark;
-  ThemeMode get themeMode => _themeMode;
+  final appearance = AppearanceController();
+  final _expressions = StreamController<Expression>.broadcast(sync:true);
+  Stream<Expression> get expressions => _expressions.stream;
+  void _express(Room room, String actor, String emoji) {
+    if (!_disposed && room == _activeRoom && _expressions.hasListener) {
+      _expressions.add((room:room,actor:actor,emoji:emoji));
+    }
+  }
+  ThemeMode get themeMode => appearance.brightness;
 
   AppUser? _user;
   AppUser? get user => _user;
@@ -152,6 +162,7 @@ class AppState extends ChangeNotifier {
   bool get solo => _solo;
 
   void restoreProfile(SharedPreferences preferences) {
+    appearance.restore(preferences);
     forceFullscreen = preferences.getBool('forceFullscreen') ?? false;
     final quality = preferences.getString('defaultQuality');
     if (quality != null && kVideoQualities.contains(quality))
@@ -348,7 +359,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setThemeMode(ThemeMode mode) {
-    _themeMode = mode;
+    appearance.update(brightness: mode);
     notifyListeners();
   }
 
@@ -900,6 +911,7 @@ class AppState extends ChangeNotifier {
         if (!message.isOwn) room.unread++;
         _trim(room);
         notifyListeners();
+        _express(room,message.authorId,message.text);
         break;
       case 'connected':
       case 'resync_required':
@@ -948,6 +960,7 @@ class AppState extends ChangeNotifier {
         if (index < 0 || room.messages[index].isSystem) return;
         _toggleActor(room.messages[index], emoji, actor);
         notifyListeners();
+        if(room.messages[index].reactions[emoji]?.contains(actor)==true) _express(room,actor,emoji);
         break;
       case 'playback':
         final state = PlaybackState.fromJson(data as Map<String, dynamic>);
@@ -1230,10 +1243,11 @@ class AppState extends ChangeNotifier {
       return;
     final author = self?.id ?? 'you';
     _toggleActor(message, emoji, author);
+    final added = message.reactions[emoji]?.contains(author)==true;
     notifyListeners();
-    if (!_client.configured) return;
     try {
-      await _client.react(room.id, messageId: message.id, emoji: emoji);
+      if (_client.configured) await _client.react(room.id, messageId: message.id, emoji: emoji);
+      if(added && message.reactions[emoji]?.contains(author)==true) _express(room,author,emoji);
     } catch (_) {
       if (_activeRoom != room) return;
       final index = room.messages.indexWhere((item) => item.id == message.id);
@@ -1271,6 +1285,7 @@ class AppState extends ChangeNotifier {
       ),
     );
     notifyListeners();
+    _express(room,me?.id ?? 'you',text.trim());
     if (resolver == null && room.participants.length > 1) _maybeAutoReply();
   }
 
@@ -1389,6 +1404,7 @@ class AppState extends ChangeNotifier {
             room.messages,
             showBarrage: true,
           );
+          _express(room,sent.senderId,sent.body);
         }
         notifyListeners();
       }
@@ -1558,6 +1574,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     floating.close();
+    _expressions.close();
     _socialTimer?.cancel();
     _disconnect();
     _client.dispose();
@@ -1570,6 +1587,7 @@ class AppState extends ChangeNotifier {
     _ticker?.cancel();
     _reaper?.cancel();
     _progress.dispose();
+    appearance.dispose();
     super.dispose();
   }
 }

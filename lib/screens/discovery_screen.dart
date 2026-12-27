@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../soul_night/appearance.dart';
 import '../theme/text_styles.dart';
 import '../widgets/inputs.dart';
 import '../widgets/wordmark.dart';
@@ -73,7 +74,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         const WatchMark(size: 36),
                         const SizedBox(width: 10),
                       ],
-                      Expanded(child: Text('Discover', style: t.h1)),
+                      Expanded(
+                        child: Text(
+                          context.soulNight ? 'Explore' : 'Discover',
+                          style: t.h1,
+                        ),
+                      ),
                       if (!compact)
                         Flexible(
                           child: WtSearchField(
@@ -207,7 +213,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                   ? 2
                   : 1);
         final width = (c.crossAxisExtent - (cols - 1) * Spacing.s4) / cols;
-        final featured = _query.isEmpty ? 1 : 0;
+        final featured = _query.isEmpty && !context.soulNight ? 1 : 0;
         return SliverList.builder(
           itemCount: featured + (videos.length - featured + cols - 1) ~/ cols,
           itemBuilder: (context, row) {

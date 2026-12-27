@@ -144,8 +144,8 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
           child: Container(
             decoration: BoxDecoration(
               gradient: p.panel,
-              borderRadius: BorderRadius.circular(Radii.xxl),
-              border: Border.all(color: p.borderStrong),
+              borderRadius: BorderRadius.circular(Radii.xl),
+              border: p.reflection,
               boxShadow: WtElevation.e3(p.isDark),
             ),
             child: VideoFeedView(query: _query, builder: (feed, scroll) => CustomScrollView(
@@ -158,8 +158,8 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                       padding: const EdgeInsets.all(Spacing.s4),
                       child: Container(
                         decoration: BoxDecoration(
-                          color: p.glassRegular,
-                          borderRadius: BorderRadius.circular(Radii.md),
+                          gradient: p.sheen(p.glassRegular),
+                          borderRadius: BorderRadius.circular(Radii.composer),
                           border: Border.all(color: p.borderHairline),
                         ),
                         child: TextField(

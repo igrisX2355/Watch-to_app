@@ -47,7 +47,7 @@ class _WtButtonState extends State<WtButton> {
     final reduce = context.reduceMotion;
 
     final height = switch (widget.size) {
-      WtButtonSize.sm => 42.0,
+      WtButtonSize.sm => WtSize.target,
       WtButtonSize.md => WtSize.target,
       WtButtonSize.lg => 52.0,
     };
@@ -187,7 +187,7 @@ class _WtButtonState extends State<WtButton> {
 
     body = AnimatedScale(
       scale: _press ? 0.97 : 1,
-      duration: reduce ? Duration.zero : WtMotion.instant,
+      duration: context.motion(_press ? WtMotion.press : WtMotion.fast),
       child: body,
     );
 
@@ -305,7 +305,7 @@ class _WtIconButtonState extends State<WtIconButton> {
             child: GestureDetector(
               onTap: enabled ? widget.onPressed : null,
               child: AnimatedContainer(
-                duration: context.reduceMotion ? Duration.zero : WtMotion.fast,
+                duration: context.motion(WtMotion.hover),
                 width: widget.size,
                 height: widget.size,
                 decoration: BoxDecoration(

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import 'tokens.dart';
 
-/// Type scale from docs/design-system.md §2.
 class WtType {
   final TextStyle displayXl;
   final TextStyle display;
@@ -16,6 +15,10 @@ class WtType {
   final TextStyle caption;
   final TextStyle overline;
   final TextStyle mono;
+
+  TextStyle get author => mono.copyWith(letterSpacing: 0);
+  TextStyle get timestamp => caption.copyWith(fontFeatures: mono.fontFeatures);
+  TextStyle get count => timestamp.copyWith(fontWeight: FontWeight.w600);
 
   const WtType({
     required this.displayXl,
@@ -38,81 +41,82 @@ class WtType {
     return WtType(
       displayXl: TextStyle(
         color: c,
-        fontSize: 56,
-        height: 1.05,
+        fontSize: 48,
+        height: 54 / 48,
         fontWeight: FontWeight.w700,
         letterSpacing: -1.5,
       ),
       display: TextStyle(
         color: c,
-        fontSize: 44,
-        height: 1.12,
+        fontSize: p == WatchtoPalette.night ? 38 : 36,
+        height: 42 / 36,
         fontWeight: FontWeight.w700,
         letterSpacing: -1.0,
       ),
       h1: TextStyle(
         color: c,
-        fontSize: 34,
-        height: 1.12,
+        fontSize: 30,
+        height: 36 / 30,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.85,
       ),
       h2: TextStyle(
         color: c,
-        fontSize: 27,
-        height: 1.16,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.75,
+        fontSize: 22,
+        height: 28 / 22,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.4,
       ),
       h3: TextStyle(
         color: c,
-        fontSize: 20,
-        height: 1.25,
-        fontWeight: FontWeight.w700,
+        fontSize: 18,
+        height: 24 / 18,
+        fontWeight: FontWeight.w600,
         letterSpacing: -0.4,
       ),
       title: TextStyle(
         color: c,
         fontSize: 17,
-        height: 1.28,
+        height: 22 / 17,
         fontWeight: FontWeight.w600,
       ),
       bodyL: TextStyle(
         color: c,
         fontSize: 16,
-        height: 1.5,
+        height: 22 / 16,
         fontWeight: FontWeight.w400,
       ),
       body: TextStyle(
         color: c,
         fontSize: 15,
-        height: 1.42,
+        height: 21 / 15,
+        letterSpacing: 0,
         fontWeight: FontWeight.w400,
       ),
       label: TextStyle(
         color: c,
         fontSize: 14,
-        height: 1.32,
+        height: 20 / 14,
         fontWeight: FontWeight.w600,
       ),
       caption: TextStyle(
         color: p.textSecondary,
-        fontSize: 13,
-        height: 1.32,
+        fontSize: 12,
+        height: 16 / 12,
         fontWeight: FontWeight.w400,
         letterSpacing: 0.2,
       ),
       overline: TextStyle(
         color: p.textTertiary,
-        fontSize: 11,
-        height: 1.27,
+        fontSize: 12,
+        height: 16 / 12,
         fontWeight: FontWeight.w700,
         letterSpacing: 1.4,
       ),
       mono: TextStyle(
         color: c,
         fontSize: 13,
-        height: 1.38,
+        height: 18 / 13,
         fontWeight: FontWeight.w600,
         letterSpacing: 0.2,
         fontFeatures: tab,
@@ -142,6 +146,11 @@ class WtType {
 extension WatchtoTypeX on BuildContext {
   static final _dark = WtType.from(WatchtoPalette.dark);
   static final _light = WtType.from(WatchtoPalette.light);
-  WtType get type => palette.isDark ? _dark : _light;
+  static final _night = WtType.from(WatchtoPalette.night);
+  WtType get type => palette == WatchtoPalette.night
+      ? _night
+      : palette.isDark
+      ? _dark
+      : _light;
   WatchtoPalette get p => palette;
 }
