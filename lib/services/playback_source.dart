@@ -17,6 +17,7 @@ class PlaybackSource {
     this.dash,
     this.name,
     this.qualities = const [],
+    this.highFrameRate = false,
     this._proxy,
   });
 
@@ -29,6 +30,7 @@ class PlaybackSource {
   final String? dash;
   final String? name;
   final List<String> qualities;
+  final bool highFrameRate;
   bool get isDash => dash != null;
   bool get isEdl => url.startsWith('edl://');
   final MediaRangeProxy? _proxy;
@@ -115,6 +117,10 @@ class PlaybackSource {
       audioUrl: audioUrl,
       dash: data['dashUrl'] as String?,
       name: data['id'] as String?,
+      highFrameRate:
+          data['fps'] is num &&
+          data['fps'] >= 59 &&
+          (int.tryParse('${data['quality']}'.split('p').first) ?? 0) >= 1440,
       qualities:
           (data['qualities'] as List?)?.whereType<String>().toList() ??
           const [],
@@ -151,6 +157,7 @@ class PlaybackSource {
       audioUrl: split ? local.last : null,
       name: name,
       qualities: qualities,
+      highFrameRate: highFrameRate,
       proxy: proxy,
     );
   }
@@ -210,6 +217,44 @@ class PlaybackSource {
     Duration timeout = const Duration(seconds: 30),
   }) async {
     if (!current()) return;
+    final native = player.platform;
+    if (Platform.isWindows && native is NativePlayer) {
+      await native.setProperty(
+        'cache-pause-wait',
+        highFrameRate ? '1.5' : '0.5',
+      );
+    }
+    if (!isEdl || _proxy == null) {
+      return _open(player, current, start, timeout);
+    }
+    final probe = timeout > const Duration(seconds: 12)
+        ? const Duration(seconds: 6)
+        : timeout ~/ 2;
+    try {
+      await _open(player, current, start, probe);
+    } on TimeoutException {
+      if (!current()) return;
+      final failure = deliveryFailure;
+      if (failure != null) throw PlaybackFailure(failure);
+      debugPrint('EDL startup stalled; opening the same tracks separately');
+      final split = PlaybackSource._(
+        _proxy.urls.first,
+        nativeUrl: nativeUrl,
+        audioUrl: audioUrl,
+        nativeAudioUrl: nativeAudioUrl,
+        proxy: _proxy,
+      );
+      await split._open(player, current, start, timeout - probe);
+    }
+  }
+
+  Future<void> _open(
+    Player player,
+    bool Function() current,
+    Duration? start,
+    Duration timeout,
+  ) async {
+    if (!current()) return;
     final failure = Completer<void>();
     Timer? check;
     var active = true;
@@ -246,7 +291,12 @@ class PlaybackSource {
               ? diagnostic
               : null);
       if (detail != null) throw PlaybackFailure(detail);
-      rethrow;
+      final stage = !submitted
+          ? 'Player load'
+          : (player.state.width ?? 0) <= 0
+          ? 'Video startup'
+          : 'Audio startup';
+      throw TimeoutException('$stage timed out', timeout);
     } finally {
       active = false;
       check?.cancel();

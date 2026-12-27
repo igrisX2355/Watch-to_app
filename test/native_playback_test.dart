@@ -233,6 +233,21 @@ https://edge.example/next.m4s
       'https://edge.googlevideo.com/videoplayback?itag=299&data=A%2FB';
   const audio = 'https://edge.googlevideo.com/videoplayback?itag=251';
 
+  for (final quality in ['1440p', '2160p']) {
+    test('Windows keeps hardware recovery available for ${quality}60', () async {
+      for (final fps in [30, 59.94, 60]) {
+        final source = await PlaybackSource.fromResolved({
+          'quality': quality,
+          'fps': fps,
+          'streamUrl': video,
+          'audioUrl': audio,
+        }, windowsEdl: true);
+        addTearDown(source.release);
+        expect(source.highFrameRate, fps >= 59);
+      }
+    });
+  }
+
   for (final quality in ['1080p', '1440p', '2160p']) {
     test('Windows $quality uses two private loopback EDL streams even with a cached MPD', () async {
       final source = await PlaybackSource.fromResolved({

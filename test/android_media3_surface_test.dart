@@ -94,6 +94,7 @@ void main() {
       late String events;
       final controls = <String>[];
       final resizeModes = <bool>[];
+      final hybridFallbacks = <bool>[];
       const video = 'https://edge.googlevideo.com/videoplayback?itag=313';
       const audio = 'https://edge.googlevideo.com/videoplayback?itag=140';
       messenger.setMockMethodCallHandler(
@@ -113,6 +114,7 @@ void main() {
         call,
       ) async {
         if (call.method != 'create') return null;
+        hybridFallbacks.add(call.arguments['hybridFallback'] == true);
         final id = call.arguments['id'];
         final channel = 'watchto/media3/$id';
         events = '$channel/events';
@@ -138,7 +140,7 @@ void main() {
           }
           return null;
         });
-        return 1;
+        return hybridFallbacks.last ? null : 1;
       });
       Future<void> showSurface(BoxFit fit) => tester.pumpWidget(
         AppScope(
@@ -163,8 +165,19 @@ void main() {
       expect(controls, containsAllInOrder(['seek', 'play']));
       controls.clear();
       await showSurface(BoxFit.contain);
+      expect(hybridFallbacks, [true]);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(2400, 1080);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pump();
+      expect(
+        tester.getSize(find.byType(AndroidViewSurface)),
+        const Size(2400, 1080),
+      );
       await showSurface(BoxFit.cover);
       await tester.pump();
+      expect(hybridFallbacks, [true]);
       expect(resizeModes, [true, false, true]);
       expect(loads, hasLength(2));
       for (var index = 0; index < 10; index++) {

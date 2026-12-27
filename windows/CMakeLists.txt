@@ -57,6 +57,21 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+set(WATCHTO_MPV_DIR "${CMAKE_BINARY_DIR}/watchto-mpv")
+file(MAKE_DIRECTORY "${WATCHTO_MPV_DIR}")
+file(DOWNLOAD
+  "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z"
+  "${WATCHTO_MPV_DIR}/mpv.7z"
+  EXPECTED_HASH SHA256=273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452
+  TLS_VERIFY ON)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf mpv.7z libmpv-2.dll
+  WORKING_DIRECTORY "${WATCHTO_MPV_DIR}" RESULT_VARIABLE MPV_EXTRACT_RESULT)
+if(NOT MPV_EXTRACT_RESULT EQUAL 0)
+  message(FATAL_ERROR "Unable to extract Windows libmpv")
+endif()
+list(FILTER PLUGIN_BUNDLED_LIBRARIES EXCLUDE REGEX "/libmpv-2[.]dll$")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES "${WATCHTO_MPV_DIR}/libmpv-2.dll")
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

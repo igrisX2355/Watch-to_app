@@ -16,6 +16,14 @@ class MainActivity : FlutterActivity() {
     private lateinit var media: MethodChannel
     private val projection by lazy { getSystemService(android.media.projection.MediaProjectionManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
+    private var fullscreen = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && fullscreen) {
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -63,7 +71,8 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val controller = WindowCompat.getInsetsController(window, window.decorView)
-            if (call.arguments == true) {
+            fullscreen = call.arguments == true
+            if (fullscreen) {
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

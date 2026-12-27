@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 
 import '../models/models.dart';
@@ -77,6 +78,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   }
 
   void _created(int id) {
+    if (!mounted) return;
     _channel = MethodChannel('watchto/media3/$id');
     _updateFit();
     _events = EventChannel('watchto/media3/$id/events')
@@ -284,12 +286,25 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
           ),
         if (state.resolver != null &&
             defaultTargetPlatform == TargetPlatform.android)
-          AndroidView(
+          PlatformViewLink(
             key: const ValueKey('media3'),
             viewType: 'watchto/media3_view',
-            onPlatformViewCreated: _created,
-            creationParams: const <String, Object?>{},
-            creationParamsCodec: const StandardMessageCodec(),
+            surfaceFactory: (context, controller) => AndroidViewSurface(
+              controller: controller as AndroidViewController,
+              hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+              gestureRecognizers: const {},
+            ),
+            onCreatePlatformView: (params) =>
+                PlatformViewsService.initSurfaceAndroidView(
+                    id: params.id,
+                    viewType: params.viewType,
+                    layoutDirection: Directionality.of(context),
+                  )
+                  ..addOnPlatformViewCreatedListener(
+                    params.onPlatformViewCreated,
+                  )
+                  ..addOnPlatformViewCreatedListener(_created)
+                  ..create(),
           ),
         if (error != null)
           ColoredBox(

@@ -101,6 +101,45 @@ void main() {
     expect(proxy.failure, isNull);
   });
 
+  test('pipelines video ranges in order across a delayed short 206', () async {
+    const first = 65536;
+    const block = 1024 * 1024;
+    const total = first + 2 * block;
+    final secondStarted = Completer<void>();
+    var overlapped = false;
+    server.listen((request) async {
+      final range = request.headers.value('range')!;
+      requests.add(range);
+      final bounds = range.substring(6).split('-').map(int.parse).toList();
+      final start = bounds.first;
+      var end = min(bounds.last, total - 1);
+      if (start == first) {
+        await secondStarted.future.timeout(
+          const Duration(seconds: 1),
+          onTimeout: () {},
+        );
+        overlapped = secondStarted.isCompleted;
+        end = start + 1023;
+      } else if (start == first + block) {
+        secondStarted.complete();
+      }
+      request.response
+        ..statusCode = 206
+        ..headers.set('Content-Range', 'bytes $start-$end/$total')
+        ..add(List.filled(end - start + 1, start ~/ 1024 % 255))
+        ..close();
+    });
+    final response = await fetch(proxy.urls.first, 'bytes=0-');
+    final bytes = await response.expand((chunk) => chunk).toList();
+    expect(overlapped, isTrue);
+    expect(bytes, hasLength(total));
+    expect(bytes[first], 64);
+    expect(bytes[first + 1024], 65);
+    expect(bytes[first + block], (first + block) ~/ 1024 % 255);
+    expect(requests, hasLength(4));
+    expect(proxy.failure, isNull);
+  });
+
   test(
     'rejects offset mismatch, malformed ranges and unknown routes',
     () async {

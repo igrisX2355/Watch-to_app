@@ -60,6 +60,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
     private var pending: MethodChannel.Result? = null
     private var requireAudio = false
     private var manualDash = false
+    private val highRateBuffer = HighRateBuffer()
     private var decoderFallback: TrackSelectionOverride? = null
     private val timeout = Runnable { failLoad("MEDIA_TIMEOUT") }
     private val tick = Runnable { emit() }
@@ -105,6 +106,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     requireAudio = audio != null || dash != null
                     val maxHeight = (args["maxHeight"] as? Number)?.toInt() ?: 0
                     manualDash = maxHeight > 0 && !dash.isNullOrBlank()
+                    highRateBuffer.pin(0, 0f)
                     decoderFallback = null
                     val limit = if (maxHeight > 0 && dash == null && audio == null) maxHeight else Int.MAX_VALUE
                     selector.parameters = selector.buildUponParameters()
@@ -196,13 +198,16 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         manualDash = false
         if (bestEdge <= 1080) decoderFallback = null
         if (best != null) {
+            val selected = best.mediaTrackGroup.getFormat(best.trackIndices.first())
+            highRateBuffer.pin(bestEdge, selected.frameRate)
             selector.parameters = selector.buildUponParameters().setOverrideForType(best).build()
         }
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) highRateBuffer.discontinuity()
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
-            Log.d("WatchtoMedia3", "revision=$revision state=${player.playbackState} dropped=$droppedFrames")
+            Log.d("WatchtoMedia3", "revision=$revision state=${player.playbackState} aheadMs=${player.totalBufferedDuration} dropped=$droppedFrames")
         }
         if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
                 Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TRACKS_CHANGED,
@@ -215,6 +220,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)) {
             decoderFallback = null
+            highRateBuffer.pin(0, 0f)
             Log.w("WatchtoMedia3", "revision=$revision ${error.errorCodeName}; retrying supported video")
             selector.parameters = selector.buildUponParameters().setOverrideForType(fallback).build()
             player.prepare()
@@ -252,6 +258,13 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             Log.d("WatchtoMedia3", "revision=$revision video=${video?.width}x${video?.height} ${video?.codecs} fps=${video?.frameRate} audio=${player.audioFormat?.codecs}")
         }
         if (sink == null || pending != null) return
+        if (error == null && player.playWhenReady &&
+            (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) &&
+            player.duration - player.currentPosition > 3000 &&
+            highRateBuffer.depleted(player.currentPosition, player.totalBufferedDuration)) {
+            Log.d("WatchtoMedia3", "revision=$revision 60fps buffer low; adapting within DASH cap")
+            selector.parameters = selector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+        }
         if (error == null && (player.isPlaying || player.playbackState == Player.STATE_BUFFERING)) {
             handler.postDelayed(tick, if (player.playbackParameters.speed > 1f) 500L else 1000L)
         }

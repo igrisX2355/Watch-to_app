@@ -56,7 +56,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   PlaybackSource? _activeSource;
   bool _requestedPlay = false;
   Future<void> _controlQueue = Future<void>.value();
-  int? _softwareRevision;
+  int? _recoveryRevision;
   int _lastSyncCheck = -1;
   int? _driftStart;
   bool _checkingSync = false;
@@ -115,11 +115,11 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       _driftStart ??= seconds;
       if (seconds - _driftStart! < 5) return;
       _driftStart = null;
-      if (_softwareRevision == revision) {
+      if (_recoveryRevision == revision) {
         _fail(revision, 'Video lost sync with audio');
         return;
       }
-      _softwareRevision = revision;
+      _recoveryRevision = revision;
       setState(() => _ready = false);
       _activeSource?.release();
       _activeSource = null;
@@ -268,14 +268,6 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       }
       if (!_current(revision)) return;
       final native = player.platform;
-      if (native is NativePlayer && _softwareRevision != null) {
-        await native.setProperty(
-          'hwdec',
-          _softwareRevision == revision ? 'no' : 'auto-safe',
-        );
-        if (!_current(revision)) return;
-        if (_softwareRevision != revision) _softwareRevision = null;
-      }
       final resolver = _state.resolver!;
       await resolver.openWithFallback(video, quality, (choice, timeout) async {
         if (!_current(revision)) return;
@@ -294,6 +286,15 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
         _state.setAvailableQualities(source.qualities);
         _activeSource = source;
         failure = 'Playback transport or decoder failed';
+        if (native is NativePlayer && _recoveryRevision != null) {
+          final recovery = source.highFrameRate ? 'auto-copy' : 'no';
+          await native.setProperty(
+            'hwdec',
+            _recoveryRevision == revision ? recovery : 'auto-safe',
+          );
+          if (!_current(revision)) return;
+          if (_recoveryRevision != revision) _recoveryRevision = null;
+        }
         final start = room.positionSec > 0 && !video.isLive && source.isHls
             ? Duration(seconds: room.positionSec)
             : null;
@@ -318,12 +319,17 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       _fail(revision, error.message);
     } on PlaybackFailure catch (error) {
       _fail(revision, error.message);
+    } on TimeoutException catch (error) {
+      if (!_current(revision)) return;
+      if (initializing) _releasePlayer();
+      _fail(
+        revision,
+        _activeSource?.deliveryFailure ?? error.message ?? '$failure (timeout)',
+      );
     } catch (error) {
       if (!_current(revision)) return;
       if (initializing) _releasePlayer();
-      final detail = error is TimeoutException
-          ? 'timeout'
-          : error.runtimeType.toString();
+      final detail = error.runtimeType.toString();
       _fail(revision, _activeSource?.deliveryFailure ?? '$failure ($detail)');
     }
   }

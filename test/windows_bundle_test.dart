@@ -10,13 +10,28 @@ import 'package:watchto/services/playback_source.dart';
 class _ProbePlayer extends NativePlayer {
   _ProbePlayer() : super(configuration: const PlayerConfiguration(vo: 'null'));
 
+  bool stallEdl = false;
+
+  @override
+  Future<void> command(
+    List<String> command, {
+    bool waitForInitialization = true,
+  }) async {
+    if (stallEdl &&
+        command.first == 'loadfile' &&
+        command[1].startsWith('edl://')) {
+      return;
+    }
+    await super.command(command, waitForInitialization: waitForInitialization);
+  }
+
   void reportProbeError() =>
       errorController.add('Recoverable libmpv probe error');
 }
 
 void main() {
   final library = Platform.environment['WATCHTO_TEST_MPV'];
-  test('bundled libmpv opens proxied 2160p video and audio', () async {
+  test('bundled libmpv opens proxied 2160p60 video and audio', () async {
     MediaKit.ensureInitialized(libmpv: library);
     final native = _ProbePlayer();
     final player = Player(platformPlayer: native);
@@ -65,6 +80,10 @@ void main() {
     expect(requested, {'/video', '/audio'});
     expect(player.state.width, 3840);
     expect(player.state.height, 2160);
+    expect(
+      double.parse(await native.getProperty('container-fps')),
+      closeTo(60, 0.1),
+    );
     expect(player.state.audioParams.sampleRate, 48000);
     await player.play();
     await player.stream.position
@@ -74,6 +93,17 @@ void main() {
     await source.seek(player, const Duration(seconds: 1));
     expect(source.deliveryFailure, isNull);
     expect(await source.stoppedAfterError(player), isFalse);
+    requested.clear();
+    native.stallEdl = true;
+    await source.open(
+      player,
+      current: () => true,
+      timeout: const Duration(seconds: 4),
+    );
+    expect(requested, {'/video', '/audio'});
+    expect(player.state.height, 2160);
+    expect(player.state.audioParams.sampleRate, 48000);
+    native.stallEdl = false;
     final deniedProxy = await MediaRangeProxy.start(
       '$base/denied',
       '$base/audio',

@@ -46,10 +46,12 @@ jobs:
           trap 'rm -f "$config"' EXIT
           printf '{"WATCHTO_API_URL":"%s"}\n' "$WATCHTO_API_URL" > "$config"
           flutter build apk --release --target-platform android-arm64 \
+            --build-number="${{ github.run_number }}" \
             --dart-define-from-file="$config"
+          mv build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/Watchto-${GITHUB_SHA:0:7}-arm64.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Watchto-Android-arm64
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: Watchto-Android-arm64-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/Watchto-*-arm64.apk
           if-no-files-found: error
           retention-days: 14

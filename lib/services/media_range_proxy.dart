@@ -96,21 +96,33 @@ class MediaRangeProxy {
     try {
       final name = request.uri.pathSegments.last;
       var last = limit ?? 0x7fffffffffffffff;
+      const blockSize = 1024 * 1024;
+      Future<Uint8List> fetch(int start, int end) =>
+          _fetch(client, track, name, start, end, () => _closed || cancelled);
+      Future<Uint8List>? next;
+      var nextOffset = -1;
       while (!_closed && !cancelled && offset <= last) {
         final size = request.method == 'HEAD'
             ? 1
             : started
-            ? 1048576
+            ? blockSize
             : 65536;
-        final upper = offset + min<int>(last - offset, size - 1);
-        final block = await _fetch(
-          client,
-          track,
-          name,
-          offset,
-          upper,
-          () => _closed || cancelled,
-        );
+        final boundary = next != null && offset < nextOffset
+            ? nextOffset - 1
+            : last;
+        final upper = offset + min<int>(boundary - offset, size - 1);
+        final Future<Uint8List> current;
+        if (next != null && offset == nextOffset) {
+          current = next;
+          next = null;
+        } else {
+          current = fetch(offset, upper);
+        }
+        if (started && name == 'video' && next == null && upper < last) {
+          nextOffset = upper + 1;
+          next = fetch(nextOffset, min(last, upper + blockSize))..ignore();
+        }
+        final block = await current;
         if (_closed || cancelled) return;
         if (!started) {
           last = min(last, track.length! - 1);
