@@ -150,9 +150,12 @@ class PlaybackSource {
     final master = data['hlsMaster'];
     if (source.isHls && master is String) {
       await LocalHlsServer.ensureStarted();
+      final vod =
+          !live && data['isLive'] != true && data['source'] == 'windows-hls';
       final paired = data['hlsAudio'];
       String? index;
-      if (!live &&
+      if (!vod &&
+          !live &&
           data['isLive'] != true &&
           paired is String &&
           paired.isNotEmpty &&
@@ -171,7 +174,11 @@ class PlaybackSource {
         }
       }
       return PlaybackSource._(
-        index ?? LocalHlsServer.register(master),
+        index ??
+            LocalHlsServer.register(
+              master,
+              vod: vod ? Uri.parse(source.nativeUrl) : null,
+            ),
         nativeUrl: source.nativeUrl,
         name: source.name,
         qualities: source.qualities,
