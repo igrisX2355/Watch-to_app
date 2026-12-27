@@ -95,11 +95,11 @@ class MainActivity : FlutterActivity() {
                     }
                     background(result) { YtStreams.resolve(id, maxHeight) }
                 }
-                "search" -> {
+                "search", "trending" -> {
                     val query = args?.get("query") as? String ?: ""
-                    background(result) { YtStreams.search(query, false) }
+                    val cursor = args?.get("cursor") as? String
+                    background(result) { YtStreams.search(query, call.method == "trending", cursor) }
                 }
-                "trending" -> background(result) { YtStreams.search("", true) }
                 "invalidate" -> {
                     (args?.get("id") as? String)?.let { YtStreams.invalidate(it) }
                     result.success(null)

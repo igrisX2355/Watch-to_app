@@ -36,8 +36,9 @@ fun main() {
             workers.submit(method, request) { current ->
                 val result = runCatching {
                     when (method) {
-                        "search" -> if (current) YtStreams.search(args["query"].asString, false) else emptyList()
-                        "trending" -> YtStreams.search("", true)
+                        "search", "trending" -> if (current) YtStreams.search(
+                            args["query"]?.asString.orEmpty(), method == "trending", args["cursor"]?.asString
+                        ) else mapOf("items" to emptyList<Any>())
                         "resolve" -> {
                             val id = args["id"].asString
                             require(id.matches(Regex("[a-zA-Z0-9_-]{11}")))

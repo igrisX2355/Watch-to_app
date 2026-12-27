@@ -1,6 +1,7 @@
 package app.watchto.watchto
 
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -17,8 +18,10 @@ object YtStreams {
     private data class Entry(val at: Long, val info: StreamInfo)
     private val cache = LinkedHashMap<String, Entry>()
     private var generation = 0L
-    private data class SearchEntry(val at: Long, val data: List<Map<String, Any?>>)
+    private data class SearchEntry(val at: Long, val data: Map<String, Any?>)
     private val searchCache = LinkedHashMap<String, SearchEntry>()
+    private val continuations = LinkedHashMap<String, Pair<String, Page>>()
+    private var sequence = 0L
     private const val TTL = 4 * 3600_000L
     private const val SEARCH_TTL = 45_000L
 
@@ -233,19 +236,30 @@ object YtStreams {
         else -> codec
     }
 
-    fun search(query: String, trending: Boolean): List<Map<String, Any?>> {
+    fun search(query: String, trending: Boolean, cursor: String? = null): Map<String, Any?> {
         val q = if (trending || query.isBlank()) "trending videos" else query.trim()
         val key = q.lowercase(Locale.ROOT)
-        synchronized(searchCache) {
+        val page = synchronized(searchCache) {
+            if (cursor != null) {
+                return@synchronized continuations[cursor]?.takeIf { it.first == key }?.second
+            }
             val entry = searchCache[key]
-            if (entry != null && System.currentTimeMillis() - entry.at < SEARCH_TTL) {
+            if (entry != null && System.currentTimeMillis() - entry.at < SEARCH_TTL &&
+                (entry.data["next"] == null || entry.data["next"] in continuations.keys)) {
                 return entry.data
             }
             if (entry != null) searchCache.remove(key)
+            null
         }
         val handler = yt.searchQHFactory.fromQuery(q, listOf("videos"), "")
-        val info = SearchInfo.getInfo(yt, handler)
-        val results = info.relatedItems.mapNotNull { item ->
+        val (items, next) = if (page == null) {
+            val info = SearchInfo.getInfo(yt, handler)
+            info.relatedItems to info.nextPage
+        } else {
+            val info = SearchInfo.getMoreItems(yt, handler, page)
+            info.items to info.nextPage
+        }
+        val results = items.mapNotNull { item ->
             if (item !is StreamInfoItem) return@mapNotNull null
             linkedMapOf<String, Any?>(
                 "id" to item.url.substringAfter("v=").substringBefore("&"),
@@ -257,10 +271,19 @@ object YtStreams {
                 "fromYoutube" to true,
             )
         }
-        synchronized(searchCache) {
-            searchCache[key] = SearchEntry(System.currentTimeMillis(), results)
-            while (searchCache.size > 32) searchCache.remove(searchCache.keys.first())
+        return synchronized(searchCache) {
+            val token = if (Page.isValid(next)) {
+                val id = (++sequence).toString()
+                continuations[id] = key to requireNotNull(next)
+                while (continuations.size > 128) continuations.remove(continuations.keys.first())
+                id
+            } else null
+            val result = mapOf("items" to results, "next" to token)
+            if (page == null) {
+                searchCache[key] = SearchEntry(System.currentTimeMillis(), result)
+                while (searchCache.size > 32) searchCache.remove(searchCache.keys.first())
+            }
+            result
         }
-        return results
     }
 }

@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../utils/utils.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 import 'playback_source.dart';
+import 'video_feed.dart';
 
 bool nativePlayback = false;
 
@@ -67,15 +68,15 @@ class StreamResolver {
     }
   }
 
-  Future<List<VideoItem>> search(String query) async {
-    try {
-      final request = query.trim().isEmpty
-          ? NativeCore.trending()
-          : NativeCore.search(query.trim());
-      return (await request.timeout(_timeout)).map(VideoItem.fromMap).toList();
-    } catch (_) {
-      return const [];
-    }
+  Future<VideoPage> search(String query, String? cursor) async {
+    final page = await NativeCore.search(query.trim(), cursor).timeout(_timeout);
+    return (
+      items: [
+        for (final item in page['items'] as List)
+          VideoItem.fromMap(Map<String, dynamic>.from(item as Map)),
+      ],
+      next: page['next'] as String?,
+    );
   }
 
   Future<VideoItem?> parse(String input) async {

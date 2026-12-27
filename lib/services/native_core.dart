@@ -92,15 +92,12 @@ class NativeCore {
       ? _windows.invoke(method, args)
       : _streamChannel.invokeMethod<dynamic>(method, args);
 
-  static Future<List<Map<String, dynamic>>> trending() => search('');
-
-  static Future<List<Map<String, dynamic>>> search(String query) async {
+  static Future<Map<String, dynamic>> search(String query, String? cursor) async {
     final data = await _invoke(query.isEmpty ? 'trending' : 'search', {
       'query': query,
+      if (cursor != null) 'cursor': cursor,
     });
-    return (data as List)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return Map<String, dynamic>.from(data as Map);
   }
 
   static Future<Map<String, dynamic>> stream(

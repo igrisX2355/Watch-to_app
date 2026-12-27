@@ -9,6 +9,7 @@ import '../services/party_media.dart';
 import '../services/mock_service.dart';
 import '../services/stream_resolver.dart';
 import '../services/yt_service.dart';
+import '../services/video_feed.dart';
 import '../utils/utils.dart';
 
 class AppState extends ChangeNotifier {
@@ -157,6 +158,10 @@ class AppState extends ChangeNotifier {
       defaultQuality = quality;
     final name = preferences.getString('displayName')?.trim();
     if (name != null && name.isNotEmpty) {
+      if (resolver != null) {
+        feed.restore(preferences);
+        feed.start();
+      }
       _user = AppUser(
         id: 'you',
         name: name,
@@ -193,8 +198,19 @@ class AppState extends ChangeNotifier {
   List<Room> _publicRooms = const [];
   List<Room> get publicRooms => _publicRooms;
 
-  List<VideoItem> _trending = const [];
-  List<VideoItem> get trending => _trending;
+  late final feed = videoFeed('');
+  VideoFeed videoFeed(String query) => VideoFeed(query, (cursor) async {
+    if (resolver != null) return resolver!.search(query, cursor);
+    if (query.isNotEmpty) return (items: await searchVideos(query), next: null);
+    List<VideoItem>? results;
+    try {
+      results = await _youtube?.trending();
+    } on YtException {
+      results = null;
+    }
+    demoCatalog = results == null;
+    return (items: results ?? _service.trending(), next: null);
+  });
 
   Room? _activeRoom;
   Room? get activeRoom => _activeRoom;
@@ -341,7 +357,7 @@ class AppState extends ChangeNotifier {
     final request = ++_homeRequest;
     _homeLoading = true;
     notifyListeners();
-    unawaited(_loadTrending(request));
+    feed.start();
     if (resolver != null || _client.configured) {
       // Rooms are server-backed; without the deployed server we surface no
       // stale/mock rooms on device. Real rooms appear once you create one.
@@ -361,21 +377,6 @@ class AppState extends ChangeNotifier {
   }
 
   // ---- rooms --------------------------------------------------------------
-  Future<void> _loadTrending(int request) async {
-    List<VideoItem>? results;
-    try {
-      results = resolver != null
-          ? await resolver!.search('')
-          : await _youtube?.trending();
-    } on YtException {
-      results = null;
-    }
-    if (request != _homeRequest) return;
-    demoCatalog = results == null;
-    _trending = results ?? _service.trending();
-    notifyListeners();
-  }
-
   Future<VideoItem?> parseVideo(String url) async {
     if (resolver != null) return resolver!.parse(url);
     if (_youtube == null) return _service.parseVideo(url);
@@ -1136,8 +1137,8 @@ class AppState extends ChangeNotifier {
 
   Future<List<VideoItem>> searchVideos(String query) async {
     final text = query.trim();
-    if (text.isEmpty && _trending.isNotEmpty) return _trending;
-    if (resolver != null) return resolver!.search(text);
+    if (text.isEmpty && feed.items.isNotEmpty) return feed.items;
+    if (resolver != null) return (await resolver!.search(text, null)).items;
     if (_youtube != null) {
       try {
         return await (text.isEmpty
@@ -1564,6 +1565,7 @@ class AppState extends ChangeNotifier {
     _events?.cancel();
     _reactionNotice?.cancel();
     _homeRequest++;
+    feed.dispose();
     _youtube?.close();
     _ticker?.cancel();
     _reaper?.cancel();

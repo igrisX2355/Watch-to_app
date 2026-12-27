@@ -137,7 +137,7 @@ class MockService {
   Future<List<VideoItem>> searchVideos(String query) async {
     await Future<void>.delayed(const Duration(milliseconds: 320));
     final q = query.trim().toLowerCase();
-    if (q.isEmpty) return catalog().take(6).toList();
+    if (q.isEmpty) return catalog();
     return catalog()
         .where((v) => v.title.toLowerCase().contains(q) || v.channel.toLowerCase().contains(q))
         .toList();

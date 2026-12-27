@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
@@ -11,6 +9,7 @@ import 'misc.dart';
 import 'buttons.dart';
 import 'feedback.dart';
 import 'utils_fmt.dart';
+import 'video_feed_view.dart';
 
 /// Command-palette style overlay pinned near the top of the room. Lets the
 /// viewer search the catalog (or paste a link) and play a new video *without
@@ -53,38 +52,14 @@ class _RoomSearchDialog extends StatefulWidget {
 class _RoomSearchDialogState extends State<_RoomSearchDialog> {
   final _search = TextEditingController();
   final _link = TextEditingController();
-  List<VideoItem> _results = const [];
-  bool _loading = true;
+  String _query = '';
   bool _parsing = false;
-  Timer? _debounce;
-  int _request = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _run(''));
-  }
 
   @override
   void dispose() {
-    _debounce?.cancel();
-    _request++;
     _search.dispose();
     _link.dispose();
     super.dispose();
-  }
-
-  Future<void> _run(String q) async {
-    if (!mounted) return;
-    final request = ++_request;
-    final state = AppScope.of(context);
-    setState(() => _loading = true);
-    final r = await state.searchVideos(q);
-    if (!mounted || request != _request) return;
-    setState(() {
-      _results = r;
-      _loading = false;
-    });
   }
 
   Future<void> _play(VideoItem v) async {
@@ -173,7 +148,8 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
               border: Border.all(color: p.borderStrong),
               boxShadow: WtElevation.e3(p.isDark),
             ),
-            child: CustomScrollView(
+            child: VideoFeedView(query: _query, builder: (feed, scroll) => CustomScrollView(
+              controller: scroll,
               shrinkWrap: true,
               slivers: [
                 SliverList.list(
@@ -189,14 +165,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                         child: TextField(
                           controller: _search,
                           autofocus: true,
-                          onChanged: (query) {
-                            _debounce?.cancel();
-                            _request++;
-                            _debounce = Timer(
-                              const Duration(milliseconds: 300),
-                              () => _run(query),
-                            );
-                          },
+                          onChanged: (query) => setState(() => _query = query.trim()),
                           style: t.bodyL.copyWith(color: p.textPrimary),
                           cursorColor: p.accentBase,
                           decoration: InputDecoration(
@@ -300,14 +269,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                       ),
                     ),
                     Divider(color: p.borderHairline, height: 10),
-                    if (_loading)
-                      const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Center(
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    else if (_results.isEmpty)
+                    if (feed.items.isEmpty && !feed.pending && !feed.failed && !feed.hasMore)
                       const EmptyState(
                         compact: true,
                         icon: Icons.search_off_rounded,
@@ -316,13 +278,13 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                       ),
                   ],
                 ),
-                if (!_loading)
+                if (feed.items.isNotEmpty)
                   SliverPadding(
                     padding: const EdgeInsets.all(10),
                     sliver: SliverList.builder(
-                      itemCount: _results.length,
+                      itemCount: feed.items.length,
                       itemBuilder: (context, index) {
-                        final video = _results[index];
+                        final video = feed.items[index];
                         return _ResultRow(
                           video: video,
                           onPlay: () => _play(video),
@@ -333,8 +295,9 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                       },
                     ),
                   ),
+                SliverToBoxAdapter(child: FeedFooter(feed)),
               ],
-            ),
+            )),
           ),
         ),
       ),

@@ -22,6 +22,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  final _visited = {0};
 
   static const _destinations = <(IconData, String)>[
     (Icons.explore_rounded, 'Discover'),
@@ -73,7 +74,10 @@ class _AppShellState extends State<AppShell> {
         onJoin: compact ? () => _openJoin(context) : null,
         onSelect: (index) {
           FocusScope.of(context).unfocus();
-          setState(() => _index = index);
+          setState(() {
+            _visited.add(index);
+            _index = index;
+          });
         },
       ),
     );
@@ -94,7 +98,12 @@ class _AppShellState extends State<AppShell> {
                   index: _index,
                   children: [
                     for (final (index, page) in pages.indexed)
-                      TickerMode(enabled: index == _index, child: page),
+                      TickerMode(
+                        enabled: index == _index,
+                        child: _visited.contains(index) || state.resolver == null
+                            ? page
+                            : const SizedBox.shrink(),
+                      ),
                   ],
                 ),
               ),
