@@ -34,6 +34,9 @@ class AppState extends ChangeNotifier {
   int sourceRevision = 0;
   int seekRevision = 0;
   String? playbackError;
+  final _progress = ValueNotifier<int>(0);
+  Listenable get playbackProgress => _progress;
+  ({int width, int height, int dropped})? videoStats;
   int bufferedUntilSec = 0;
   bool _buffering = false;
   double? _bufferingProgress;
@@ -49,6 +52,7 @@ class AppState extends ChangeNotifier {
 
   void _beginSource() {
     sourceRevision++;
+    videoStats = null;
     playbackError = null;
     _resetBuffer();
     _buffering = resolver != null;
@@ -70,14 +74,17 @@ class AppState extends ChangeNotifier {
         buffering && percentage.isFinite && percentage > 0 && percentage < 100
         ? percentage.round() / 100
         : null;
-    if (end == bufferedUntilSec &&
-        buffering == _buffering &&
-        progress == _bufferingProgress)
-      return;
+    final statusChanged =
+        buffering != _buffering || progress != _bufferingProgress;
+    if (end == bufferedUntilSec && !statusChanged) return;
     bufferedUntilSec = end;
     _buffering = buffering;
     _bufferingProgress = progress;
-    notifyListeners();
+    if (statusChanged) {
+      notifyListeners();
+    } else {
+      _progress.value++;
+    }
   }
 
   void reportPlayback(
@@ -88,11 +95,20 @@ class AppState extends ChangeNotifier {
     String? error,
   }) {
     if (room != _activeRoom) return;
-    if (duration != null && duration > 0)
+    if (duration == null && playing == null && error == null) {
+      if (position != null && position != room.positionSec) {
+        room.positionSec = position;
+        _progress.value++;
+      }
+      return;
+    }
+    if (duration != null && duration > 0 && duration != room.video.durationSec) {
       room.video = room.video.copyWith(durationSec: duration);
+    }
     if (position != null) room.positionSec = position;
     if (playing != null) room.playing = playing;
     if (error != null) {
+      videoStats = null;
       playbackError = error;
       room.playing = false;
       _resetBuffer();
@@ -1541,6 +1557,7 @@ class AppState extends ChangeNotifier {
     _youtube?.close();
     _ticker?.cancel();
     _reaper?.cancel();
+    _progress.dispose();
     super.dispose();
   }
 }

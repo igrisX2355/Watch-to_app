@@ -1,0 +1,208 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:watchto/models/models.dart';
+import 'package:watchto/services/stream_resolver.dart';
+import 'package:watchto/state/app_state.dart';
+import 'package:watchto/theme/app_theme.dart';
+import 'package:watchto/widgets/cinema_player.dart';
+import 'package:watchto/widgets/room_video_surface.dart';
+
+void main() {
+  testWidgets('hidden controls wake above an interactive video surface', (
+    tester,
+  ) async {
+    final state = AppState()..setDisplayName('Host');
+    addTearDown(state.dispose);
+    state.watchAlone(
+      VideoItem.fromMap({'id': 'xgSpG8UmStk', 'durationSec': 596}),
+    );
+    final room = state.activeRoom!;
+    var surfaceTaps = 0;
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: CinemaPlayer(
+              room: room,
+              fullscreen: true,
+              barrage: false,
+              onFullscreen: () {},
+              onBarrage: () {},
+              surface: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => surfaceTaps++,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final pause = find.byTooltip('Pause').hitTestable();
+    state.reportPlayback(room, position: 15);
+    await tester.pump();
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 15);
+    for (final point in [const Offset(400, 300), const Offset(65, 110)]) {
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(pause, findsNothing);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      state.reportPlayback(room, position: room.positionSec + 5);
+      await tester.pump();
+      expect(tester.widget<Slider>(find.byType(Slider)), same(slider));
+      await tester.tapAt(point);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(surfaceTaps, 0);
+      expect(pause, findsOneWidget);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).value,
+        room.positionSec,
+      );
+      expect(room.playing, isTrue);
+    }
+    await tester.tap(pause);
+    await tester.pump();
+    expect(room.playing, isFalse);
+  });
+
+  testWidgets(
+    'Android waits for Media3 alone and ignores obsolete load failures',
+    (tester) async {
+      nativePlayback = true;
+      final state = AppState()..setDisplayName('Host');
+      final room = Room(
+        id: 'room',
+        code: 'ROOM',
+        name: 'Room',
+        hostId: 'you',
+        video: VideoItem.fromMap({'id': 'xgSpG8UmStk', 'durationSec': 596}),
+        playing: true,
+        positionSec: 67,
+      );
+      state.openRoom(room);
+      addTearDown(() {
+        state.dispose();
+        nativePlayback = false;
+      });
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final loads = <Completer<void>>[];
+      late String events;
+      final controls = <String>[];
+      const video = 'https://edge.googlevideo.com/videoplayback?itag=313';
+      const audio = 'https://edge.googlevideo.com/videoplayback?itag=140';
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('watchto/stream'),
+        (call) async {
+          if (call.method != 'resolve') return null;
+          return {
+            'id': room.video.id,
+            'streamUrl': video,
+            'audioUrl': audio,
+            'dashUrl': '<MPD/>',
+            'qualities': ['Auto', '1440p', '2160p'],
+          };
+        },
+      );
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method != 'create') return null;
+        final id = call.arguments['id'];
+        final channel = 'watchto/media3/$id';
+        events = '$channel/events';
+        messenger.setMockMethodCallHandler(
+          MethodChannel('$channel/events'),
+          (_) async => null,
+        );
+        messenger.setMockMethodCallHandler(MethodChannel(channel), (
+          call,
+        ) async {
+          if (call.method == 'load') {
+            expect(call.arguments['maxHeight'], [0, 1440, 2160][loads.length]);
+            expect(call.arguments['revision'], state.sourceRevision);
+            expect(call.arguments['url'], video);
+            expect(call.arguments['audio'], audio);
+            final load = Completer<void>();
+            loads.add(load);
+            await load.future;
+          } else {
+            controls.add(call.method);
+          }
+          return null;
+        });
+        return 1;
+      });
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: RoomVideoSurface(room: room),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(loads, hasLength(1));
+      expect(controls, isNot(contains('play')));
+      state.setQuality('1440p');
+      await tester.pump();
+      expect(loads, hasLength(2));
+      loads.first.completeError(PlatformException(code: 'cancelled'));
+      loads.last.complete();
+      await tester.pump();
+      expect(state.playbackError, isNull);
+      expect(controls, containsAllInOrder(['seek', 'play']));
+      controls.clear();
+      for (var index = 0; index < 10; index++) {
+        state.toggleCaptions();
+        await tester.pump();
+      }
+      expect(controls, isEmpty);
+      state.setPlayerVolume(0.17);
+      await tester.pump();
+      expect(controls, ['volume']);
+      controls.clear();
+      state.setPlaybackRate(1.5);
+      state.toggleLoop();
+      await tester.pump();
+      expect(controls, ['rate', 'repeat']);
+      state.setQuality('2160p');
+      await tester.pump();
+      expect(loads, hasLength(3));
+      loads.last.complete();
+      await tester.pump();
+      controls.clear();
+      Future<void> report(int revision, int height, int seconds) async {
+        await messenger.handlePlatformMessage(
+          events,
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'revision': revision,
+            'width': 3840,
+            'height': height,
+            'positionMs': seconds * 1000,
+            'durationMs': 596000,
+            'bufferedMs': (seconds + 20) * 1000,
+            'droppedFrames': 3,
+            'playing': true,
+          }),
+          null,
+        );
+        await tester.pump();
+      }
+
+      await report(state.sourceRevision, 2160, 68);
+      await report(state.sourceRevision - 1, 1440, 0);
+      expect(state.videoStats, (width: 3840, height: 2160, dropped: 3));
+      expect(room.positionSec, 68);
+      expect(state.bufferedUntilSec, 88);
+      expect(controls, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+}

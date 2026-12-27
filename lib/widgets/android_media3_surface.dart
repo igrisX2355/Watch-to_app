@@ -32,11 +32,25 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   int _revision = -1;
   PlaybackSource? _source;
   bool _ready = false;
-  bool _opening = false;
+  static const _service = MethodChannel('watchto/player');
+  bool _serviceActive = false;
+  Future<void> _controls = Future.value();
+  ({double volume, double rate, bool repeat})? _settings;
   bool? _lastPlaying;
   int _lastSeek = -1;
   int _lastPosition = -1;
-  String? _error;
+  bool _current(int revision) =>
+      mounted &&
+      _state?.activeRoom == widget.room &&
+      revision == _revision &&
+      _state?.sourceRevision == revision &&
+      _state?.playbackError == null;
+
+  void _backgroundAudio(bool active) {
+    if (active == _serviceActive) return;
+    _serviceActive = active;
+    _service.invokeMethod<void>('playback', active).ignore();
+  }
 
   @override
   void didChangeDependencies() {
@@ -47,7 +61,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     if (_revision != state.sourceRevision) {
       _revision = state.sourceRevision;
       unawaited(_load(_revision));
-    } else {
+    } else if (_ready) {
       unawaited(_applyControls(_revision));
     }
   }
@@ -56,7 +70,10 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     _channel = MethodChannel('watchto/media3/$id');
     _events = EventChannel('watchto/media3/$id/events')
         .receiveBroadcastStream()
-        .listen(_onEvent, onError: (_) => _fail('Media3 event channel failed'));
+        .listen(
+          _onEvent,
+          onError: (_) => _fail(_revision, 'Media3 event channel failed'),
+        );
     if (_state != null && _revision == _state!.sourceRevision) {
       unawaited(_load(_revision));
     }
@@ -65,52 +82,63 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   Future<void> _load(int revision) async {
     final state = _state;
     final channel = _channel;
-    if (state == null || channel == null || _opening || !mounted) return;
-    _opening = true;
+    if (state == null || channel == null || !_current(revision)) return;
     _ready = false;
+    _backgroundAudio(false);
     _source?.release();
     _source = null;
+    var stage = 'Stream acquisition';
     try {
+      await channel.invokeMethod<void>('stop');
+      if (!_current(revision)) return;
       final room = widget.room;
+      final maxHeight = int.tryParse(room.quality.split('p').first) ?? 0;
       final source = await state.resolver!.resolve(
         room.video,
         quality: room.quality,
       );
-      if (!mounted || revision != state.sourceRevision) {
+      if (!_current(revision)) {
         source.release();
         return;
       }
       _source = source;
       state.setAvailableQualities(source.qualities);
-      final maxHeight = int.tryParse(room.quality.split('p').first) ?? 0;
-      await channel.invokeMethod<void>('load', {
-        'dash': source.dash,
-        'url': source.nativeUrl,
-        'maxHeight': maxHeight,
-      });
+      stage = 'Media3';
+      await channel
+          .invokeMethod<void>('load', {
+            'revision': revision,
+            'dash': source.dash,
+            'url': source.nativeUrl,
+            'audio': source.nativeAudioUrl,
+            'maxHeight': maxHeight,
+          })
+          .timeout(const Duration(seconds: 32));
+      if (!_current(revision)) return;
       _lastSeek = -1;
+      _settings = null;
       _lastPlaying = null;
-      _ready = true;
+      _lastPosition = -1;
+      setState(() => _ready = true);
       await _applyControls(revision, initial: true);
     } on StreamFailure catch (error) {
-      _fail(error.message);
+      _fail(revision, error.message);
     } on TimeoutException {
-      _fail('Media3 playback timed out');
-    } catch (_) {
-      _fail('Could not open the media tracks');
-    } finally {
-      _opening = false;
-      if (mounted && state.sourceRevision != revision) {
-        _revision = state.sourceRevision;
-        unawaited(_load(_revision));
-      }
+      _fail(revision, '$stage timed out');
+    } on PlatformException catch (error) {
+      final detail = error.code == 'media3' ? error.message : error.code;
+      _fail(revision, '$stage failed: $detail');
+    } catch (error) {
+      _fail(revision, '$stage failed (${error.runtimeType})');
     }
   }
 
-  Future<void> _applyControls(int revision, {bool initial = false}) async {
+  Future<void> _applyControls(int revision, {bool initial = false}) =>
+      _controls = _controls.then((_) => _sync(revision, initial));
+
+  Future<void> _sync(int revision, bool initial) async {
     final state = _state;
     final channel = _channel;
-    if (!mounted ||
+    if (!_current(revision) ||
         !_ready ||
         state == null ||
         channel == null ||
@@ -119,11 +147,30 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     }
     final room = widget.room;
     try {
-      await channel.invokeMethod<void>('volume', room.volume);
-      await channel.invokeMethod<void>('rate', room.rate);
-      await channel.invokeMethod<void>('repeat', room.loopEnabled);
+      final settings = (
+        volume: room.volume,
+        rate: room.rate,
+        repeat: room.loopEnabled,
+      );
+      if (_settings?.volume != settings.volume) {
+        await channel.invokeMethod<void>('volume', settings.volume);
+        if (!_current(revision)) return;
+      }
+      if (_settings?.rate != settings.rate) {
+        await channel.invokeMethod<void>('rate', settings.rate);
+        if (!_current(revision)) return;
+      }
+      if (_settings?.repeat != settings.repeat) {
+        await channel.invokeMethod<void>('repeat', settings.repeat);
+        if (!_current(revision)) return;
+      }
+      _settings = settings;
       if (_lastSeek != state.seekRevision && !room.video.isLive) {
+        final seek = state.seekRevision;
         await channel.invokeMethod<void>('seek', room.positionSec * 1000);
+        if (!_current(revision)) return;
+        _lastSeek = seek;
+      } else if (room.video.isLive) {
         _lastSeek = state.seekRevision;
       }
       if (initial || _lastPlaying != room.playing) {
@@ -131,26 +178,40 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         await channel.invokeMethod<void>(room.playing ? 'play' : 'pause');
       }
     } catch (_) {
-      _fail('Player controls did not respond');
+      _fail(revision, 'Player controls did not respond');
     }
   }
 
   void _onEvent(dynamic value) {
-    if (!mounted || value is! Map || !_ready) return;
-    final state = _state;
-    if (state == null ||
-        state.activeRoom != widget.room ||
-        _revision != state.sourceRevision) {
+    if (value is! Map ||
+        value['revision'] != _revision ||
+        !_current(_revision)) {
       return;
     }
+    final state = _state!;
+    final eventError = value['error'];
+    if (eventError is String && eventError.isNotEmpty) {
+      _fail(_revision, 'Media3: $eventError');
+      return;
+    }
+    if (!_ready) return;
+    final width = value['width'];
+    final height = value['height'];
+    if (width is int && height is int && width > 0 && height > 0) {
+      state.videoStats = (
+        width: width,
+        height: height,
+        dropped: value['droppedFrames'] as int? ?? 0,
+      );
+    }
+    _backgroundAudio(
+      value['playing'] == true ||
+          (_serviceActive && value['buffering'] == true && widget.room.playing),
+    );
     final position = (value['positionMs'] as num?)?.toInt() ?? 0;
     final duration = (value['durationMs'] as num?)?.toInt() ?? 0;
     final buffered = (value['bufferedMs'] as num?)?.toInt() ?? 0;
     final buffering = value['buffering'] == true;
-    if (value['error'] is String) {
-      _fail('Media3 playback failed');
-      return;
-    }
     if (position ~/ 1000 != _lastPosition && _lastSeek == state.seekRevision) {
       _lastPosition = position ~/ 1000;
       state.reportPlayback(widget.room, position: _lastPosition);
@@ -173,19 +234,21 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     }
   }
 
-  void _fail(String message) {
+  void _fail(int revision, String message) {
     final state = _state;
-    if (!mounted || state == null || state.activeRoom != widget.room) return;
+    if (state == null || !_current(revision)) return;
+    _backgroundAudio(false);
+    _channel?.invokeMethod<void>('stop').ignore();
     state.resolver?.invalidate(widget.room.video);
     _ready = false;
     _source?.release();
     _source = null;
     state.reportPlayback(widget.room, error: message);
-    setState(() => _error = message);
   }
 
   @override
   void dispose() {
+    _backgroundAudio(false);
     _events?.cancel();
     _source?.release();
     _channel?.invokeMethod<void>('dispose').ignore();
@@ -195,21 +258,23 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final error = state.playbackError ?? _error;
+    final error = state.playbackError;
     return Stack(
       fit: StackFit.expand,
       children: [
-        FluidSwitcher(
-          child: PosterArt(
-            key: ValueKey(widget.room.video.id),
-            seed: widget.room.video.posterSeed,
-            thumbnail: widget.room.video.thumbnail,
-            radius: 0,
+        if (!_ready)
+          FluidSwitcher(
+            child: PosterArt(
+              key: ValueKey(widget.room.video.id),
+              seed: widget.room.video.posterSeed,
+              thumbnail: widget.room.video.thumbnail,
+              radius: 0,
+            ),
           ),
-        ),
-        if (defaultTargetPlatform == TargetPlatform.android)
+        if (state.resolver != null &&
+            defaultTargetPlatform == TargetPlatform.android)
           AndroidView(
-            key: ValueKey('media3-${widget.room.id}'),
+            key: const ValueKey('media3'),
             viewType: 'watchto/media3_view',
             onPlatformViewCreated: _created,
             creationParams: const <String, Object?>{},
@@ -226,7 +291,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
               ),
             ),
           )
-        else if (!_ready || state.buffering)
+        else if (state.resolver != null && (!_ready || state.buffering))
           Center(
             child: CircularProgressIndicator(value: state.bufferingProgress),
           ),

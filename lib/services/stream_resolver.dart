@@ -121,7 +121,7 @@ class StreamResolver {
   }) async {
     if (!video.fromYouTube) {
       if (!video.isPlayable) throw StateError('Missing media URL');
-      return PlaybackSource.fromMap({'streamUrl': video.streamUrl});
+      return PlaybackSource.fromResolved({'streamUrl': video.streamUrl}, live: video.isLive);
     }
     final height = int.tryParse(quality.split('p').first);
     final preview = _preview;

@@ -233,6 +233,42 @@ https://edge.example/next.m4s
       'https://edge.googlevideo.com/videoplayback?itag=299&data=A%2FB';
   const audio = 'https://edge.googlevideo.com/videoplayback?itag=251';
 
+  for (final quality in ['1080p', '1440p', '2160p']) {
+    test('Windows $quality uses two private loopback EDL streams even with a cached MPD', () async {
+      final source = await PlaybackSource.fromResolved({
+        'quality': quality,
+        'streamUrl': video,
+        'audioUrl': audio,
+        'dashUrl': '<MPD>$video</MPD>',
+      }, windowsEdl: true);
+      addTearDown(source.release);
+      expect(source.isDash, isFalse);
+      expect(source.isEdl, isTrue);
+      expect(source.url, isNot(contains('googlevideo')));
+      expect(source.url, isNot(contains('watchto://')));
+      expect(source.nativeAudioUrl, audio);
+      final tracks = source.url.substring(6).split(';!new_stream;');
+      expect(tracks, hasLength(2));
+      for (final track in tracks) {
+        final local = track.substring(track.indexOf('http://'));
+        expect(track, '!no_clip;!no_chapters;%${local.length}%$local');
+        expect(Uri.parse(local).host, '127.0.0.1');
+      }
+      expect(tracks.first, endsWith('/video'));
+      expect(tracks.last, endsWith('/audio'));
+    });
+  }
+
+  test('diagnostics never print credentials or signed URLs', () {
+    final summary = PlaybackSource.formatSummary({
+      'videoItag': 313, 'codec': 'vp9', 'audioCodec': 'token=SECRET',
+      'streamUrl': video, 'videoRanges': [0, 120, 121, 499], 'audioRanges': [audio],
+    });
+    expect(summary, 'Resolved videoItag=313 codec=vp9 videoRanges=[0, 120, 121, 499]');
+    expect(PlaybackSource.mpvError('HTTP denied $video'), 'Media delivery failed');
+    expect(PlaybackSource.mpvError('decoder error $audio'), 'Media decoder failed');
+  });
+
   test(
     'split tracks retain exact query strings without storing URLs in rooms',
     () {
@@ -312,6 +348,28 @@ https://edge.example/next.m4s
     tearDown(() {
       state.dispose();
       nativePlayback = false;
+    });
+
+    test('steady playback does not invalidate the entire app', () {
+      void buffer(int seconds) => state.reportBuffer(
+        room,
+        revision: state.sourceRevision,
+        buffered: Duration(seconds: seconds),
+        buffering: false,
+        percentage: 0,
+      );
+      buffer(80);
+      var notifications = 0;
+      state.addListener(() => notifications++);
+      for (var second = 1; second <= 60; second++) {
+        state.reportPlayback(room, position: 67 + second);
+        buffer(80 + second);
+      }
+      expect(room.positionSec, 127);
+      expect(state.bufferedUntilSec, 140);
+      expect(notifications, 0);
+      state.togglePlayback();
+      expect(notifications, 1);
     });
 
     test('buffering preserves play intent and never undoes manual pause', () {

@@ -76,9 +76,11 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
     final full = widget.fullscreen;
     final liveMic = state.self?.voiceState == VoiceState.live;
     final duration = room.video.durationSec;
-    final position = (_preview ?? room.positionSec.toDouble())
-        .clamp(0, duration)
-        .toDouble();
+    double position() =>
+        (_preview ?? room.positionSec.toDouble()).clamp(0, duration).toDouble();
+    final timeline = _visible
+        ? state.playbackProgress
+        : const AlwaysStoppedAnimation<int>(0);
     final canSeek = state.isHost && duration > 0 && !room.video.isLive;
     final failed = state.playbackError != null;
     const accent = WatchtoPalette.dark;
@@ -100,7 +102,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              widget.surface,
+              IgnorePointer(child: widget.surface),
               if (full && !state.solo && widget.barrage)
                 Positioned(
                   top: 56,
@@ -156,26 +158,30 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                 overlayRadius: 12,
                               ),
                             ),
-                            child: Slider(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
+                            child: ListenableBuilder(
+                              listenable: timeline,
+                              builder: (context, _) => Slider(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                secondaryActiveColor: Colors.white54,
+                                value: position(),
+                                max: duration > 0 ? duration.toDouble() : 1,
+                                secondaryTrackValue: state.bufferedUntilSec
+                                    .clamp(0, duration)
+                                    .toDouble(),
+                                onChanged: canSeek
+                                    ? (value) =>
+                                          setState(() => _preview = value)
+                                    : null,
+                                onChangeEnd: canSeek
+                                    ? (value) {
+                                        setState(() => _preview = null);
+                                        state.seekTo(value.round());
+                                        _schedule();
+                                      }
+                                    : null,
                               ),
-                              secondaryActiveColor: Colors.white54,
-                              value: position,
-                              max: duration > 0 ? duration.toDouble() : 1,
-                              secondaryTrackValue: state.bufferedUntilSec
-                                  .clamp(0, duration)
-                                  .toDouble(),
-                              onChanged: canSeek
-                                  ? (value) => setState(() => _preview = value)
-                                  : null,
-                              onChangeEnd: canSeek
-                                  ? (value) {
-                                      setState(() => _preview = null);
-                                      state.seekTo(value.round());
-                                      _schedule();
-                                    }
-                                  : null,
                             ),
                           );
                           return Padding(
@@ -297,15 +303,18 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                             child: FittedBox(
                                               alignment: Alignment.centerLeft,
                                               fit: BoxFit.scaleDown,
-                                              child: Text(
-                                                '${formatDuration(position.round())} / ${formatDuration(duration)}',
-                                                style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: Colors.white,
-                                                  fontFeatures: [
-                                                    FontFeature.tabularFigures(),
-                                                  ],
+                                              child: ListenableBuilder(
+                                                listenable: timeline,
+                                                builder: (context, _) => Text(
+                                                  '${formatDuration(position().round())} / ${formatDuration(duration)}',
+                                                  style: const TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: Colors.white,
+                                                    fontFeatures: [
+                                                      FontFeature.tabularFigures(),
+                                                    ],
+                                                  ),
                                                 ),
                                               ),
                                             ),

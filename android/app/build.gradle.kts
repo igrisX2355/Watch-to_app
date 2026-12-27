@@ -10,6 +10,7 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = providers.gradleProperty("watchtoNdk").orElse(flutter.ndkVersion).get()
     packaging.jniLibs.excludes.add("**/libVkLayer_khronos_validation.so")
+    packaging.jniLibs.excludes.add("**/libwatchto_core.so")
     packaging.jniLibs.useLegacyPackaging = true
 
     compileOptions {
@@ -55,9 +56,11 @@ flutter {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

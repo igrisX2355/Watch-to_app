@@ -1,7 +1,6 @@
 package app.watchto.watchto
 
 import org.schabi.newpipe.extractor.Image
-import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -12,11 +11,6 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.Locale
 
-/**
- * Native YouTube resolution built on NewPipeExtractor — the same extractor the
- * RustTube Android app uses. Produces separate adaptive video + audio URLs that
- * libmpv plays together, which keeps 1440p/2160p seeking in sync.
- */
 object YtStreams {
     private val yt get() = ServiceList.YouTube
 
@@ -47,11 +41,12 @@ object YtStreams {
         if (cache.size > 24) cache.remove(cache.keys.first())
     }
 
-    fun invalidate(id: String) { synchronized(cache) { cache.keys.removeAll { it.startsWith("$id@") } } }
+    @Synchronized
+    fun invalidate(id: String) { cache.keys.removeAll { it.startsWith("$id@") } }
 
     /** Resolve playable URLs for [id], capped at [maxHeight] (0 = best available). */
-    fun resolve(id: String, maxHeight: Int): Map<String, Any?> {
-        val key = "$id@$maxHeight"
+    fun resolve(id: String, maxHeight: Int, includeDash: Boolean = true): Map<String, Any?> {
+        val key = "$id@$maxHeight@$includeDash"
         recall(key)?.let { return it }
         val info = StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id")
         val live = info.streamType == StreamType.LIVE_STREAM ||
@@ -68,9 +63,10 @@ object YtStreams {
                 .thenBy { if (it.format?.mimeType?.contains("mp4") == true) 0 else 1 })
         val liveUrl = info.hlsUrl?.takeIf { it.isNotBlank() }
             ?: info.dashMpdUrl?.takeIf { it.isNotBlank() }
-        val chosenAudio = audio.firstOrNull()
+        val chosenAudio = if (includeDash) audio.firstOrNull(::indexedAudio) ?: audio.firstOrNull() else audio.firstOrNull()
+        val canDash = includeDash && info.duration > 0 && chosenAudio != null && indexedAudio(chosenAudio)
         val adaptive = if (live || chosenAudio == null) emptyList() else
-            video.filter { it.qualityEdge <= 1080 || hasIndexedRanges(it) }
+            video.filter { !includeDash || it.qualityEdge <= 1080 || (canDash && hasIndexedRanges(it)) }
         val heights = (adaptive + muxed).map { it.qualityEdge }.distinct().sortedDescending()
         val target = heights.firstOrNull { maxHeight == 0 || it <= maxHeight }
             ?: heights.lastOrNull()
@@ -89,11 +85,6 @@ object YtStreams {
             "source" to "newpipe",
             "qualities" to available.toList(),
         )
-        // Keep the complete capped ladder in DASH so Media3 can adapt to bandwidth
-        // and device decode capability instead of pinning playback to one itag.
-        val dashVideos = adaptive.filter { maxHeight == 0 || it.qualityEdge <= maxHeight }
-        val dash = if (!live && chosen != null && chosenAudio != null && chosen.qualityEdge > 1080 &&
-            dashVideos.isNotEmpty()) buildDash(info.duration, dashVideos, listOf(chosenAudio)) else null
         if (live) {
             if (liveUrl != null) {
                 base["streamUrl"] = liveUrl
@@ -109,7 +100,18 @@ object YtStreams {
         } else if (chosen != null && chosenAudio != null) {
             base["streamUrl"] = chosen.content
             base["audioUrl"] = chosenAudio.content
-            base["dashUrl"] = dash
+            if (canDash && hasIndexedRanges(chosen)) {
+                val ladder = adaptive.filter { hasIndexedRanges(it) && (maxHeight == 0 || it.qualityEdge == target) }
+                base["dashUrl"] = checkNotNull(buildDash(info.duration, ladder, listOf(chosenAudio)))
+            }
+            base["videoItag"] = chosen.itag
+            base["fps"] = chosen.fps
+            base["bitrate"] = chosen.bitrate
+            base["mime"] = chosen.format?.mimeType
+            base["videoRanges"] = listOf(chosen.initStart, chosen.initEnd, chosen.indexStart, chosen.indexEnd)
+            base["audioItag"] = chosenAudio.itag
+            base["audioCodec"] = chosenAudio.codec
+            base["audioRanges"] = listOf(chosenAudio.initStart, chosenAudio.initEnd, chosenAudio.indexStart, chosenAudio.indexEnd)
             base["quality"] = qualityLabel(chosen.qualityEdge)
             base["resolution"] = "${chosen.width}x${chosen.height}"
             base["codec"] = chosen.codec
@@ -139,53 +141,75 @@ object YtStreams {
             a.audioTrackType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL
 
     private fun List<VideoStream>.progressiveVideo() =
-        filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && !it.content.isNullOrEmpty() }
+        filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.startsWith("https://") }
 
     private fun usableVideo(stream: VideoStream): Boolean =
         stream.height > 0 && stream.width > 0 && !stream.codec.isNullOrBlank() &&
             !stream.format?.mimeType.isNullOrBlank()
 
-    private fun hasIndexedRanges(stream: VideoStream): Boolean =
-        stream.initStart >= 0 && stream.initEnd >= stream.initStart &&
-            stream.indexStart >= 0 && stream.indexEnd > stream.indexStart
+    internal fun validRanges(initStart: Int, initEnd: Int, indexStart: Int, indexEnd: Int) =
+        initStart >= 0 && initEnd > initStart && indexStart > initEnd && indexEnd > indexStart
+
+    private fun hasIndexedRanges(stream: VideoStream) =
+        validRanges(stream.initStart, stream.initEnd, stream.indexStart, stream.indexEnd)
+
+    private fun indexedAudio(stream: AudioStream) = !stream.codec.isNullOrBlank() &&
+        !stream.format?.mimeType.isNullOrBlank() &&
+        validRanges(stream.initStart, stream.initEnd, stream.indexStart, stream.indexEnd)
 
     private fun List<AudioStream>.progressiveAudio() =
-        filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content?.startsWith("https://") == true }
+        filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.startsWith("https://") }
 
-    private fun buildDash(duration: Long, video: List<VideoStream>, audio: List<AudioStream>): String? {
+    internal fun buildDash(duration: Long, video: List<VideoStream>, audio: List<AudioStream>): String? {
+        if (duration <= 0) return null
         fun esc(value: String) = value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&apos;")
         fun segment(url: String?, initStart: Int, initEnd: Int, indexStart: Int, indexEnd: Int): String? {
-            if (url.isNullOrBlank() || initStart < 0 || initEnd < initStart || indexStart < 0 || indexEnd <= indexStart) return null
+            if (url == null || !url.startsWith("https://") || !validRanges(initStart, initEnd, indexStart, indexEnd)) return null
             return "<BaseURL>${esc(url)}</BaseURL><SegmentBase indexRange=\"$indexStart-$indexEnd\"><Initialization range=\"$initStart-$initEnd\"/></SegmentBase>"
         }
         fun videoRep(stream: VideoStream): String? {
             val seg = segment(stream.content, stream.initStart, stream.initEnd, stream.indexStart, stream.indexEnd) ?: return null
             val codec = stream.codec ?: return null
-            return "<Representation id=\"v${stream.itag}\" codecs=\"${esc(codec)}\" bandwidth=\"${stream.bitrate.coerceAtLeast(1)}\" width=\"${stream.width}\" height=\"${stream.height}\" frameRate=\"${stream.fps}\">$seg</Representation>"
+            val frameRate = if (stream.fps > 0) " frameRate=\"${stream.fps}\"" else ""
+            return "<Representation id=\"v${stream.itag}\" codecs=\"${esc(codec)}\" bandwidth=\"${stream.bitrate.coerceAtLeast(1)}\" width=\"${stream.width}\" height=\"${stream.height}\"$frameRate>$seg</Representation>"
         }
         fun audioRep(stream: AudioStream): String? {
             val seg = segment(stream.content, stream.initStart, stream.initEnd, stream.indexStart, stream.indexEnd) ?: return null
             val codec = stream.codec ?: return null
-            return "<Representation id=\"a${stream.itag}\" codecs=\"${esc(codec)}\" bandwidth=\"${(stream.averageBitrate * 1000).coerceAtLeast(1)}\">$seg</Representation>"
+            val bitrate = stream.bitrate.takeIf { it > 0 } ?: (stream.averageBitrate * 1000).coerceAtLeast(1)
+            val channels = stream.itagItem?.audioChannels ?: 0
+            val config = if (channels > 0) "<AudioChannelConfiguration schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" value=\"$channels\"/>" else ""
+            val sampleRate = stream.itagItem?.sampleRate?.takeIf { it > 0 }?.let { " audioSamplingRate=\"$it\"" }.orEmpty()
+            return "<Representation id=\"a${stream.itag}\" codecs=\"${esc(codec)}\" bandwidth=\"$bitrate\"$sampleRate>$config$seg</Representation>"
         }
+        var setId = 0
         val videoSets = StringBuilder()
-        video.filter { it.format?.mimeType != null && videoRep(it) != null }
+        video.filter { usableVideo(it) && hasIndexedRanges(it) }.distinctBy { it.itag }
             .groupBy { it.format!!.mimeType to codecFamily(it.codec) }
             .forEach { (key, streams) ->
-                videoSets.append("<AdaptationSet contentType=\"video\" mimeType=\"${esc(key.first)}\">")
+                videoSets.append("<AdaptationSet id=\"${setId++}\" contentType=\"video\" mimeType=\"${esc(key.first)}\" segmentAlignment=\"true\" subsegmentAlignment=\"true\" startWithSAP=\"1\">")
                 streams.forEach { stream -> videoRep(stream)?.let { videoSets.append(it) } }
                 videoSets.append("</AdaptationSet>")
             }
         val audioSets = StringBuilder()
-        audio.filter { it.format?.mimeType != null && audioRep(it) != null }
-            .groupBy { it.audioTrackId to it.format!!.mimeType }
+        audio.filter(::indexedAudio)
+            .groupBy { Triple(it.audioLocale?.toLanguageTag().orEmpty(), it.audioTrackType?.name.orEmpty(), it.format!!.mimeType) }
             .forEach { (key, streams) ->
-                audioSets.append("<AdaptationSet contentType=\"audio\" mimeType=\"${esc(key.second)}\">")
+                val language = key.first.takeIf { it.isNotBlank() }?.let { " lang=\"${esc(it)}\"" } ?: ""
+                val role = when (key.second) {
+                    "ORIGINAL" -> "main"
+                    "DUBBED" -> "dub"
+                    "DESCRIPTIVE" -> "description"
+                    "SECONDARY" -> "alternate"
+                    else -> "main"
+                }
+                audioSets.append("<AdaptationSet id=\"${setId++}\" contentType=\"audio\" mimeType=\"${esc(key.third)}\"$language segmentAlignment=\"true\" subsegmentAlignment=\"true\" startWithSAP=\"1\">")
+                audioSets.append("<Role schemeIdUri=\"urn:mpeg:dash:role:2011\" value=\"$role\"/>")
                 streams.forEach { stream -> audioRep(stream)?.let { audioSets.append(it) } }
                 audioSets.append("</AdaptationSet>")
             }
         if (videoSets.isEmpty() || audioSets.isEmpty()) return null
-        val durationText = if (duration > 0) "PT${duration}S" else "PT0S"
+        val durationText = "PT${duration}S"
         return "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:full:2011\" type=\"static\" minBufferTime=\"PT1.5S\" mediaPresentationDuration=\"$durationText\"><Period>$videoSets$audioSets</Period></MPD>"
     }
 

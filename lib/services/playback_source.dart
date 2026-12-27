@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:media_kit/media_kit.dart';
+import 'package:flutter/foundation.dart';
 
+import 'media_range_proxy.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 
 class PlaybackSource {
@@ -10,26 +13,29 @@ class PlaybackSource {
     this.url, {
     required this.nativeUrl,
     this.audioUrl,
+    this.nativeAudioUrl,
     this.dash,
     this.name,
     this.qualities = const [],
+    this._proxy,
   });
 
   final String url;
   final String nativeUrl;
-  bool get isHls => Uri.parse(url).path.toLowerCase().endsWith('.m3u8');
+  bool get isHls => Uri.parse(nativeUrl).path.toLowerCase().endsWith('.m3u8');
   final String? audioUrl;
+  final String? nativeAudioUrl;
 
-  /// Full DASH MPD document (indexed audio+video segments). When present it is
-  /// the preferred source and is written to a temp file for libmpv.
   final String? dash;
   final String? name;
   final List<String> qualities;
   bool get isDash => dash != null;
-  Directory? _dashDir;
+  bool get isEdl => url.startsWith('edl://');
+  final MediaRangeProxy? _proxy;
+  String? get deliveryFailure => deliveryError(_proxy?.failure ?? 0);
 
   bool keyframeJump(Duration from, Duration target, Duration buffered) {
-    if (!Uri.parse(url).path.toLowerCase().endsWith('.m3u8')) return false;
+    if (!isHls) return false;
     if ((target - from).abs() < const Duration(seconds: 8)) return false;
     return target < from || target > buffered;
   }
@@ -51,11 +57,7 @@ class PlaybackSource {
   }
 
   void release() {
-    final dir = _dashDir;
-    _dashDir = null;
-    if (dir != null) {
-      dir.delete(recursive: true).ignore();
-    }
+    _proxy?.close();
   }
 
   static Future<void> initialize(Player player) async {
@@ -65,6 +67,8 @@ class PlaybackSource {
   static String? deliveryError(int status) => switch (status) {
     0 => null,
     401 || 403 => 'Media server denied playback (HTTP $status)',
+    598 => 'Media transport rejected an invalid byte range',
+    599 => 'Media transport could not reach the upstream server',
     _ => 'Media delivery failed (HTTP $status)',
   };
 
@@ -100,10 +104,15 @@ class PlaybackSource {
 
     final nativeUrl = data['streamUrl'] as String?;
     if (nativeUrl == null) throw const FormatException('Missing media URL');
+    final media = mediaUrl(nativeUrl);
+    final audioUrl = data['audioUrl'] == null
+        ? null
+        : mediaUrl(data['audioUrl']);
     return PlaybackSource._(
-      mediaUrl(nativeUrl),
+      media,
       nativeUrl: nativeUrl,
-      audioUrl: data['audioUrl'] == null ? null : mediaUrl(data['audioUrl']),
+      nativeAudioUrl: data['audioUrl'] as String?,
+      audioUrl: audioUrl,
       dash: data['dashUrl'] as String?,
       name: data['id'] as String?,
       qualities:
@@ -112,10 +121,77 @@ class PlaybackSource {
     );
   }
 
+  static String _edlPart(String uri) => '%${utf8.encode(uri).length}%$uri';
+
+  static String _edl(String video, String audio) =>
+      'edl://!no_clip;!no_chapters;${_edlPart(video)};'
+      '!new_stream;!no_clip;!no_chapters;${_edlPart(audio)}';
+
   static Future<PlaybackSource> fromResolved(
     Map<String, dynamic> data, {
     bool live = false,
-  }) async => PlaybackSource.fromMap(data);
+    bool? windowsEdl,
+  }) async {
+    final source = PlaybackSource.fromMap(data);
+    if (data['videoItag'] is int) debugPrint(formatSummary(data));
+    if (!(windowsEdl ?? Platform.isWindows) || source.isHls) return source;
+    final audio = live ? null : source.nativeAudioUrl;
+    if (audio == null && !source.url.startsWith('watchto://')) return source;
+    final proxy = await MediaRangeProxy.start(source.nativeUrl, audio);
+    return source.throughProxy(proxy);
+  }
+
+  PlaybackSource throughProxy(MediaRangeProxy proxy) {
+    final local = proxy.urls;
+    final split = local.length == 2;
+    return PlaybackSource._(
+      split ? _edl(local.first, local.last) : local.first,
+      nativeUrl: nativeUrl,
+      nativeAudioUrl: split ? nativeAudioUrl : null,
+      audioUrl: split ? local.last : null,
+      name: name,
+      qualities: qualities,
+      proxy: proxy,
+    );
+  }
+
+  static String formatSummary(Map<String, dynamic> data) {
+    final fields = <String>[];
+    for (final key in [
+      'videoItag',
+      'resolution',
+      'fps',
+      'codec',
+      'mime',
+      'bitrate',
+      'audioItag',
+      'audioCodec',
+      'videoRanges',
+      'audioRanges',
+    ]) {
+      final value = data[key];
+      if (value is int ||
+          (value is List &&
+              value.length == 4 &&
+              value.every((part) => part is int)) ||
+          (value is String &&
+              RegExp(r'^[A-Za-z0-9./_-]{1,64}$').hasMatch(value))) {
+        fields.add('$key=$value');
+      }
+    }
+    return 'Resolved ${fields.join(' ')}';
+  }
+
+  static String mpvError(String message) {
+    final text = message.toLowerCase().replaceAll(RegExp(r'\S+://\S+'), '');
+    if (text.contains('http') || text.contains('network')) {
+      return 'Media delivery failed';
+    }
+    if (text.contains('decod') || text.contains('codec')) {
+      return 'Media decoder failed';
+    }
+    return 'libmpv could not play the media';
+  }
 
   Future<void> open(
     Player player, {
@@ -127,7 +203,9 @@ class PlaybackSource {
     final failure = Completer<void>();
     final errors = player.stream.error.listen((message) {
       if (current() && message.isNotEmpty && !failure.isCompleted) {
-        failure.completeError(StateError('Could not decode media'));
+        failure.completeError(
+          PlaybackFailure(deliveryFailure ?? mpvError(message)),
+        );
       }
     });
     var active = true;
@@ -148,26 +226,7 @@ class PlaybackSource {
     Duration? start,
   ) async {
     const timeout = Duration(seconds: 15);
-    final mpd = dash;
-    if (mpd != null) {
-      final dir = await Directory.systemTemp.createTemp('watchto_dash');
-      final file = File('${dir.path}/stream.mpd');
-      try {
-        if (!current()) return;
-        await file.writeAsString(mpd);
-        if (!current()) return;
-        _dashDir = dir;
-      } finally {
-        if (_dashDir != dir) await dir.delete(recursive: true);
-      }
-      NativeCore.takeStreamStatus(player);
-      await player
-          .open(
-            Media(Uri.file(file.path).toString(), start: start),
-            play: false,
-          )
-          .timeout(timeout);
-    } else if (url.startsWith('watchto://')) {
+    if (isEdl || url.startsWith('watchto://')) {
       await player.stop().timeout(timeout);
       if (!current()) return;
       NativeCore.takeStreamStatus(player);
@@ -179,7 +238,7 @@ class PlaybackSource {
       await player.open(Media(url, start: start), play: false).timeout(timeout);
     }
     if (!current()) return;
-    if (Uri.parse(url).path.toLowerCase().endsWith('.m3u8')) {
+    if (isHls) {
       final platform = player.platform;
       if (platform is NativePlayer) {
         await platform.command(['set', 'vid', '1']);
@@ -193,8 +252,20 @@ class PlaybackSource {
           .firstWhere((width) => (width ?? 0) > 0);
     }
     final audio = audioUrl;
-    if (!current() || audio == null || dash != null) return;
-    await player.setAudioTrack(AudioTrack.uri(audio)).timeout(timeout);
+    if (!current()) return;
+    final native = player.platform;
+    if (native is NativePlayer && Platform.isWindows) {
+      final decoder = await native
+          .getProperty('hwdec-current')
+          .catchError((_) => 'unknown');
+      debugPrint(
+        'libmpv ${player.state.width}x${player.state.height} hwdec=$decoder',
+      );
+    }
+    if (audio == null || !current()) return;
+    if (!isEdl) {
+      await player.setAudioTrack(AudioTrack.uri(audio)).timeout(timeout);
+    }
     if (!current()) return;
     if (player.state.audioParams.sampleRate == null) {
       await player.stream.audioParams
@@ -202,4 +273,9 @@ class PlaybackSource {
           .firstWhere((params) => params.sampleRate != null);
     }
   }
+}
+
+class PlaybackFailure implements Exception {
+  const PlaybackFailure(this.message);
+  final String message;
 }

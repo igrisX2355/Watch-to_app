@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
@@ -35,6 +36,9 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
     final room = state.activeRoom;
     if (room == null) return const SizedBox.shrink();
     final host = state.isHost;
+    final engine = defaultTargetPlatform == TargetPlatform.android
+        ? 'Media3 (ExoPlayer)'
+        : 'libmpv (media_kit)';
 
     return AnimatedBuilder(
       animation: state,
@@ -69,20 +73,19 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
               _label(context, 'QUALITY'),
               _chipWrap(
                 context,
-                items: (room.availableQualities.isNotEmpty
-                        ? room.availableQualities
-                        : const ['Auto'])
-                    .map((q) => (q, q))
-                    .toList(),
+                items:
+                    (room.availableQualities.isNotEmpty
+                            ? room.availableQualities
+                            : const ['Auto'])
+                        .map((q) => (q, q))
+                        .toList(),
                 selected: room.quality,
                 onPick: (q) => state.setQuality(q),
               ),
               const SizedBox(height: Spacing.s5),
               _label(context, 'SOURCE'),
               Text(
-                room.video.fromYouTube
-                    ? 'YouTube · libmpv'
-                    : 'Direct stream · libmpv',
+                '${room.video.fromYouTube ? 'YouTube' : 'Direct stream'} · $engine',
                 style: t.caption,
               ),
               const SizedBox(height: Spacing.s5),
@@ -165,11 +168,33 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _statLine(context, 'Quality preference', room.quality),
-                        _statLine(context, 'Source', 'libmpv (media_kit)'),
-                        _statLine(
-                          context,
-                          'Position',
-                          '${room.positionSec}s · ${_fmtSpeed(room.rate)}×',
+                        _statLine(context, 'Source', engine),
+                        ListenableBuilder(
+                          listenable: state.playbackProgress,
+                          builder: (context, _) {
+                            final stats = state.videoStats;
+                            return Column(
+                              children: [
+                                if (stats != null) ...[
+                                  _statLine(
+                                    context,
+                                    'Video',
+                                    '${stats.width} × ${stats.height}',
+                                  ),
+                                  _statLine(
+                                    context,
+                                    'Dropped frames',
+                                    '${stats.dropped}',
+                                  ),
+                                ],
+                                _statLine(
+                                  context,
+                                  'Position',
+                                  '${room.positionSec}s · ${_fmtSpeed(room.rate)}×',
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                     ),

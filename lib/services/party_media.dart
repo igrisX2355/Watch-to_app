@@ -183,6 +183,7 @@ class PartyMedia {
   }
   void stopVoice(){
     if(!_wanted)return;
+    _timer?.cancel();_timer=null;
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
     _retries = 0;
     _voiceEpoch++;_connecting=false;mic=false;_speaking=false;connected=false;_wanted=false;levels={};status='Voice off';

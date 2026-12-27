@@ -689,7 +689,10 @@ class _RoomScreenState extends State<RoomScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            _controls(context, state, room),
+            ListenableBuilder(
+              listenable: state.playbackProgress,
+              builder: (context, _) => _controls(context, state, room),
+            ),
           ],
         ),
       ),

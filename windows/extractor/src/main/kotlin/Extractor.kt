@@ -19,7 +19,7 @@ fun main() {
                 "resolve" -> {
                     val id = args["id"].asString
                     require(id.matches(Regex("[a-zA-Z0-9_-]{11}")))
-                    YtStreams.resolve(id, args["maxHeight"].asInt)
+                    YtStreams.resolve(id, args["maxHeight"].asInt, includeDash = false)
                 }
                 "invalidate" -> { YtStreams.invalidate(args["id"].asString); null }
                 else -> error("Unknown request")

@@ -35,10 +35,12 @@ class NativeCore {
       (player.platform as NativePlayer).command(['loadfile', url, 'replace']);
 
   static Future<void> initializeStreams(Player player) async {
-    final handle = await player.handle;
-    registerStreams(handle);
-    _handles[player] = handle;
-    _takeStatus(handle);
+    if (!Platform.isWindows) {
+      final handle = await player.handle;
+      registerStreams(handle);
+      _handles[player] = handle;
+      _takeStatus(handle);
+    }
     final native = player.platform as NativePlayer;
     await native.setProperty('video-sync', 'audio');
     await native.setProperty('framedrop', 'vo');
