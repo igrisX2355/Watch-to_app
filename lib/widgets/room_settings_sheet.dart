@@ -11,10 +11,13 @@ import 'panel_sheet.dart';
 import 'buttons.dart';
 import '../soul_night/themes.dart';
 
-Future<void> copyRoomCode(BuildContext context, String code) async {
+Future<void> copyRoomCode(BuildContext context, String code, {bool link = false}) async {
+  final text = link ? 'https://watchto.app/r/$code' : code;
   try {
-    await Clipboard.setData(ClipboardData(text: code));
-    if (context.mounted) showWtToast(context, 'Room code copied · $code');
+    await Clipboard.setData(ClipboardData(text: text));
+    if (context.mounted) {
+      showWtToast(context, link ? 'Invite link copied' : 'Room code copied');
+    }
   } on PlatformException {
     if (context.mounted) {
       showWtToast(context, 'Could not copy room code', icon: Icons.error_outline);
@@ -44,6 +47,7 @@ class _RoomSettingsSheet extends StatelessWidget {
     final room = state.activeRoom;
     if (room == null) return const SizedBox.shrink();
     final host = state.isHost;
+    final code = state.inviteCodeFor(room);
 
     return AnimatedBuilder(
       animation: state,
@@ -69,30 +73,33 @@ class _RoomSettingsSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: Spacing.s3),
-              _row(
-                context,
-                'Code',
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      room.code,
-                      style: t.mono.copyWith(
-                        color: p.accentStrong,
-                        letterSpacing: 2,
-                      ),
+              if (code != null)
+                _row(
+                  context,
+                  state.remote ? 'Code' : 'Local code',
+                  Flexible(
+                    flex: 3,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            code,
+                            style: t.mono.copyWith(color: p.accentStrong),
+                          ),
+                        ),
+                        const SizedBox(width: Spacing.s2),
+                        WtIconButton(
+                          icon: Icons.copy_rounded,
+                          tooltip: 'Copy code',
+                          size: WtSize.target,
+                          filled: false,
+                          onPressed: () => copyRoomCode(context, code),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: Spacing.s2),
-                    WtIconButton(
-                      icon: Icons.copy_rounded,
-                      tooltip: 'Copy code',
-                      size: WtSize.target,
-                      filled: false,
-                      onPressed: () => copyRoomCode(context, room.code),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
               const SizedBox(height: Spacing.s3),
               _row(
                 context,

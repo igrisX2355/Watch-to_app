@@ -116,7 +116,7 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _player(Room room) => CinemaPlayer(
     room: room,
     fullscreen: _fullscreen,
-    barrage: !context.soulNight && _barrage,
+    barrage: _barrage,
     onFullscreen: _toggleFullscreen,
     onBarrage: () => setState(() => _barrage = !_barrage),
     surface: RoomVideoSurface(
@@ -694,7 +694,8 @@ class _RoomScreenState extends State<RoomScreen> {
                                   : _hostChip(context, room),
                             ),
                           ),
-                          _codeChip(context, room),
+                          if (state.inviteCodeFor(room) case final code?)
+                            Flexible(child: _codeChip(context, room, code)),
                           IconButton(
                             tooltip: 'Fullscreen',
                             style: IconButton.styleFrom(
@@ -754,7 +755,7 @@ class _RoomScreenState extends State<RoomScreen> {
     );
   }
 
-  Widget _codeChip(BuildContext context, Room room) {
+  Widget _codeChip(BuildContext context, Room room, String code) {
     final t = context.type;
     return InkWell(
       borderRadius: BorderRadius.circular(Radii.pill),
@@ -771,9 +772,14 @@ class _RoomScreenState extends State<RoomScreen> {
           children: [
             const Icon(Icons.copy_rounded, size: 13, color: Colors.white70),
             const SizedBox(width: 5),
-            Text(
-              room.code,
-              style: t.mono.copyWith(color: Colors.white, letterSpacing: 1.5),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  code,
+                  style: t.mono.copyWith(color: Colors.white, letterSpacing: 1.5),
+                ),
+              ),
             ),
           ],
         ),
@@ -1391,25 +1397,74 @@ class _RoomScreenState extends State<RoomScreen> {
   );
 
   void _invite(BuildContext context, Room room) {
-    final state=AppScope.of(context);
-    if(state.remote){
-      showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(sheet)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        ListTile(
-          leading: const Icon(Icons.copy_rounded),
-          title: const Text('Copy room code'),
-          subtitle: Text(room.code),
-          onTap: () {
-            Navigator.pop(sheet);
-            copyRoomCode(context, room.code);
-          },
+    final state = AppScope.of(context);
+    final code = state.inviteCodeFor(room);
+    if (state.remote) {
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (code != null) ...[
+                  ListTile(
+                    leading: const Icon(Icons.copy_rounded),
+                    title: const Text('Copy room code'),
+                    subtitle: Text(code),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      unawaited(copyRoomCode(context, code));
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.link),
+                    title: const Text('Copy room link'),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      unawaited(copyRoomCode(context, code, link: true));
+                    },
+                  ),
+                ] else
+                  const ListTile(title: Text('Online room code unavailable')),
+                ListTile(
+                  leading: const Icon(Icons.people_alt_outlined),
+                  title: const Text('Friends & invites'),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    showFriends(context);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.headset_mic),
+                  title: const Text('Group voice'),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    showRoomPanel(context, VoicePanel(room: room));
+                  },
+                ),
+                if (state.isHost)
+                  ListTile(
+                    leading: const Icon(Icons.screen_share_outlined),
+                    title: const Text('Share screen'),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      startScreen(context, state);
+                    },
+                  ),
+              ],
+            ),
+          ),
         ),
-        ListTile(leading:const Icon(Icons.people_alt_outlined),title:const Text('Friends & invites'),onTap:(){Navigator.pop(sheet);showFriends(context);}),
-        ListTile(leading:const Icon(Icons.headset_mic),title:const Text('Group voice'),onTap:(){Navigator.pop(sheet);showRoomPanel(context,VoicePanel(room:room));}),
-        if(state.isHost)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
-      ])));
+      );
       return;
     }
-    copyRoomCode(context, room.code);
+    if (code != null) {
+      unawaited(copyRoomCode(context, code));
+    } else {
+      showWtToast(context, 'Start a watch party to invite friends.');
+    }
   }
 }
 

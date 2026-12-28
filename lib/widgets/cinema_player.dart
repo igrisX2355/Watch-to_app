@@ -106,12 +106,14 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
             fit: StackFit.expand,
             children: [
               IgnorePointer(child: widget.surface),
-              if (full && !context.soulNight && !state.solo && widget.barrage)
+              if (full && !state.solo && widget.barrage)
                 Positioned(
-                  top: 56,
+                  top: MediaQuery.paddingOf(context).top + 56,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(child: _FlyingChat(room: room)),
+                  child: IgnorePointer(
+                    child: RepaintBoundary(child: _FlyingChat(room: room)),
+                  ),
                 ),
               IgnorePointer(
                 ignoring: !_visible,
@@ -218,17 +220,15 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                         ),
                                       ),
                                       if (full && !state.solo) ...[
-                                        if (!context.soulNight)
-                                          _Control(
-                                            widget.barrage
-                                                ? 'Hide flying chat'
-                                                : 'Show flying chat',
-                                            widget.barrage
-                                                ? Icons.speaker_notes_rounded
-                                                : Icons
-                                                      .speaker_notes_off_rounded,
-                                            widget.onBarrage,
-                                          ),
+                                        _Control(
+                                          widget.barrage
+                                              ? 'Hide flying chat'
+                                              : 'Show flying chat',
+                                          widget.barrage
+                                              ? Icons.speaker_notes_rounded
+                                              : Icons.speaker_notes_off_rounded,
+                                          widget.onBarrage,
+                                        ),
                                         _Control(
                                           'Reactions',
                                           Icons.add_reaction_outlined,
@@ -459,68 +459,124 @@ class _FlyingChat extends StatefulWidget {
 }
 
 class _FlyingChatState extends State<_FlyingChat> {
-  late int _seen = widget.room.messages.length;
+  static const _displayTime = Duration(seconds: 5);
+  static const _historyWindow = 130;
+  final _seen = <String>{};
   final _pending = Queue<ChatMessage>();
+  Timer? _timer;
+
+  bool _isPending(ChatMessage message) => message.id.startsWith('pending-');
+
+  String _messageId(ChatMessage message) => _isPending(message)
+      ? message.id.substring('pending-'.length)
+      : message.id;
+
+  Iterable<ChatMessage> get _recent {
+    final messages = widget.room.messages;
+    return messages.length > _historyWindow
+        ? messages.skip(messages.length - _historyWindow)
+        : messages;
+  }
 
   @override
   void initState() {
     super.initState();
-    _seen = widget.room.messages.length;
+    _seen.addAll(_recent.map(_messageId));
   }
 
   @override
   void didUpdateWidget(_FlyingChat oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final messages = widget.room.messages;
-    if (oldWidget.room != widget.room || messages.length < _seen) {
+    if (oldWidget.room != widget.room) {
+      _timer?.cancel();
+      _timer = null;
       _pending.clear();
-      _seen = messages.length;
+      _seen
+        ..clear()
+        ..addAll(_recent.map(_messageId));
+      return;
     }
-    while (_seen < messages.length) {
-      final message = messages[_seen++];
-      if (message.showBarrage && !message.isSystem && _pending.length < 6) {
+    final recent = _recent.toList();
+    if (_pending.any(_isPending)) {
+      final retained = recent.map(_messageId).toSet();
+      final current = _pending.first;
+      _pending.removeWhere(
+        (message) =>
+            _isPending(message) && !retained.contains(_messageId(message)),
+      );
+      if (_pending.isEmpty || _pending.first != current) {
+        _timer?.cancel();
+        _timer = null;
+      }
+    }
+    for (final message in recent) {
+      if (_seen.add(_messageId(message)) &&
+          message.showBarrage &&
+          !message.isSystem &&
+          _pending.length < 6) {
         _pending.add(message);
       }
     }
+    while (_seen.length > _historyWindow * 2) {
+      _seen.remove(_seen.first);
+    }
+    _scheduleNext();
+  }
+
+  void _scheduleNext() {
+    if (_timer != null || _pending.isEmpty) return;
+    _timer = Timer(_displayTime, () {
+      _timer = null;
+      setState(() => _pending.removeFirst());
+      _scheduleNext();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     if (_pending.isEmpty) return const SizedBox.shrink();
     final message = _pending.first;
-    final still = context.reduceMotion;
+    final still =
+        context.reduceMotion || (context.soulNight && !context.animateSouls);
+    final notification = Center(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black54,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Text(
+            '${message.authorName}  ·  ${message.text}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: message.isOwn ? const Color(0xffffce82) : Colors.white,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (still) return notification;
     return ClipRect(
       child: TweenAnimationBuilder<double>(
         key: ObjectKey(message),
         tween: Tween(begin: 0, end: 1),
-        duration: const Duration(seconds: 5),
-        onEnd: () => setState(() => _pending.removeFirst()),
+        duration: _displayTime,
         builder: (context, progress, child) => FractionalTranslation(
-          translation: Offset(still ? 0 : 1 - 2 * progress, 0),
+          translation: Offset(1 - 2 * progress, 0),
           child: child,
         ),
-        child: Center(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Colors.white24),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Text(
-                '${message.authorName}  ·  ${message.text}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: message.isOwn ? const Color(0xffffce82) : Colors.white,
-                ),
-              ),
-            ),
-          ),
-        ),
+        child: notification,
       ),
     );
   }

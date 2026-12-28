@@ -22,6 +22,7 @@ class _ChatFixture extends FrameworkClient {
     String roomId, {
     String? messageId,
     required String emoji,
+    bool active = true,
   }) async {
     if (rejectReaction) throw StateError('Rejected');
   }

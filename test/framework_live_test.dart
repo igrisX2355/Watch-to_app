@@ -16,7 +16,7 @@ Future<void> until(bool Function() ready,String label)async{
 }
 
 void main(){
-  final binary=File('framework/target/debug/watchto-social-framework');
+  final binary=File(Platform.environment['WATCHTO_SERVER_BIN'] ?? 'framework/target/debug/watchto-social-framework');
   test('Flutter room state talks to Rust with two guests',()async{
     SharedPreferences.setMockInitialValues({});
     final root=await Directory.systemTemp.createTemp('watchto-live');
@@ -46,16 +46,28 @@ void main(){
     expect(room.playing, isTrue);
     host.togglePlayback();
     await until(()=>host.connection==ConnectionStatus.connected,'host socket');
+    expect(room.code, matches(RegExp(r'^[A-Fa-f0-9]{16}$')));
+    expect(await guest.resolveCode('NGM6AJ'), isNull);
+    expect(await guest.resolveCode('https://other.example/r/${room.code}'), isNull);
+    expect((await guest.resolveCode(room.code.toLowerCase()))?.id, room.id);
     final preview=await guest.resolveCode('https://watchto.app/r/${room.code}');
     expect((await host.api.roster(room.id))['members'],hasLength(1));
     final joined=await guest.confirmJoin(preview!);guest.openRoom(joined);
     await until(()=>room.participants.length==2 && joined.participants.length==2,'rosters');
+    await until(()=>guest.connection==ConnectionStatus.connected,'guest socket');
+    await guest.api.reportHealth(joined.id, 'ready');
     expect(joined.host?.name,'Nova');expect(guest.self?.avatarSeed,'orbit2');
     expect((await guest.api.relay(room.id))['port'],greaterThan(0));
     host.sendMessage('Hello 🎉');
     await until(()=>joined.messages.any((item)=>item.text=='Hello 🎉'),'chat');
     final original=joined.messages.firstWhere((item)=>item.text=='Hello 🎉');
+    expect(original.showBarrage, isTrue);
     await guest.toggleReaction(original,'🔥');
+    expect(guest.reactionFailed, isFalse);
+    final sent = room.messages.firstWhere((item) => item.id == original.id);
+    await until(() => sent.reactions.containsKey('🔥'), 'reaction after joining');
+    await guest.toggleReaction(original, '🔥');
+    await until(() => !sent.reactions.containsKey('🔥'), 'reaction removal');
     guest.sendMessage('Nice',replyTo:original);
     await until(()=>room.messages.any((item)=>item.replyTo?.id==original.id),'reply');
     expect(room.messages.where((item)=>item.id==original.id),hasLength(1));

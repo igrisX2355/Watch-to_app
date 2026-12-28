@@ -304,10 +304,14 @@ class FrameworkClient {
     return PlaybackState.fromJson(json);
   }
 
+  ({String room, int generation})? _roomSession;
+
   Future<void> reportHealth(String roomId, String state) => _send(
     'POST',
     '/api/rooms/$roomId/player-health',
-    body: state,
+    body: _roomSession?.room == roomId
+        ? {'state': state, 'media_generation': _roomSession!.generation}
+        : state,
     json: true,
     expect: 204,
   );
@@ -341,10 +345,18 @@ class FrameworkClient {
     String roomId, {
     String? messageId,
     required String emoji,
+    bool active = true,
   }) => _send(
     'POST',
     '/api/rooms/$roomId/reactions',
-    body: {'emoji': emoji, 'message_id': messageId},
+    body: {
+      'emoji': emoji,
+      'message_id': messageId,
+      if (_roomSession?.room == roomId) ...{
+        'active': active,
+        'command_id': newMessageId(),
+      },
+    },
     json: true,
     expect: 204,
   );
@@ -388,16 +400,37 @@ class FrameworkClient {
       _send('DELETE', '/api/usage/foreground', expect: 204);
 
   Stream<Map<String, dynamic>> watchRoom(String roomId) async* {
+    const protocol = 'watchto.sync.v2';
     final channel = IOWebSocketChannel.connect(
       eventsUri(roomId),
+      protocols: const [protocol],
       headers: {'Authorization': 'Bearer $_token'},
       pingInterval: const Duration(seconds: 10),
       connectTimeout: const Duration(seconds: 8),
     );
     try {
       await channel.ready;
-      yield {'type':'connected'};
-      yield* channel.stream.map((raw) => jsonDecode(raw as String) as Map<String,dynamic>);
+      final versioned = channel.protocol == protocol;
+      if (versioned) {
+        channel.sink.add(jsonEncode({'type': 'resume'}));
+      } else {
+        _roomSession = null;
+        yield {'type': 'connected'};
+      }
+      await for (final raw in channel.stream) {
+        final event = jsonDecode(raw as String) as Map<String, dynamic>;
+        if (versioned) {
+          final snapshot = switch (event['type']) {
+            'connected' => event['playback'],
+            'playback' => event['data'],
+            _ => null,
+          };
+          if (snapshot case {'media_generation': int generation}) {
+            _roomSession = (room: roomId, generation: generation);
+          }
+        }
+        yield event;
+      }
     } finally { await channel.sink.close(); }
   }
 

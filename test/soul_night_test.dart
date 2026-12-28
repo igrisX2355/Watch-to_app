@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/app.dart';
+import 'package:watchto/models/models.dart';
 import 'package:watchto/screens/room_screen.dart';
 import 'package:watchto/services/framework_client.dart';
 import 'package:watchto/services/mock_service.dart';
@@ -78,7 +79,19 @@ void main() {
     final state = AppState(client: client)
       ..setDisplayName('Meera', avatar: 'orbit2');
     addTearDown(state.dispose);
-    state.openRoom(MockService().featuredRoom()..playing = false);
+    final featured = MockService().featuredRoom()..playing = false;
+    state.openRoom(
+      client == null
+          ? featured
+          : Room(
+              id: featured.id,
+              name: featured.name,
+              code: '1a2b3c4d5e6f7890',
+              hostId: featured.hostId,
+              video: featured.video,
+              participants: featured.participants,
+            ),
+    );
     await tester.pumpWidget(
       RepaintBoundary(
         key: frame,
@@ -164,13 +177,16 @@ void main() {
 
   for (final remote in [false, true]) {
     testWidgets(
-      '${remote ? 'Remote' : 'Local'} invitations copy only the room code',
+      '${remote ? 'Remote' : 'Local'} invitations copy the full room code',
       (tester) async {
         final state = await room(
           tester,
           client: remote ? _InviteClient() : null,
         );
-        final code = state.activeRoom!.code;
+        final code = state.activeRoom!.code.toUpperCase();
+        if (remote) {
+          expect(state.inviteCodeFor(MockService().featuredRoom()), isNull);
+        }
         final copied = <String>[];
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           SystemChannels.platform,
@@ -188,7 +204,13 @@ void main() {
         }
         await settle(tester);
         expect(copied, [code]);
-        if (!remote) {
+        if (remote) {
+          await tester.tap(find.byTooltip('Invite'));
+          await settle(tester);
+          await tester.tap(find.text('Copy room link'));
+          await settle(tester);
+          expect(copied, [code, 'https://watchto.app/r/$code']);
+        } else {
           await tester.tap(find.byTooltip('More'));
           await settle(tester);
           await tester.tap(find.text('Room settings'));
@@ -202,7 +224,7 @@ void main() {
     );
   }
 
-  testWidgets('celebrations stay in chat and fullscreen discards all effects', (
+  testWidgets('celebrations stay in chat while fullscreen allows barrage', (
     tester,
   ) async {
     final state = await room(tester);
@@ -227,7 +249,7 @@ void main() {
     expect(pip, findsNothing);
     expect(find.byType(NightSky), findsNothing);
     expect(find.byType(Momo), findsNothing);
-    expect(find.byTooltip('Show flying chat'), findsNothing);
+    expect(find.byTooltip('Hide flying chat'), findsOneWidget);
     state.sendMessage('💜');
     await settle(tester);
     await shot(tester, 'fullscreen');
@@ -237,6 +259,58 @@ void main() {
     expect(pip, findsNothing);
     await tester.pump(const Duration(seconds: 2));
     expect(pip, findsNothing);
+  });
+
+  testWidgets('Soul Night barrage handles full history and confirmations', (
+    tester,
+  ) async {
+    final state = await room(tester, reduced: true);
+    final messages = state.activeRoom!.messages;
+    ChatMessage message(String id, String text) => ChatMessage(
+      id: id,
+      authorId: 'peer',
+      authorName: 'Peer',
+      avatarSeed: 'orbit2',
+      text: text,
+      time: DateTime(2026),
+      showBarrage: true,
+    );
+    messages
+      ..clear()
+      ..addAll(
+        List.generate(130, (index) => message('old-$index', 'Old $index')),
+      );
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pump();
+    expect(find.text('Peer  ·  Old 129'), findsNothing);
+    messages
+      ..removeAt(0)
+      ..add(message('pending-fresh', 'New message 🎉'));
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Peer  ·  New message 🎉'), findsOneWidget);
+    messages.last = message('fresh', 'New message 🎉');
+    state.notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Peer  ·  New message 🎉'), findsNothing);
+    messages.add(message('pending-failed', 'Failed message'));
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Peer  ·  Failed message'), findsOneWidget);
+    messages.last = message('peer', 'Incoming message');
+    state.notifyListeners();
+    await tester.pump();
+    expect(find.text('Peer  ·  Failed message'), findsNothing);
+    expect(find.text('Peer  ·  Incoming message'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide flying chat'));
+    await tester.pump();
+    expect(find.text('Peer  ·  Incoming message'), findsNothing);
+    await tester.tap(find.byTooltip('Exit fullscreen'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pump();
+    expect(find.byTooltip('Show flying chat'), findsOneWidget);
   });
 
   testWidgets(
