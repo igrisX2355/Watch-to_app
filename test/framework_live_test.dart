@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/services/framework_client.dart';
@@ -18,7 +19,9 @@ Future<void> until(bool Function() ready,String label)async{
 
 void main(){
   final binary=File(Platform.environment['WATCHTO_SERVER_BIN'] ?? 'framework/target/debug/watchto-social-framework');
-  test('Flutter room state talks to Rust with two guests',()async{
+  test('Windows code, link and friend invites join a live Rust room',()async{
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     SharedPreferences.setMockInitialValues({});
     final root=await Directory.systemTemp.createTemp('watchto-live');
     final process=await Process.start(binary.absolute.path,[],environment:{'WATCHTO_FRAMEWORK_ADDR':'127.0.0.1:0','WATCHTO_DATA_DIR':root.path,'WATCHTO_VOICE_ADDR':'127.0.0.1:0'});
@@ -47,8 +50,38 @@ void main(){
     expect(room.playing, isTrue);
     host.togglePlayback();
     await until(()=>host.connection==ConnectionStatus.connected,'host socket');
+    expect((await guest.resolveCode(room.code.toLowerCase()))?.id, room.id);
+    expect(await guest.resolveCode('not-a-room'), isNull);
+    expect(await guest.resolveCode('https://unrelated.example/r/${room.code}'), isNull);
+    expect(await guest.resolveCode('0000000000000000'), isNull);
     final preview=await guest.resolveCode('https://watchto.app/r/${room.code}');
     expect((await host.api.roster(room.id))['members'],hasLength(1));
+    final invited = AppState(client: FrameworkClient(baseUrl: url));
+    addTearDown(invited.dispose);
+    invited.setDisplayName('Orion', avatar: 'orbit3');
+    await until(() => invited.identity != null, 'invited identity');
+    final friendship = await host.api.requestFriend(invited.identity!.friendCode);
+    await invited.api.resolveFriend(friendship.id, 'accepted');
+    await host.api.inviteFriend(room.id, invited.identity!.id);
+    await invited.refreshNotifications();
+    expect(invited.notifications, 1);
+    final feed = await invited.api.notifications();
+    final invite = (feed['room_invites'] as List).single as Map;
+    expect(invite['room_id'], room.id);
+    final inviteId = invite['id'] as String;
+    Matcher rejected(int status) => throwsA(
+      isA<ApiException>().having((error) => error.status, 'status', status),
+    );
+    await expectLater(host.api.acceptInvite(inviteId), rejected(403));
+    final admitted = await invited.admitted(await invited.api.acceptInvite(inviteId));
+    expect(admitted.id, room.id);
+    expect(admitted.video.id, room.video.id);
+    await expectLater(invited.api.acceptInvite(inviteId), rejected(404));
+    await invited.refreshNotifications();
+    expect(invited.notifications, 0);
+    expect((await host.api.roster(room.id))['members'], hasLength(2));
+    await invited.api.leaveRoom(room.id);
+    await until(() => room.participants.length == 1, 'invitee left');
     final joined=await guest.confirmJoin(preview!);guest.openRoom(joined);
     await until(()=>room.participants.length==2 && joined.participants.length==2,'rosters');
     expect(joined.host?.name,'Nova');expect(guest.self?.avatarSeed,'orbit2');

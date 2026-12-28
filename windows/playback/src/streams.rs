@@ -1,7 +1,12 @@
-use crate::{catalog, client, network, read, Result};
+use crate::{catalog, client, extractor, network, read, Result};
 use reqwest::Url;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::OnceCell;
 
 pub(crate) fn media(value: &str, playlist: bool) -> Option<&str> {
     if value
@@ -37,22 +42,33 @@ fn class(width: u64, height: u64) -> u64 {
         .min_by_key(|step| edge.abs_diff(*step))
         .unwrap_or(edge)
 }
-struct Format<'a> {
-    url: &'a str,
-    audio: Option<&'a str>,
+#[derive(Clone)]
+struct Format {
+    url: String,
+    audio: Option<String>,
+    hls: bool,
     edge: u64,
     fps: f64,
-    codec: &'a str,
+    codec: String,
     bitrate: u64,
     sdr: bool,
 }
-fn select(formats: Vec<Format>, height: u64, hls: bool) -> Result<Value> {
-    let heights: BTreeSet<_> = formats.iter().map(|item| item.edge).collect();
+fn select(formats: &[Format], height: u64, method: &str) -> Result<Value> {
+    let heights: BTreeSet<_> = formats
+        .iter()
+        .map(|item| item.edge)
+        .filter(|height| *height > 0)
+        .collect();
+    let preferred = match method {
+        "resolveHls" => Some(true),
+        "resolveTracks" => Some(false),
+        _ => None,
+    };
     let best = formats
         .iter()
-        .filter(|item| height == 0 || item.edge <= height)
+        .filter(|item| height == 0 || (1..=height).contains(&item.edge))
         .max_by_key(|item| {
-            let codec = item.codec;
+            let codec = &item.codec;
             let rank = if codec.contains("vp9") || codec.contains("vp09") {
                 2
             } else if codec.contains("avc") {
@@ -65,22 +81,39 @@ fn select(formats: Vec<Format>, height: u64, hls: bool) -> Result<Value> {
                 && !codec.contains("vp09.02")
                 && !(codec.contains("av01") && codec.contains(".10"));
             (
+                height != 0 && item.edge == height,
+                preferred == Some(item.hls),
                 item.edge,
                 sdr,
                 (item.fps * 1000.).round() as u64,
+                !item.hls,
                 rank,
                 item.bitrate,
             )
         })
-        .or_else(|| formats.iter().min_by_key(|item| item.edge))
-        .ok_or("NO_FORMAT")?;
+        .or_else(|| {
+            formats
+                .iter()
+                .filter(|item| item.edge > 0)
+                .min_by_key(|item| item.edge)
+        })
+        .ok_or(if formats.is_empty() {
+            "NO_FORMAT"
+        } else {
+            "QUALITY_UNAVAILABLE"
+        })?;
     let qualities: Vec<_> = std::iter::once("Auto".to_string())
         .chain(heights.iter().rev().map(|edge| format!("{edge}p")))
         .collect();
-    let mut data = json!({"streamUrl":best.url,"quality":format!("{}p",best.edge),"qualities":qualities,"fps":best.fps});
-    if hls {
+    let quality = if best.edge == 0 {
+        "Auto".to_owned()
+    } else {
+        format!("{}p", best.edge)
+    };
+    let mut data = json!({"streamUrl":best.url,"quality":quality,"qualities":qualities,"fps":best.fps,"bitrate":best.bitrate});
+    if best.hls {
         let mut master = String::from("#EXTM3U\n");
-        if let Some(audio) = best.audio {
+        if let Some(audio) = &best.audio {
             master.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{audio}\"\n"));
             data["hlsAudio"] = json!(audio);
         }
@@ -100,58 +133,111 @@ fn select(formats: Vec<Format>, height: u64, hls: bool) -> Result<Value> {
     }
     Ok(data)
 }
-fn tracks(streams: &Value, height: u64) -> Result<Value> {
-    let adaptive = streams["adaptiveFormats"].as_array().into_iter().flatten();
-    let audio = adaptive
+fn eligible(item: &Value) -> bool {
+    item["has_drm"].is_null() || item["has_drm"] == false
+}
+
+fn bitrate(item: &Value) -> u64 {
+    (item["tbr"].as_f64().unwrap_or_default() * 1000.) as u64
+}
+
+fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
+    let direct = formats.iter().filter_map(|item| {
+        if !eligible(item) || item["protocol"] != "https" {
+            return None;
+        }
+        let url = media(item["url"].as_str()?, false)?;
+        if lifetime(url, now) == Some(0) {
+            return None;
+        }
+        Some((
+            item,
+            url,
+            item["vcodec"].as_str()?,
+            item["acodec"].as_str()?,
+        ))
+    });
+    let audio = direct
         .clone()
-        .filter(|item| {
-            item["mimeType"]
-                .as_str()
-                .is_some_and(|mime| mime.starts_with("audio/"))
-        })
-        .filter_map(|item| Some((item, media(item["url"].as_str()?, false)?)))
-        .max_by_key(|(item, _)| {
+        .filter(|(_, _, video, audio)| *video == "none" && *audio != "none")
+        .max_by_key(|(item, _, _, codec)| {
             (
-                item["audioTrack"]["audioIsDefault"] == true,
-                item["mimeType"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("opus"),
-                item["bitrate"].as_u64(),
+                item["language_preference"].as_i64().unwrap_or_default() >= 0,
+                codec.contains("opus"),
+                bitrate(item),
             )
         })
-        .map(|(_, url)| url);
-    let formats = adaptive
-        .map(|item| (item, true))
-        .chain(
-            streams["formats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| (item, false)),
-        )
-        .filter_map(|(item, split)| {
-            let codec = item["mimeType"].as_str()?;
+        .map(|(item, url, _, _)| (url, bitrate(item)));
+    direct
+        .filter_map(|(item, url, codec, sound)| {
             let resolution = item["height"].as_u64()?;
-            if !codec.starts_with("video/") || resolution == 0 || split && audio.is_none() {
+            if codec == "none" || resolution == 0 {
                 return None;
             }
+            let paired = if sound == "none" { Some(audio?) } else { None };
             Some(Format {
-                url: media(item["url"].as_str()?, false)?,
-                audio: if split { audio } else { None },
+                url: url.to_owned(),
+                audio: paired.map(|(url, _)| url.to_owned()),
+                hls: false,
                 edge: class(item["width"].as_u64().unwrap_or_default(), resolution),
-                fps: item["fps"].as_f64().unwrap_or_default(),
-                codec,
-                bitrate: item["bitrate"].as_u64().unwrap_or_default(),
-                sdr: !item["qualityLabel"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("HDR"),
+                fps: item["fps"]
+                    .as_f64()
+                    .or_else(|| {
+                        item["format_note"]
+                            .as_str()?
+                            .split_once('p')?
+                            .1
+                            .split_whitespace()
+                            .next()?
+                            .parse()
+                            .ok()
+                    })
+                    .filter(|fps| fps.is_finite() && *fps > 0.)
+                    .unwrap_or_default(),
+                codec: codec.to_owned(),
+                bitrate: bitrate(item).saturating_add(paired.map_or(0, |(_, rate)| rate)),
+                sdr: matches!(item["dynamic_range"].as_str(), None | Some("SDR")),
             })
         })
-        .collect();
-    select(formats, height, false)
+        .take(256)
+        .collect()
 }
+
+fn master_url(formats: &[Value], now: u64) -> Option<&str> {
+    formats
+        .iter()
+        .filter(|item| {
+            eligible(item) && matches!(item["protocol"].as_str(), Some("m3u8" | "m3u8_native"))
+        })
+        .filter_map(|item| media(item["manifest_url"].as_str()?, true))
+        .find(|url| lifetime(url, now) != Some(0))
+}
+
+fn direct_covers_hls(direct: &[Format], listed: &[Value]) -> bool {
+    let mut found = false;
+    for item in listed.iter().filter(|item| {
+        eligible(item)
+            && matches!(item["protocol"].as_str(), Some("m3u8" | "m3u8_native"))
+            && item["vcodec"] != "none"
+    }) {
+        let Some(height) = item["height"].as_u64().filter(|height| *height > 0) else {
+            return false;
+        };
+        let Some(fps) = item["fps"].as_f64().filter(|fps| *fps > 0.) else {
+            return false;
+        };
+        let edge = class(item["width"].as_u64().unwrap_or_default(), height);
+        if !direct
+            .iter()
+            .any(|track| track.edge == edge && track.sdr && track.fps >= fps)
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 fn attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let mut rest = line.split_once(':')?.1;
     while let Some((name, raw)) = rest.split_once('=') {
@@ -161,14 +247,21 @@ fn attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         } else {
             raw.split_once(',').unwrap_or((raw, ""))
         };
-        if name == key {
+        if name.trim() == key {
             return Some(value);
         }
         rest = tail;
     }
     None
 }
-fn playlist(text: &str, height: u64) -> Result<Value> {
+fn playlist(text: &str, origin: &Url) -> Result<Vec<Format>> {
+    let resolve = |uri: &str| {
+        if uri.is_empty() || uri.starts_with('#') || uri.contains(['\\', '"']) {
+            return None;
+        }
+        let url = origin.join(uri).ok()?;
+        media(url.as_str(), true).map(str::to_owned)
+    };
     let lines: Vec<_> = text
         .lines()
         .map(str::trim)
@@ -188,125 +281,328 @@ fn playlist(text: &str, height: u64) -> Result<Value> {
         if !line.starts_with("#EXT-X-MEDIA:") || attr(line, "TYPE") != Some("AUDIO") {
             continue;
         }
-        if let (Some(group), Some(url)) = (
-            attr(line, "GROUP-ID"),
-            attr(line, "URI").and_then(|uri| media(uri, true)),
-        ) {
-            let priority = (
-                attr(line, "DEFAULT") == Some("YES"),
-                line.contains("original"),
-            );
-            let entry = groups.entry(group).or_insert((priority, url));
+        if let (Some(group), Some(url)) =
+            (attr(line, "GROUP-ID"), attr(line, "URI").and_then(resolve))
+        {
+            let original = line.contains("acont=original")
+                || line.contains("acont%3Doriginal")
+                || attr(line, "NAME").is_some_and(|name| name.to_lowercase().contains("original"));
+            let priority = (original, attr(line, "DEFAULT") == Some("YES"));
+            let entry = groups
+                .entry(group)
+                .or_insert_with(|| (priority, url.clone()));
             if priority > entry.0 {
                 *entry = (priority, url)
             }
         }
     }
-    let formats = lines
+    let formats: Vec<_> = lines
         .windows(2)
         .filter_map(|pair| {
             let line = pair[0];
             if !line.starts_with("#EXT-X-STREAM-INF:") {
                 return None;
             }
-            let (width, resolution) = attr(line, "RESOLUTION")?.split_once('x')?;
+            let edge = match attr(line, "RESOLUTION") {
+                Some(value) => {
+                    let (width, resolution) = value.split_once('x')?;
+                    class(width.parse().ok()?, resolution.parse().ok()?)
+                }
+                None => 0,
+            };
             let audio = match attr(line, "AUDIO") {
-                Some(group) => Some(groups.get(group)?.1),
+                Some(group) => Some(groups.get(group)?.1.clone()),
                 None => None,
             };
             Some(Format {
-                url: media(pair[1], true)?,
+                url: resolve(pair[1])?,
                 audio,
-                edge: class(width.parse().ok()?, resolution.parse().ok()?),
+                hls: true,
+                edge,
                 fps: attr(line, "FRAME-RATE")
-                    .and_then(|fps| fps.parse().ok())
+                    .and_then(|fps| fps.parse::<f64>().ok())
+                    .filter(|fps| fps.is_finite() && *fps > 0.)
                     .unwrap_or_default(),
-                codec: attr(line, "CODECS").unwrap_or_default(),
-                bitrate: attr(line, "BANDWIDTH")?.parse().ok()?,
+                codec: attr(line, "CODECS").unwrap_or_default().to_owned(),
+                bitrate: attr(line, "BANDWIDTH")
+                    .or_else(|| attr(line, "AVERAGE-BANDWIDTH"))
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default(),
                 sdr: !matches!(attr(line, "VIDEO-RANGE"), Some("PQ" | "HLG")),
             })
         })
+        .take(256)
         .collect();
-    select(formats, height, true)
-}
-async fn inventory(response: &Value, id: &str, height: u64, method: &str) -> Result<Value> {
-    match response["playabilityStatus"]["status"].as_str() {
-        Some("OK") => (),
-        Some("LOGIN_REQUIRED" | "AGE_CHECK_REQUIRED") => return Err("LOGIN_REQUIRED"),
-        Some(_) => return Err("UNAVAILABLE"),
-        None => return Err("INVALID_RESPONSE"),
+    if formats.is_empty() {
+        return Err("NO_VARIANT");
     }
-    let details = &response["videoDetails"];
-    if details["videoId"] != id {
+    Ok(formats)
+}
+struct Inventory {
+    formats: Vec<Format>,
+    deferred_master: Option<String>,
+    metadata: Value,
+    expires: Instant,
+}
+
+fn lifetime(url: &str, now: u64) -> Option<u64> {
+    let url = Url::parse(url).ok()?;
+    let expiry = url
+        .query_pairs()
+        .find(|(key, _)| key == "expire")
+        .and_then(|(_, value)| value.parse::<u64>().ok())
+        .or_else(|| {
+            url.path()
+                .split_once("/expire/")?
+                .1
+                .split('/')
+                .next()?
+                .parse()
+                .ok()
+        })?;
+    Some(expiry.saturating_sub(now))
+}
+
+async fn manifest(url: &str) -> Result<Vec<Format>> {
+    let origin =
+        Url::parse(media(url, true).ok_or("INVALID_MANIFEST")?).map_err(|_| "INVALID_MANIFEST")?;
+    let bytes = read(
+        client()?
+            .get(origin.clone())
+            .send()
+            .await
+            .map_err(network)?,
+        2_000_000,
+    )
+    .await?;
+    playlist(
+        std::str::from_utf8(&bytes).map_err(|_| "INVALID_MANIFEST")?,
+        &origin,
+    )
+}
+
+fn merge(mut direct: Vec<Format>, hls: Result<Vec<Format>>) -> Result<Vec<Format>> {
+    match hls {
+        Ok(variants) => direct.extend(variants),
+        Err(reason @ ("LOGIN_REQUIRED" | "UNAVAILABLE" | "RATE_LIMITED")) => return Err(reason),
+        Err(reason) if direct.is_empty() => return Err(reason),
+        Err(_) => (),
+    }
+    Ok(direct)
+}
+
+async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
+    if response["id"] != id || response["entries"].is_array() {
         return Err("INVALID_RESPONSE");
     }
-    let live = details["isLive"] == true;
-    let streams = &response["streamingData"];
-    let mut data = if method == "resolveHls" || live {
-        Err("NO_FORMAT")
-    } else {
-        tracks(streams, height)
-    };
-    if method != "resolveTracks"
-        && (data.is_err()
-            || height != 0
-                && data
-                    .as_ref()
-                    .is_ok_and(|item| item["quality"] != format!("{height}p")))
-    {
-        if let Some(url) = streams["hlsManifestUrl"]
-            .as_str()
-            .and_then(|uri| media(uri, true))
-        {
-            let bytes = read(client()?.get(url).send().await.map_err(network)?, 2_000_000).await?;
-            data = playlist(
-                std::str::from_utf8(&bytes).map_err(|_| "INVALID_RESPONSE")?,
-                height,
-            );
+    match response["availability"].as_str() {
+        Some("public" | "unlisted") => (),
+        Some("private" | "premium_only" | "subscriber_only" | "needs_auth") => {
+            return Err("LOGIN_REQUIRED")
         }
+        _ => return Err("UNAVAILABLE"),
     }
-    let mut data = data?;
-    data["id"] = json!(id);
-    data["title"] = json!(details["title"].as_str().unwrap_or(id));
-    data["channel"] = json!(details["author"].as_str().unwrap_or("YouTube"));
-    data["durationSec"] = json!(details["lengthSeconds"]
-        .as_str()
-        .and_then(|seconds| seconds.parse::<u64>().ok())
-        .unwrap_or_default());
-    data["thumbnail"] = json!(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
-    data["isLive"] = json!(live);
-    data["fromYoutube"] = json!(true);
-    Ok(data)
+    let live = response["is_live"] == true;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "RUNTIME")?
+        .as_secs();
+    let listed = response["formats"].as_array().ok_or("INVALID_RESPONSE")?;
+    let direct = if live {
+        Vec::new()
+    } else {
+        tracks(listed, now)
+    };
+    let master = master_url(listed, now);
+    let deferred = master.is_some() && !direct.is_empty() && direct_covers_hls(&direct, listed);
+    let variants = if deferred {
+        Ok(Vec::new())
+    } else if let Some(url) = master {
+        if direct.is_empty() {
+            manifest(url).await
+        } else {
+            tokio::time::timeout(Duration::from_millis(1200), manifest(url))
+                .await
+                .unwrap_or(Err("TIMEOUT"))
+        }
+    } else if live {
+        Err("NO_LIVE_MANIFEST")
+    } else {
+        Err("NO_FORMAT")
+    };
+    let partial = matches!(variants, Err("TIMEOUT" | "NETWORK"));
+    let mut formats = merge(direct, variants)?;
+    let deferred_master = master.filter(|_| deferred || partial).map(str::to_owned);
+    let mut remaining = deferred_master
+        .as_deref()
+        .and_then(|url| lifetime(url, now))
+        .unwrap_or(120);
+    formats.retain(|item| {
+        let valid_for = std::iter::once(&item.url)
+            .chain(item.audio.iter())
+            .filter_map(|url| lifetime(url, now))
+            .fold(120, u64::min);
+        if valid_for == 0 {
+            return false;
+        }
+        remaining = remaining.min(valid_for);
+        true
+    });
+    if formats.is_empty() {
+        return Err("EXPIRED");
+    }
+    let expires = Instant::now()
+        + Duration::from_secs(remaining.saturating_sub(30).min(if live || partial {
+            5
+        } else {
+            90
+        }));
+    let metadata = json!({
+        "id": id, "title": response["title"].as_str().unwrap_or(id),
+        "channel": response["channel"].as_str().or_else(|| response["uploader"].as_str()).unwrap_or("YouTube"),
+        "durationSec": response["duration"].as_f64().unwrap_or_default() as u64,
+        "thumbnail": format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+        "isLive": live, "fromYoutube": true,
+    });
+    Ok(Inventory {
+        formats,
+        deferred_master,
+        metadata,
+        expires,
+    })
 }
+
+async fn acquire(id: &str) -> Result<Inventory> {
+    let response = extractor::lookup(id).await?;
+    inventory(&response, id).await
+}
+
+type Slot = Arc<OnceCell<Result<Inventory>>>;
+static CACHE: Mutex<VecDeque<(String, Slot)>> = Mutex::new(VecDeque::new());
+
+fn lookup(id: &str, invalidate: bool) -> Result<Slot> {
+    let mut cache = CACHE.lock().map_err(|_| "RUNTIME")?;
+    cache.retain(|(key, entry)| {
+        !(invalidate && key == id)
+            && entry.get().is_none_or(|result| {
+                result
+                    .as_ref()
+                    .is_ok_and(|item| item.expires > Instant::now())
+            })
+    });
+    let slot = cache
+        .iter()
+        .position(|(key, _)| key == id)
+        .and_then(|index| cache.remove(index))
+        .map(|(_, entry)| entry)
+        .unwrap_or_default();
+    if !invalidate {
+        if cache.len() >= 12 {
+            cache.pop_front();
+        }
+        cache.push_back((id.to_owned(), slot.clone()));
+    }
+    Ok(slot)
+}
+
 pub async fn resolve(args: &Value) -> Result<Value> {
     let id = args["id"]
         .as_str()
         .filter(|id| catalog::valid_id(id))
         .ok_or("INVALID_REQUEST")?;
-    let response = catalog::call("player", json!({"videoId":id})).await?;
-    inventory(
-        &response,
-        id,
-        args["maxHeight"].as_u64().unwrap_or_default(),
-        args["method"].as_str().unwrap_or_default(),
-    )
-    .await
+    let method = args["method"].as_str().unwrap_or_default();
+    let slot = lookup(id, method == "invalidate")?;
+    if method == "invalidate" {
+        return Ok(json!({}));
+    }
+    let entry = slot
+        .get_or_init(|| acquire(id))
+        .await
+        .as_ref()
+        .map_err(|reason| *reason)?;
+    let height = args["maxHeight"].as_u64().unwrap_or_default();
+    let mut data = if let ("resolveHls", Some(url)) = (method, &entry.deferred_master) {
+        let mut variants = manifest(url).await?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "RUNTIME")?
+            .as_secs();
+        variants.retain(|item| {
+            std::iter::once(&item.url)
+                .chain(item.audio.iter())
+                .all(|url| lifetime(url, now) != Some(0))
+        });
+        if variants.is_empty() {
+            return Err("EXPIRED");
+        }
+        variants.extend_from_slice(&entry.formats);
+        select(&variants, height, method)?
+    } else {
+        select(&entry.formats, height, method)?
+    };
+    data.as_object_mut()
+        .unwrap()
+        .extend(entry.metadata.as_object().unwrap().clone());
+    Ok(data)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn signed_out_inventory_pairs_fresh_audio_and_ignores_protected_formats() {
+        let response = json!({
+            "id":"abcdefghijk", "availability":"public", "title":"Test", "duration":33.5,
+            "formats":[
+                {"protocol":"https","vcodec":"none","acodec":"opus","tbr":256,"url":"https://v.googlevideo.com/videoplayback?expire=1"},
+                {"protocol":"https","vcodec":"none","acodec":"opus","tbr":128.5,"url":"https://v.googlevideo.com/videoplayback?audio"},
+                {"protocol":"https","vcodec":"vp9","acodec":"none","tbr":32000,"height":1440,"fps":59.94,"url":"https://v.googlevideo.com/videoplayback?video"},
+                {"protocol":"https","vcodec":"vp9","acodec":"opus","height":2160,"has_drm":true,"url":"https://v.googlevideo.com/videoplayback?protected"},
+                {"protocol":"https","vcodec":"avc1","acodec":"mp4a","height":360,"url":"https://v.googlevideo.com/videoplayback?both"}
+            ]
+        });
+        let entry = inventory(&response, "abcdefghijk").await.unwrap();
+        let output = select(&entry.formats, 0, "resolve").unwrap();
+        assert_eq!(output["qualities"], json!(["Auto", "1440p", "360p"]));
+        assert_eq!(
+            output["audioUrl"],
+            "https://v.googlevideo.com/videoplayback?audio"
+        );
+        assert_eq!(output["fps"], 59.94);
+        assert_eq!(output["bitrate"], 32128500);
+        assert_eq!(entry.metadata["durationSec"], 33);
+        assert!(select(&entry.formats, 360, "resolve").unwrap()["audioUrl"].is_null());
+    }
+
+    #[test]
+    fn unlabelled_hls_is_auto_only_and_original_audio_beats_dub() {
+        let origin = Url::parse("https://v.googlevideo.com/master.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English (Original)\",URI=\"original.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",DEFAULT=YES,URI=\"dub.m3u8\"\n#EXT-X-STREAM-INF:AUDIO=\"a\",FRAME-RATE=59.94\nv.m3u8";
+        let formats = playlist(text, &origin).unwrap();
+        let output = select(&formats, 0, "resolve").unwrap();
+        assert_eq!(output["quality"], "Auto");
+        assert_eq!(output["qualities"], json!(["Auto"]));
+        assert_eq!(
+            output["hlsAudio"],
+            "https://v.googlevideo.com/original.m3u8"
+        );
+        assert_eq!(
+            select(&formats, 2160, "resolve").err(),
+            Some("QUALITY_UNAVAILABLE")
+        );
+    }
     #[test]
     fn high_rate_and_default_audio() {
         let mut list = vec![
-            json!({"url":"https://a.googlevideo.com/videoplayback?original","mimeType":"audio/mp4","audioTrack":{"audioIsDefault":true}}),
-            json!({"url":"https://a.googlevideo.com/videoplayback?dub","mimeType":"audio/opus"}),
+            json!({"url":"https://a.googlevideo.com/videoplayback?original","protocol":"https","vcodec":"none","acodec":"mp4a","language_preference":10}),
+            json!({"url":"https://a.googlevideo.com/videoplayback?dub","protocol":"https","vcodec":"none","acodec":"opus","language_preference":-1}),
         ];
         for (width, height, fps) in [(3840, 2160, 30), (3840, 2160, 60), (1440, 2560, 60)] {
-            list.push(json!({"url":"https://a.googlevideo.com/videoplayback","mimeType":"video/webm","width":width,"height":height,"fps":fps}));
+            list.push(json!({"url":"https://a.googlevideo.com/videoplayback","protocol":"https","vcodec":"vp9","acodec":"none","width":width,"height":height,"fps":fps}));
         }
         for height in [1440, 2160] {
-            let data = tracks(&json!({"adaptiveFormats":list}), height).unwrap();
+            let formats = tracks(&list, 100);
+            let data = select(&formats, height, "resolveHls").unwrap();
             assert_eq!(data["fps"], 60.0);
             assert_eq!(data["quality"], format!("{height}p"));
             assert_eq!(
@@ -318,26 +614,196 @@ mod tests {
     #[test]
     fn rejects_missing_audio_and_unsafe_manifests() {
         let text="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=999,CODECS=\"avc1,mp4a\",AUDIO=\"a\",RESOLUTION=3840x2160,FRAME-RATE=59.94\nhttps://v.googlevideo.com/v.m3u8";
-        assert!(playlist(text, 0).is_err());
+        let origin = Url::parse("https://v.googlevideo.com/master.m3u8").unwrap();
+        assert!(playlist(text, &origin).is_err());
         let paired=format!("{text}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"https://v.googlevideo.com/a.m3u8\"");
-        assert_eq!(playlist(&paired, 0).unwrap()["fps"], 59.94);
+        assert_eq!(playlist(&paired, &origin).unwrap()[0].fps, 59.94);
         assert_eq!(
-            playlist(&format!("{paired}\n#EXT-X-SESSION-KEY:METHOD=AES-128"), 0),
-            Err("UNAVAILABLE")
+            playlist(
+                &format!("{paired}\n#EXT-X-SESSION-KEY:METHOD=AES-128"),
+                &origin
+            )
+            .err(),
+            Some("UNAVAILABLE")
         );
-        assert!(playlist(&paired.replace("v.googlevideo.com", "localhost"), 0).is_err());
+        assert!(playlist(&paired.replace("v.googlevideo.com", "localhost"), &origin).is_err());
+    }
+    #[test]
+    fn defer_only_when_every_advertised_hls_quality_has_a_matching_track() {
+        let direct = tracks(
+            &[
+                json!({"url":"https://v.googlevideo.com/videoplayback","protocol":"https","vcodec":"vp9","acodec":"opus","height":1440,"fps":59.94}),
+            ],
+            100,
+        );
+        let mut listed = [
+            json!({"protocol":"m3u8_native","vcodec":"none"}),
+            json!({"protocol":"m3u8_native","vcodec":"vp09","height":1440,"fps":59.94}),
+        ];
+        assert!(direct_covers_hls(&direct, &listed));
+        listed[1]["height"] = json!(2160);
+        assert!(!direct_covers_hls(&direct, &listed));
+        listed[1]["height"] = json!(1440);
+        listed[1]["fps"] = json!(60);
+        assert!(!direct_covers_hls(&direct, &listed));
+        listed[1]["fps"] = Value::Null;
+        assert!(!direct_covers_hls(&direct, &listed));
+        assert!(!direct_covers_hls(&direct, &listed[..1]));
+    }
+
+    #[test]
+    fn auto_prefers_direct_at_equal_quality_but_retains_higher_frame_rates() {
+        let origin = Url::parse("https://v.googlevideo.com/master.m3u8").unwrap();
+        let direct = tracks(
+            &[
+                json!({"url":"https://v.googlevideo.com/videoplayback","protocol":"https","vcodec":"vp9","acodec":"opus","height":2160,"fps":30,"tbr":12000}),
+            ],
+            100,
+        );
+        let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000000,CODECS=\"vp09,opus\",RESOLUTION=3840x2160,FRAME-RATE=30\nvideo.m3u8";
+        let mut formats = merge(direct, playlist(text, &origin)).unwrap();
+        assert_eq!(
+            select(&formats, 0, "resolve").unwrap()["source"],
+            "rust-tracks"
+        );
+        assert_eq!(
+            select(&formats, 0, "resolveHls").unwrap()["source"],
+            "rust-hls"
+        );
+        formats[1].fps = 59.94;
+        assert_eq!(
+            select(&formats, 2160, "resolve").unwrap()["source"],
+            "rust-hls"
+        );
+    }
+
+    #[test]
+    fn combined_inventory_handles_relative_audio_and_preserves_quality() {
+        let origin = Url::parse("https://v.googlevideo.com/lists/master.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"../audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000000,AUDIO=\"a\",RESOLUTION=3840x2160,FRAME-RATE=59.94\nvideo.m3u8";
+        let direct = || {
+            tracks(
+                &[
+                    json!({"url":"https://v.googlevideo.com/videoplayback","protocol":"https","vcodec":"avc1","acodec":"mp4a","height":360}),
+                ],
+                100,
+            )
+        };
+        let formats = merge(direct(), playlist(text, &origin)).unwrap();
+        let best = select(&formats, 0, "resolve").unwrap();
+        assert_eq!(best["qualities"], json!(["Auto", "2160p", "360p"]));
+        assert_eq!(best["bitrate"], 64000000);
+        assert_eq!(best["fps"], 59.94);
+        assert_eq!(
+            best["streamUrl"],
+            "https://v.googlevideo.com/lists/video.m3u8"
+        );
+        assert_eq!(best["hlsAudio"], "https://v.googlevideo.com/audio.m3u8");
+        assert_eq!(
+            select(&formats, 0, "resolveTracks").unwrap()["quality"],
+            "360p"
+        );
+        assert_eq!(
+            select(&formats, 2160, "resolveTracks").unwrap()["quality"],
+            "2160p"
+        );
+        assert_eq!(
+            select(&formats, 360, "resolveHls").unwrap()["quality"],
+            "360p"
+        );
+        assert_eq!(merge(direct(), Err("TIMEOUT")).unwrap().len(), 1);
+        assert_eq!(
+            merge(direct(), Err("LOGIN_REQUIRED")).err(),
+            Some("LOGIN_REQUIRED")
+        );
+        assert_eq!(
+            merge(direct(), Err("RATE_LIMITED")).err(),
+            Some("RATE_LIMITED")
+        );
+        assert!(playlist(&text.replace("video.m3u8", "//localhost/bad.m3u8"), &origin).is_err());
     }
     #[tokio::test]
-    async fn denial_precedes_selection() {
+    async fn cache_joins_requests_and_releases_expired_or_invalidated_entries() {
+        let id = "abcdefghijk";
+        let first = lookup(id, false).unwrap();
+        let second = lookup(id, false).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Ok::<_, &'static str>(Inventory {
+                formats: vec![],
+                deferred_master: None,
+                metadata: json!({}),
+                expires: Instant::now(),
+            })
+        };
+        let (left, right) = tokio::join!(first.get_or_init(fetch), second.get_or_init(fetch));
+        assert!(left.is_ok() && right.is_ok());
+        assert_eq!(calls.into_inner(), 1);
+        let fresh = lookup(id, false).unwrap();
+        assert!(!Arc::ptr_eq(&first, &fresh));
+        let waiting = lookup(id, false).unwrap();
+        assert!(matches!(
+            fresh.get_or_init(|| async { Err("UNPLAYABLE") }).await,
+            Err("UNPLAYABLE")
+        ));
+        assert!(matches!(waiting.get(), Some(Err("UNPLAYABLE"))));
+        let fresh = lookup(id, false).unwrap();
+        assert!(fresh.get().is_none());
+        lookup(id, true).unwrap();
+        assert!(!Arc::ptr_eq(&fresh, &lookup(id, false).unwrap()));
         assert_eq!(
-            inventory(
-                &json!({"playabilityStatus":{"status":"LOGIN_REQUIRED"}}),
-                "abcdefghijk",
-                0,
-                "resolve"
-            )
-            .await,
-            Err("LOGIN_REQUIRED")
+            lifetime("https://v.googlevideo.com/videoplayback?expire=150", 100),
+            Some(50)
+        );
+        assert_eq!(
+            lifetime("https://v.googlevideo.com/expire/120/v.m3u8", 150),
+            Some(0)
+        );
+    }
+    #[tokio::test]
+    async fn expired_alternative_does_not_discard_valid_high_rate_tracks() {
+        let response = json!({
+            "id":"abcdefghijk", "availability":"public", "formats":[
+                {"height":2160,"protocol":"https","vcodec":"vp9","acodec":"opus","url":"https://v.googlevideo.com/videoplayback?expire=1"},
+                {"height":1440,"format_note":"1440p60","protocol":"https","vcodec":"vp9","acodec":"opus","url":"https://v.googlevideo.com/videoplayback","tbr":54000}
+            ]
+        });
+        let entry = inventory(&response, "abcdefghijk").await.unwrap();
+        let output = select(&entry.formats, 0, "resolve").unwrap();
+        assert_eq!(output["quality"], "1440p");
+        assert_eq!(output["fps"], 60.0);
+        assert_eq!(output["bitrate"], 54000000);
+        assert_eq!(output["qualities"], json!(["Auto", "1440p"]));
+    }
+
+    #[tokio::test]
+    async fn denial_precedes_selection() {
+        let denied = json!({"id":"abcdefghijk","availability":"needs_auth"});
+        assert_eq!(
+            inventory(&denied, "abcdefghijk").await.err(),
+            Some("LOGIN_REQUIRED")
+        );
+        let rejected = json!({"id":"abcdefghijk","availability":"unknown"});
+        assert_eq!(
+            inventory(&rejected, "abcdefghijk").await.err(),
+            Some("UNAVAILABLE")
+        );
+        let mut response = json!({"id":"abcdefghijk","availability":"public","formats":[]});
+        assert_eq!(
+            inventory(&response, "zzzzzzzzzzz").await.err(),
+            Some("INVALID_RESPONSE")
+        );
+        assert_eq!(
+            inventory(&response, "abcdefghijk").await.err(),
+            Some("NO_FORMAT")
+        );
+        response["is_live"] = json!(true);
+        assert_eq!(
+            inventory(&response, "abcdefghijk").await.err(),
+            Some("NO_LIVE_MANIFEST")
         );
     }
 }

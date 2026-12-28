@@ -7,12 +7,12 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
 import 'playback_relay.dart';
-import 'windows_extractor.dart';
 
 typedef _Text = Pointer<Utf8>;
-typedef WindowsRequest = Future<dynamic> Function(
+typedef WindowsRequest = Future<Map<String, dynamic>> Function(
   String method,
   Map<String, Object> args,
+  bool Function() current,
 );
 
 class PlaybackJobs {
@@ -60,9 +60,15 @@ class PlaybackJobs {
     if (id == 0) throw StateError('RUNTIME');
     var retained = false;
     final clock = Stopwatch()..start();
+    final timeout = switch (method) {
+      'resolve' ||
+      'resolveTracks' ||
+      'resolveHls' => const Duration(seconds: 19),
+      _ => const Duration(seconds: 10),
+    };
     try {
       while (current()) {
-        if (clock.elapsed >= const Duration(seconds: 10)) {
+        if (clock.elapsed >= timeout) {
           throw StateError('TIMEOUT');
         }
         final result = poll(id);
@@ -126,36 +132,43 @@ class WindowsRelay implements PlaybackRelay {
 }
 
 class WindowsPlayback {
-  WindowsPlayback(this.jobs, this._compatibility);
+  WindowsPlayback(this.jobs) : _request = jobs?.request;
+
+  @visibleForTesting
+  WindowsPlayback.forTest(this._request) : jobs = null;
 
   factory WindowsPlayback.load() {
-    final legacy = WindowsExtractor().invoke;
     try {
       final folder = File(Platform.resolvedExecutable).parent.path;
       return WindowsPlayback(
         PlaybackJobs(DynamicLibrary.open('$folder\\watchto_playback.dll')),
-        legacy,
       );
     } on ArgumentError {
-      debugPrint('Playback DLL unavailable; using compatibility extractor');
-      return WindowsPlayback(null, legacy);
+      return WindowsPlayback(null);
     }
   }
 
   final PlaybackJobs? jobs;
-  final WindowsRequest _compatibility;
+  final WindowsRequest? _request;
   final _pending = <String, Set<Object>>{};
+  final _invalidating = <String, Future<void>>{};
 
   Future<dynamic> invoke(String method, Map<String, Object> args) async {
-    final native = jobs;
+    final native = _request;
+    if (native == null) throw StateError('RUNTIME');
     final catalog = method == 'search' || method == 'trending';
     final key = catalog ? method : 'video:${args['id']}';
     if (method == 'invalidate') {
       _pending.remove(key);
-      if (native == null) return _compatibility(method, args);
-      return null;
+      return _invalidating.putIfAbsent(key, () {
+        return native(method, args, () => true).then<void>((_) {}).whenComplete(
+          () {
+            _invalidating.remove(key);
+          },
+        );
+      });
     }
-    final prefix = native == null ? 'java:' : 'rust:';
+    const prefix = 'rust:';
     final cursor = args['cursor'] as String?;
     if (cursor != null && !cursor.startsWith(prefix)) {
       throw StateError('INVALID_CURSOR');
@@ -173,15 +186,13 @@ class WindowsPlayback {
     (_pending[key] ??= {}).add(token);
     bool current() => _pending[key]?.contains(token) ?? false;
     try {
-      final reply = native == null
-          ? await _compatibility(method, request)
-          : await native.request(method, request, current);
+      final invalidation = _invalidating[key];
+      if (invalidation != null) await invalidation;
+      if (!current()) throw StateError('CANCELLED');
+      final reply = await native(method, request, current);
       if (!current()) throw StateError('CANCELLED');
       if (catalog && reply['next'] is String) {
-        return {
-          ...Map<String, dynamic>.from(reply as Map),
-          'next': '$prefix${reply['next']}',
-        };
+        return {...reply, 'next': '$prefix${reply['next']}'};
       }
       return reply;
     } finally {

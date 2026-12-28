@@ -108,6 +108,9 @@ impl Drop for Controller {
 
 impl Controller {
     unsafe fn new() -> Option<Box<Self>> {
+        #[cfg(windows)]
+        let path = crate::bundle_dir()?.join("libmpv-2.dll");
+        #[cfg(not(windows))]
         let path = std::env::current_exe().ok()?.with_file_name("libmpv-2.dll");
         Self::open(path, c"libmpv")
     }

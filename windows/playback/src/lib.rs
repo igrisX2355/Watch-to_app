@@ -1,5 +1,6 @@
 mod catalog;
 mod controller;
+mod extractor;
 #[path = "../opening.rs"]
 mod opening;
 mod relay;
@@ -16,6 +17,24 @@ use std::{
     time::Duration,
 };
 type Result<T> = std::result::Result<T, &'static str>;
+
+#[cfg(windows)]
+fn bundle_dir() -> Option<std::path::PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+    let name: Vec<_> = "watchto_playback.dll\0".encode_utf16().collect();
+    let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let mut path = vec![0u16; 32768];
+    let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
+    if len == 0 || len >= path.len() {
+        return None;
+    }
+    let file = PathBuf::from(OsString::from_wide(&path[..len]));
+    Some(file.parent()?.to_owned())
+}
 
 fn client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<Result<reqwest::Client>> = OnceLock::new();
@@ -41,7 +60,8 @@ async fn read(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> 
     match response.status().as_u16() {
         200 => (),
         401 | 403 => return Err("LOGIN_REQUIRED"),
-        404 | 410 | 429 => return Err("UNAVAILABLE"),
+        404 | 410 => return Err("UNAVAILABLE"),
+        429 => return Err("RATE_LIMITED"),
         _ => return Err("NETWORK"),
     }
     let mut bytes = Vec::new();
@@ -56,7 +76,9 @@ async fn read(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> 
 async fn dispatch(args: Value) -> Result<Value> {
     match args["method"].as_str() {
         Some("trending" | "search") => catalog::search(&args).await,
-        Some("resolve" | "resolveTracks" | "resolveHls") => streams::resolve(&args).await,
+        Some("resolve" | "resolveTracks" | "resolveHls" | "invalidate") => {
+            streams::resolve(&args).await
+        }
         _ => Err("INVALID_REQUEST"),
     }
 }
@@ -123,7 +145,11 @@ pub unsafe extern "C" fn watchto_start_v1(input: *const c_char) -> u64 {
             }
             return;
         }
-        let response = match tokio::time::timeout(Duration::from_secs(9), dispatch(args))
+        let seconds = match args["method"].as_str() {
+            Some("resolve" | "resolveTracks" | "resolveHls") => 18,
+            _ => 9,
+        };
+        let response = match tokio::time::timeout(Duration::from_secs(seconds), dispatch(args))
             .await
             .unwrap_or(Err("TIMEOUT"))
         {

@@ -17,20 +17,35 @@ pub(super) struct Hls {
     master: String,
     live: bool,
     start: f64,
-    lists: Vec<OnceCell<Delivery<String>>>,
+    lists: Vec<OnceCell<Delivery<Bytes>>>,
     resources: Mutex<HashMap<String, Arc<Fragment>>>,
     used: AtomicUsize,
+    max_resource: usize,
+    max_cache: usize,
 }
 
 impl Hls {
-    pub(super) fn new(base: &str, tracks: usize, live: bool, start: f64) -> Self {
+    pub(super) fn new(
+        base: &str,
+        tracks: usize,
+        live: bool,
+        start: f64,
+        high_rate_bps: Option<u64>,
+    ) -> Self {
+        let max_resource = match high_rate_bps {
+            Some(bitrate) if !live => {
+                (bitrate.min(64 << 20) as usize / 2).clamp(MAX_RESOURCE, 32 << 20)
+            }
+            _ => MAX_RESOURCE,
+        };
         let mut master = String::from("#EXTM3U\n");
         if tracks == 2 {
             master.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{base}1.m3u8\"\n"));
         }
         let audio = if tracks == 2 { ",AUDIO=\"a\"" } else { "" };
+        let bandwidth = high_rate_bps.unwrap_or_default().max(1);
         master.push_str(&format!(
-            "#EXT-X-STREAM-INF:BANDWIDTH=1{audio}\n{base}0.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{audio}\n{base}0.m3u8\n"
         ));
         Self {
             base: base.to_owned(),
@@ -40,6 +55,8 @@ impl Hls {
             lists: (0..tracks).map(|_| OnceCell::new()).collect(),
             resources: Mutex::default(),
             used: AtomicUsize::new(0),
+            max_resource,
+            max_cache: (max_resource * 3 + (8 << 20)).max(MAX_CACHE),
         }
     }
 
@@ -49,7 +66,7 @@ impl Hls {
         name: &str,
         request: Option<(u64, u64)>,
     ) -> Delivery<Response> {
-        let playlist = |body: String| {
+        let playlist = |body: Bytes| {
             (
                 [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
                 body,
@@ -57,7 +74,14 @@ impl Hls {
                 .into_response()
         };
         if name == "master.m3u8" {
-            return Ok(playlist(self.master.clone()));
+            if !self.live {
+                if self.lists.len() == 2 {
+                    tokio::try_join!(load(source, 0), load(source, 1))?;
+                } else {
+                    load(source, 0).await?;
+                }
+            }
+            return Ok(playlist(self.master.clone().into()));
         }
         if let Some(index) = name
             .strip_suffix(".m3u8")
@@ -145,12 +169,12 @@ impl Hls {
             let response = upstream(&resource.url, None).await?;
             let Some(size) = response
                 .content_length()
-                .filter(|size| (1..=MAX_RESOURCE as u64).contains(size))
+                .filter(|size| (1..=self.max_resource as u64).contains(size))
             else {
                 return Ok(None);
             };
             let size = size as usize;
-            if self.used.fetch_add(size, Ordering::Relaxed) + size > MAX_CACHE {
+            if self.used.fetch_add(size, Ordering::Relaxed) + size > self.max_cache {
                 self.used.fetch_sub(size, Ordering::Relaxed);
                 return Ok(None);
             }
@@ -244,6 +268,9 @@ impl Hls {
             }
             output.push('\n');
         }
+        if !self.live && !durations.iter().any(|seconds| *seconds > 0.0) {
+            return Err(INVALID);
+        }
         let opening = if self.live || text.contains("BYTERANGE") {
             vec![]
         } else {
@@ -269,7 +296,7 @@ impl Hls {
     }
 }
 
-pub(super) async fn load(source: &Arc<Relay>, index: usize) -> Delivery<String> {
+pub(super) async fn load(source: &Arc<Relay>, index: usize) -> Delivery<Bytes> {
     let hls = source.hls.as_ref().ok_or(INVALID)?;
     let fetch = || async {
         let response = upstream(&source.tracks[index], None).await?;
@@ -286,16 +313,27 @@ pub(super) async fn load(source: &Arc<Relay>, index: usize) -> Delivery<String> 
                 let Some(hls) = &source.hls else { return };
                 tokio::select! {
                     _ = source.stop.cancelled() => (),
-                    _ = hls.cached(&resource) => (),
+                    result = hls.cached(&resource) => {
+                        if let Err(code @ (401 | 403 | 429)) = result {
+                            source.record(code);
+                        }
+                    },
                 }
             });
         }
-        Ok(text)
+        Ok(Bytes::from(text))
     };
     if hls.live {
         fetch().await
     } else {
-        hls.lists[index].get_or_init(fetch).await.clone()
+        hls.lists[index]
+            .get_or_init(|| async {
+                tokio::time::timeout(Duration::from_secs(7), fetch())
+                    .await
+                    .unwrap_or(Err(NETWORK))
+            })
+            .await
+            .clone()
     }
 }
 
@@ -305,7 +343,7 @@ mod tests {
     #[test]
     fn rewind_opening_and_origin_rules() {
         let root = Url::parse("https://example.googlevideo.com/v.m3u8").unwrap();
-        let hls = Hls::new("http://127.0.0.1:9/token/", 1, false, 5.0);
+        let hls = Hls::new("http://127.0.0.1:9/token/", 1, false, 5.0, None);
         let mut list = String::from("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n");
         for index in 0..6 {
             list.push_str(&format!("#EXTINF:2,\n{index}.m4s\n"));
@@ -335,5 +373,84 @@ mod tests {
             .unwrap()
             .1
             .is_empty());
+    }
+
+    #[test]
+    fn high_rate_opening_fits_large_segments_but_stays_bounded() {
+        let high = Hls::new("", 2, false, 0.0, Some(64_000_000));
+        assert!(high.master.contains("BANDWIDTH=64000000,AUDIO="));
+        assert!(high.max_resource >= 24_000_000);
+        assert!(high.max_cache >= 3 * high.max_resource);
+        assert!(Hls::new("", 2, false, 0.0, Some(u64::MAX)).max_cache <= 104 << 20);
+        assert_eq!(
+            Hls::new("", 2, true, 0.0, Some(64_000_000)).max_cache,
+            MAX_CACHE
+        );
+        assert_eq!(Hls::new("", 2, false, 0.0, None).max_cache, MAX_CACHE);
+    }
+
+    #[tokio::test]
+    async fn vod_master_requires_both_playlists_and_preserves_audio_errors() {
+        let origin = Url::parse("https://v.googlevideo.com/a.m3u8").unwrap();
+        let empty = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-ENDLIST";
+        assert!(Hls::new("", 2, false, 0.0, None)
+            .rewrite(&origin, empty, 1)
+            .is_err());
+        for code in [403, 404, 429, INVALID] {
+            let hls = Hls::new("", 2, false, 0.0, None);
+            hls.lists[0].set(Ok(Bytes::from_static(b"video"))).unwrap();
+            hls.lists[1].set(Err(code)).unwrap();
+            let source = Arc::new(Relay {
+                hls: Some(hls),
+                high_rate: false,
+                tracks: vec![],
+                stop: CancellationToken::new(),
+                status: Arc::new(AtomicU16::new(0)),
+            });
+            let result = handle(
+                State(source.clone()),
+                Path("master.m3u8".to_owned()),
+                Method::GET,
+                HeaderMap::new(),
+            )
+            .await;
+            assert!(!result.status().is_success());
+            assert_eq!(source.status.load(Ordering::Relaxed), code);
+            assert_eq!(source.stop.is_cancelled(), matches!(code, 403 | 429));
+        }
+    }
+
+    #[tokio::test]
+    async fn high_rate_prefetch_and_playback_share_large_fragment() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/part", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let requests = hits.clone();
+        let size = MAX_RESOURCE + 1;
+        let routes = Router::new().route(
+            "/part",
+            get(move || {
+                requests.fetch_add(1, Ordering::Relaxed);
+                async move { vec![42u8; size] }
+            }),
+        );
+        let fixture = tokio::spawn(async move {
+            axum::serve(listener, routes).await.unwrap();
+        });
+        let hls = Hls::new("", 2, false, 0.0, Some(48_000_000));
+        let fragment = Fragment {
+            url,
+            opening: Some(OnceCell::new()),
+        };
+        let (warm, player) = tokio::join!(hls.cached(&fragment), hls.cached(&fragment));
+        let warm = warm.unwrap().unwrap();
+        let player = player.unwrap().unwrap();
+        assert_eq!(player.len(), size);
+        assert_eq!(warm.as_ptr(), player.as_ptr());
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        assert_eq!(hls.used.load(Ordering::Relaxed), size);
+        fixture.abort();
     }
 }

@@ -518,7 +518,7 @@ class AppState extends ChangeNotifier {
     if (_client.configured) {
       if (!await _ensureSession()) return null;
       try {
-        final invite = code
+        final invite = isWindowsDesktop ? windowsRoomCode(code) : code
             .trim()
             .split(RegExp('[?#]'))
             .first
@@ -526,6 +526,7 @@ class AppState extends ChangeNotifier {
             .where((part) => part.isNotEmpty)
             .last
             .toUpperCase();
+        if (invite == null) return null;
         final preview = await _client.previewInvite(invite);
         return Room(
           id: preview['room_id'],

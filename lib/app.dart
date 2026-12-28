@@ -27,12 +27,12 @@ class _WatchtoAppState extends State<WatchtoApp> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onStateChange: _state.lifecycle);
-    _restore();
     _state.appearance.addListener(_updateTheme);
+    _restore();
   }
 
   ThemeMode _theme = ThemeMode.dark;
-  bool _night = false;
+  late bool _night = _state.appearance.night;
 
   void _updateTheme() {
     if (_theme != _state.themeMode || _night != _state.appearance.night) {

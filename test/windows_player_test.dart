@@ -30,6 +30,8 @@ void main() {
       'height': 2160,
       'sampleRate': 48000,
       'buffer': 30,
+      'fps': 59.94,
+      'dropped': 3,
     };
     final port = ReceivePort();
     port.listen((message) {
@@ -76,9 +78,13 @@ void main() {
         expect(player.state.width, 3840);
         expect(player.state.audioParams.sampleRate, 48000);
         expect(player.state.buffer.inSeconds, 30);
+        expect(owner.sourceFps, 59.94);
+        expect(owner.droppedFrames, 3);
       }
       await player.stop();
       expect(owner.dimensions.value.width, 0);
+      expect(owner.sourceFps, 0);
+      expect(owner.droppedFrames, 0);
       expect(player.state.audioParams.sampleRate, isNull);
       expect(events.where((event) => event == 'resize'), hasLength(2));
     },

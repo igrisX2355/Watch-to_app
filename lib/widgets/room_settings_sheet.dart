@@ -1,13 +1,31 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
+import 'feedback.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'buttons.dart';
 import '../soul_night/themes.dart';
+
+Future<void> copyRoomInvite(BuildContext context, String code, {bool link = false}) async {
+  final text = link ? 'https://watchto.app/r/$code' : code;
+  try {
+    await Clipboard.setData(ClipboardData(text: text));
+  } on PlatformException {
+    if (context.mounted) {
+      showWtToast(context, 'Could not copy invite', icon: Icons.error_outline);
+    }
+    return;
+  }
+  if (context.mounted) {
+    showWtToast(context, link ? 'Invite link copied' : 'Room code copied');
+  }
+}
 
 Future<void> showRoomSettings(BuildContext context, Room room) {
   return showModalBottomSheet<void>(
@@ -75,7 +93,9 @@ class _RoomSettingsSheet extends StatelessWidget {
                       tooltip: 'Copy code',
                       size: WtSize.target,
                       filled: false,
-                      onPressed: () {},
+                      onPressed: isWindowsDesktop
+                          ? () => copyRoomInvite(context, room.code)
+                          : () {},
                     ),
                   ],
                 ),

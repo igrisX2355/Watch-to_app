@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/utils.dart' show isWindowsDesktop;
+
 enum UiExperience { classic, soulNight }
 
 enum SoulMotion { reduced, balanced, full }
@@ -24,7 +26,8 @@ enum SoulFeature {
 
 class AppearanceController extends ChangeNotifier {
   static const preferenceKey = 'appearance.v1';
-  UiExperience experience = UiExperience.classic;
+  UiExperience experience =
+      isWindowsDesktop ? UiExperience.soulNight : UiExperience.classic;
   ThemeMode brightness = ThemeMode.dark;
   SoulMotion motion = SoulMotion.balanced;
   double intensity = .7;

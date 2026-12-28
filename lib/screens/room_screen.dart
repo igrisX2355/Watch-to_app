@@ -1404,11 +1404,38 @@ class _RoomScreenState extends State<RoomScreen> {
     final state=AppScope.of(context);
     if(state.remote){
       showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(sheet)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        ListTile(leading:const Icon(Icons.link),title:const Text('Copy room link'),subtitle:Text(room.code),onTap:(){Navigator.pop(sheet);Clipboard.setData(ClipboardData(text:'https://watchto.app/r/${room.code}'));showWtToast(context,'Invite link copied');}),
+        if (isWindowsDesktop)
+          ListTile(
+            leading: const Icon(Icons.copy_rounded),
+            title: const Text('Copy room code'),
+            subtitle: Text(room.code),
+            onTap: () {
+              Navigator.pop(sheet);
+              unawaited(copyRoomInvite(context, room.code));
+            },
+          ),
+        ListTile(
+          leading: const Icon(Icons.link),
+          title: const Text('Copy room link'),
+          subtitle: isWindowsDesktop ? null : Text(room.code),
+          onTap: () {
+            Navigator.pop(sheet);
+            if (isWindowsDesktop) {
+              unawaited(copyRoomInvite(context, room.code, link: true));
+              return;
+            }
+            Clipboard.setData(ClipboardData(text: 'https://watchto.app/r/${room.code}'));
+            showWtToast(context, 'Invite link copied');
+          },
+        ),
         ListTile(leading:const Icon(Icons.people_alt_outlined),title:const Text('Friends & invites'),onTap:(){Navigator.pop(sheet);showFriends(context);}),
         ListTile(leading:const Icon(Icons.headset_mic),title:const Text('Group voice'),onTap:(){Navigator.pop(sheet);showRoomPanel(context,VoicePanel(room:room));}),
         if(state.canShareScreen)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
       ])));
+      return;
+    }
+    if (isWindowsDesktop) {
+      unawaited(copyRoomInvite(context, room.code));
       return;
     }
     Clipboard.setData(ClipboardData(text: 'watchto.app/r/${room.code}'));

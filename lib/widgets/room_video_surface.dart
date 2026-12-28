@@ -260,6 +260,18 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   void _reportBuffer(Player player) {
     if (!_acceptEvents || _seek != _state.seekRevision) return;
     final room = widget.room;
+    final native = player.platform;
+    if (native is RoomPlayer && native.dimensions.value.width > 0) {
+      final size = native.dimensions.value;
+      _state.videoStats = (
+        width: size.width,
+        height: size.height,
+        fps: native.sourceFps,
+        dropped: native.droppedFrames,
+        rendered: -1,
+        codec: null,
+      );
+    }
     if (_started && !room.video.isLive && room.quality != 'Auto' &&
         _activeSource?.highFrameRate == true) {
       final position = player.state.position.inMilliseconds;

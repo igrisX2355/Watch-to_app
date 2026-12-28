@@ -13,7 +13,18 @@ enum StreamFailure implements Exception {
     'YouTube did not offer a stream for this video. Try another video.',
   ),
   unavailable('YouTube did not offer a playable stream'),
-  qualityUnavailable('Selected resolution unavailable. Choose Auto or another quality.'),
+  restricted('YouTube requires sign-in or permission for this video.'),
+  unplayable('YouTube declined playback in this app (UNPLAYABLE).'),
+  serviceUnavailable('YouTube marked this video unavailable.'),
+  noFormats('No supported audio and video tracks were provided.'),
+  invalidPlayer('YouTube returned an invalid player response.'),
+  invalidPlaylist('No supported HLS variant was provided.'),
+  missingLive('This live stream has no available playlist.'),
+  throttled('YouTube is rate limiting requests. Try again later.'),
+  expired('Playback links expired. Retry to refresh them.'),
+  qualityUnavailable(
+    'Selected resolution unavailable. Choose Auto or another quality.',
+  ),
   runtime(
     'Windows playback runtime is incomplete. Extract the entire release and try again.',
   ),
@@ -46,10 +57,25 @@ class StreamResolver {
   final Future<Map<String, dynamic>> Function(String, {int? maxHeight}) _stream;
   Map<String, dynamic>? _preview;
   final _previewAge = Stopwatch();
+  bool _warming = false;
 
   StreamResolver({
     Future<Map<String, dynamic>> Function(String, {int? maxHeight})? stream,
   }) : _stream = stream ?? NativeCore.stream;
+
+  Future<void> warm(VideoItem video) async {
+    if (!isWindowsDesktop || !video.fromYouTube || video.isLive || _warming) {
+      return;
+    }
+    _warming = true;
+    try {
+      await _request(video.id);
+    } on Object {
+      return;
+    } finally {
+      _warming = false;
+    }
+  }
 
   void invalidate(VideoItem video) {
     if (!video.fromYouTube) return;
@@ -73,6 +99,22 @@ class StreamResolver {
       return await _stream(id, maxHeight: maxHeight).timeout(_timeout);
     } on StateError catch (error) {
       final reason = error.message;
+      if (isWindowsDesktop) {
+        final failure = switch (reason) {
+          'LOGIN_REQUIRED' => StreamFailure.restricted,
+          'UNPLAYABLE' => StreamFailure.unplayable,
+          'UNAVAILABLE' => StreamFailure.serviceUnavailable,
+          'NO_FORMAT' => StreamFailure.noFormats,
+          'QUALITY_UNAVAILABLE' => StreamFailure.qualityUnavailable,
+          'INVALID_RESPONSE' => StreamFailure.invalidPlayer,
+          'INVALID_MANIFEST' || 'NO_VARIANT' => StreamFailure.invalidPlaylist,
+          'NO_LIVE_MANIFEST' => StreamFailure.missingLive,
+          'RATE_LIMITED' => StreamFailure.throttled,
+          'EXPIRED' => StreamFailure.expired,
+          _ => null,
+        };
+        if (failure != null) throw failure;
+      }
       if (reason == 'LOGIN_REQUIRED') throw StreamFailure.anonymousUnavailable;
       if (reason == 'UNAVAILABLE') throw StreamFailure.unavailable;
       if (reason == 'TIMEOUT') throw StreamFailure.timeout;
@@ -128,6 +170,7 @@ class StreamResolver {
     try {
       final data = await _request(id);
       final item = VideoItem.fromMap(data);
+      if (isWindowsDesktop) return item;
       _preview = data;
       _previewAge
         ..reset()
@@ -168,8 +211,11 @@ class StreamResolver {
         ? preview
         : await _request(video.id, maxHeight: height, windowsHls: windowsHls);
     final selected = int.tryParse('${data['quality']}'.split('p').first);
-    if (!automaticRetry && height != null && selected != null &&
-        selected != height && data['isLive'] != true) {
+    if (!automaticRetry &&
+        height != null &&
+        selected != null &&
+        selected != height &&
+        data['isLive'] != true) {
       throw StreamFailure.qualityUnavailable;
     }
     return PlaybackSource.fromResolved(data, live: video.isLive, start: start);

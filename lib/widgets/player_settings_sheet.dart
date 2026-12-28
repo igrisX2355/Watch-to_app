@@ -5,6 +5,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'share_stage.dart';
@@ -41,6 +42,8 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
     final host = state.isHost;
     final engine = defaultTargetPlatform == TargetPlatform.android
         ? 'Media3 (ExoPlayer)'
+        : isWindowsDesktop && room.video.fromYouTube
+        ? 'Rust / libmpv'
         : 'libmpv (media_kit)';
 
     return AnimatedBuilder(
@@ -221,13 +224,20 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                                     _statLine(context, 'Source FPS', stats.fps.toStringAsFixed(2)),
                                   if (stats.codec != null)
                                     _statLine(context, 'Codec', stats.codec!),
-                                  _statLine(context, 'Rendered frames', '${stats.rendered}'),
+                                  if (stats.rendered >= 0)
+                                    _statLine(context, 'Rendered frames', '${stats.rendered}'),
                                   _statLine(
                                     context,
                                     'Dropped frames',
                                     '${stats.dropped}',
                                   ),
                                 ],
+                                if (isWindowsDesktop && !room.video.isLive)
+                                  _statLine(
+                                    context,
+                                    'Buffered ahead',
+                                    '${(state.bufferedUntilSec - room.positionSec).clamp(0, 86400)}s',
+                                  ),
                                 _statLine(
                                   context,
                                   'Position',

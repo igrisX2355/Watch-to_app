@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../state/app_state.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import 'avatar.dart';
@@ -325,6 +329,12 @@ class VideoCard extends StatelessWidget {
   final bool inline;
   @override
   Widget build(BuildContext context) {
+    final card = _content(context);
+    if (!isWindowsDesktop || !video.fromYouTube || video.isLive) return card;
+    return _HoverPreview(key: ValueKey(video.id), video: video, child: card);
+  }
+
+  Widget _content(BuildContext context) {
     if (featured) return _MediaHero(video: video, onTap: onStart);
     final type = context.type;
     final art = AspectRatio(
@@ -390,6 +400,38 @@ class VideoCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _HoverPreview extends StatefulWidget {
+  const _HoverPreview({super.key, required this.video, required this.child});
+  final VideoItem video;
+  final Widget child;
+
+  @override
+  State<_HoverPreview> createState() => _HoverPreviewState();
+}
+
+class _HoverPreviewState extends State<_HoverPreview> {
+  Timer? _delay;
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) {
+      _delay?.cancel();
+      _delay = Timer(const Duration(milliseconds: 350), () {
+        final state = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+        unawaited(state?.resolver?.warm(widget.video));
+      });
+    },
+    onExit: (_) => _delay?.cancel(),
+    child: widget.child,
+  );
 }
 
 class WtIconAction extends StatelessWidget {

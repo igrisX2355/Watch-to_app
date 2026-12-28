@@ -12,17 +12,23 @@ import 'hls_server_io.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 
 class PlaybackBuffer {
-  const PlaybackBuffer({required this.live, required this.highRate});
+  const PlaybackBuffer({required this.live, required this.highRate, this.bitrate = 0});
 
   final bool live;
   final bool highRate;
+  final int bitrate;
 
   Map<String, String> properties(double speed, {required bool starting}) {
     final rate = speed.isFinite ? speed.clamp(0.45, 2.1) : 1.0;
-    final megabytes = live ? 24 : (highRate ? 192 : 96);
+    final forward = (45 * rate).ceil();
+    final bytes = live
+        ? 24 << 20
+        : highRate
+        ? (bitrate * forward * 11 ~/ 80).clamp(192 << 20, 512 << 20)
+        : 96 << 20;
     return {
-      'demuxer-max-bytes': '${megabytes << 20}',
-      'cache-secs': live ? '8' : '${(45 * rate).ceil()}',
+      'demuxer-max-bytes': '$bytes',
+      'cache-secs': live ? '8' : '$forward',
       'demuxer-readahead-secs': live ? '4' : '${(30 * rate).ceil()}',
       'cache-pause-wait': live ? '0.5' : '${(starting ? 2 : 3) * rate}',
     };
@@ -39,6 +45,7 @@ class PlaybackSource {
     this.name,
     this.qualities = const [],
     this.highFrameRate = false,
+    this.bitrate = 0,
     this.localMaster = false,
     this._proxy,
     this._relay,
@@ -54,6 +61,7 @@ class PlaybackSource {
   final String? name;
   final List<String> qualities;
   final bool highFrameRate;
+  final int bitrate;
   final bool localMaster;
   bool get isDash => dash != null;
   bool get isEdl => url.startsWith('edl://');
@@ -69,7 +77,7 @@ class PlaybackSource {
   }) async {
     final native = player.platform;
     if (!Platform.isWindows) return;
-    final policy = PlaybackBuffer(live: live, highRate: highFrameRate);
+    final policy = PlaybackBuffer(live: live, highRate: highFrameRate, bitrate: bitrate);
     for (final setting in policy.properties(rate, starting: starting).entries) {
       if (!current()) return;
       if (_appliedBuffer[setting.key] == setting.value) continue;
@@ -173,10 +181,14 @@ class PlaybackSource {
       audioUrl: audioUrl,
       dash: data['dashUrl'] as String?,
       name: data['id'] as String?,
+      bitrate: data['source'] == 'rust-tracks' || data['source'] == 'rust-hls'
+          ? (data['bitrate'] as num?)?.clamp(0, 1000000000).toInt() ?? 0
+          : 0,
       highFrameRate:
           data['fps'] is num &&
           data['fps'] >= 59 &&
-          (int.tryParse('${data['quality']}'.split('p').first) ?? 0) >= 1440,
+          (data['source'] == 'rust-tracks' || data['source'] == 'rust-hls' ||
+              (int.tryParse('${data['quality']}'.split('p').first) ?? 0) >= 1440),
       qualities:
           (data['qualities'] as List?)?.whereType<String>().toList() ??
           const [],
@@ -206,6 +218,8 @@ class PlaybackSource {
         if (audio is String) 'audio': audio,
         'hls': source.isHls,
         'live': live || data['isLive'] == true,
+        'highRate': source.highFrameRate,
+        'bitrate': source.bitrate,
         'startMs': start.inMilliseconds,
       });
       final local = relay.urls;
@@ -218,6 +232,7 @@ class PlaybackSource {
         name: source.name,
         qualities: source.qualities,
         highFrameRate: source.highFrameRate,
+        bitrate: source.bitrate,
         localMaster: source.isHls,
         relay: relay,
       );

@@ -81,6 +81,10 @@ class WindowsPlayer extends RoomPlayer {
   ));
   @override
   double avsync = 0;
+  @override
+  double sourceFps = 0;
+  @override
+  int droppedFrames = 0;
   Timer? _timer;
   bool _polling = false;
   bool _closed = false;
@@ -164,6 +168,8 @@ class WindowsPlayer extends RoomPlayer {
       final height = number('height').round();
       final audio = number('sampleRate').round();
       avsync = number('avsync');
+      sourceFps = number('fps');
+      droppedFrames = number('dropped').round();
       final old = state;
       state = state.copyWith(
         position: time('position'),
@@ -220,6 +226,8 @@ class WindowsPlayer extends RoomPlayer {
     _revision++;
     _timer?.cancel();
     avsync = 0;
+    sourceFps = 0;
+    droppedFrames = 0;
     dimensions.value = (width: 0, height: 0);
     state = state.copyWith(
       width: 0,

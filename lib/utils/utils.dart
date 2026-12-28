@@ -1,3 +1,17 @@
+import 'package:flutter/foundation.dart';
+
+bool get isWindowsDesktop =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+String? windowsRoomCode(String input) {
+  final text = input.trim();
+  final match = RegExp(
+    r'^(?:(?:https://)?watchto\.app/r/)?([a-f0-9]{16})/?(?:[?#].*)?$',
+    caseSensitive: false,
+  ).firstMatch(text);
+  return match?.group(1)?.toUpperCase();
+}
+
 String formatDuration(int seconds) {
   if (seconds < 0) seconds = 0;
   final h = seconds ~/ 3600;

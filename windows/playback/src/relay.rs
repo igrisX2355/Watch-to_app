@@ -31,6 +31,7 @@ const CHUNK: u64 = 8 << 20;
 
 struct Relay {
     tracks: Vec<Url>,
+    high_rate: bool,
     hls: Option<playlist::Hls>,
     status: Arc<AtomicU16>,
     stop: CancellationToken,
@@ -58,6 +59,7 @@ pub async fn serve(
     stop: CancellationToken,
 ) -> Result<()> {
     let playlist = args["hls"] == true;
+    let high_rate = args["highRate"] == true && args["live"] != true;
     let parse = |value: &Value| {
         value
             .as_str()
@@ -81,6 +83,7 @@ pub async fn serve(
             tracks.len(),
             args["live"] == true,
             args["startMs"].as_u64().unwrap_or(0) as f64 / 1000.0,
+            high_rate.then(|| args["bitrate"].as_u64().unwrap_or(0)),
         )
     });
     let urls = if playlist {
@@ -92,6 +95,7 @@ pub async fn serve(
     };
     let relay = Arc::new(Relay {
         tracks,
+        high_rate,
         hls,
         status,
         stop: stop.clone(),
@@ -108,7 +112,11 @@ pub async fn serve(
             tokio::spawn(async move {
                 tokio::select! {
                     _ = source.stop.cancelled() => (),
-                    _ = playlist::load(&source, index) => (),
+                    result = playlist::load(&source, index) => {
+                        if let Err(code) = result {
+                            source.record(code);
+                        }
+                    },
                 }
             });
         }
@@ -288,7 +296,25 @@ async fn track(
     let source = relay.clone();
     let body = async_stream::stream! {
         let mut retries = 0;
+        let mut ahead = tokio::task::JoinSet::new();
         while offset <= last {
+            if source.high_rate && end < last && ahead.is_empty() {
+                let next_url = url.clone();
+                let start = end + 1;
+                let limit = last.min(end + CHUNK);
+                let owner = source.clone();
+                ahead.spawn(async move {
+                    tokio::select! {
+                        _ = owner.stop.cancelled() => Err(NETWORK),
+                        result = block(&next_url, start, limit) => {
+                            if let Err(code @ (401 | 403 | 429)) = result {
+                                owner.record(code);
+                            }
+                            result
+                        }
+                    }
+                });
+            }
             let chunk = tokio::select! {
                 _ = source.stop.cancelled() => break,
                 result = response.chunk() => result,
@@ -301,13 +327,24 @@ async fn track(
                     retries = 0;
                 }
                 Ok(Some(_)) => { source.record(INVALID); break; }
-                _ if retries < 2 => retries += 1,
+                _ if retries < 2 => {
+                    retries += 1;
+                    ahead.shutdown().await;
+                }
                 _ => { source.record(NETWORK); break; }
             }
             if offset > last { break; }
             let next = tokio::select! {
                 _ = source.stop.cancelled() => break,
-                result = block(&url, offset, last.min(offset + CHUNK - 1)) => result,
+                result = async {
+                    if let Some(part) = ahead.join_next().await {
+                        match part {
+                            Ok(Err(NETWORK)) | Err(_) => (),
+                            Ok(result) => return result,
+                        }
+                    }
+                    block(&url, offset, last.min(offset + CHUNK - 1)).await
+                } => result,
             };
             match next {
                 Ok((part, boundary, size)) if size == total => { response = part; end = boundary; }
@@ -342,6 +379,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn high_rate_overlaps_one_range_before_the_first_body_finishes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url: Url = format!("http://{}/video", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let released = Arc::new(tokio::sync::Notify::new());
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let first_gate = released.clone();
+        let next_gate = arrived.clone();
+        let routes = Router::new().route(
+            "/video",
+            get(move |headers: HeaderMap| {
+                let first_gate = first_gate.clone();
+                let next_gate = next_gate.clone();
+                async move {
+                    let (start, _) = range(headers[header::RANGE].to_str().unwrap()).unwrap();
+                    let body = if start == 0 {
+                        Body::from_stream(async_stream::stream! {
+                            yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"a"));
+                            first_gate.notified().await;
+                            yield Ok(bytes::Bytes::from_static(b"b"));
+                        })
+                    } else {
+                        next_gate.notify_one();
+                        Body::from("cd")
+                    };
+                    Response::builder()
+                        .status(206)
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{}/4", start + 1),
+                        )
+                        .body(body)
+                        .unwrap()
+                }
+            }),
+        );
+        let fixture = tokio::spawn(async move {
+            axum::serve(listener, routes).await.unwrap();
+        });
+        let relay = Arc::new(Relay {
+            high_rate: true,
+            tracks: vec![url.clone()],
+            hls: None,
+            status: Arc::new(AtomicU16::new(0)),
+            stop: CancellationToken::new(),
+        });
+        let response = track(&relay, url, None, false).await.unwrap();
+        let body = tokio::spawn(axum::body::to_bytes(response.into_body(), 4));
+        tokio::time::timeout(Duration::from_secs(2), arrived.notified())
+            .await
+            .unwrap();
+        released.notify_one();
+        assert_eq!(body.await.unwrap().unwrap().as_ref(), b"abcd");
+        fixture.abort();
+    }
+
+    #[tokio::test]
     async fn bounded_reads_seek_denial_and_cancellation() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -370,6 +465,7 @@ mod tests {
             axum::serve(listener, routes).await.unwrap();
         });
         let relay = Arc::new(Relay {
+            high_rate: false,
             tracks: vec![
                 format!("{base}/file").parse().unwrap(),
                 format!("{base}/denied").parse().unwrap(),
