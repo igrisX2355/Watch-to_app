@@ -16,6 +16,17 @@ struct Source {
     live: bool,
     bitrate: u64,
     control: Control,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    ladder: Vec<Rendition>,
+}
+
+#[derive(Deserialize)]
+struct Rendition {
+    bitrate: u32,
+    height: u32,
+    codec: String,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -24,10 +35,20 @@ struct Control {
     rate: f64,
     volume: f64,
     seek: Option<u64>,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    base_rate: Option<f64>,
 }
 
 #[derive(Default, Serialize)]
 struct Snapshot {
+    revision: u64,
+    phase: &'static str,
+    decoder: String,
+    bandwidth: u32,
+    seek_ms: u64,
+    first_frame_ms: Option<u64>,
     ready: bool,
     playing: bool,
     position: u64,
@@ -48,6 +69,7 @@ type Status = Arc<Mutex<Snapshot>>;
 type Present = extern "C" fn(usize, *mut std::ffi::c_void, u32, u32, u32) -> bool;
 
 struct Target {
+    adapter: i64,
     context: usize,
     present: Present,
     release: extern "C" fn(usize),
@@ -65,14 +87,23 @@ pub struct Session {
 }
 
 #[no_mangle]
+pub extern "C" fn comparison_warm() {
+    std::thread::spawn(|| {
+        let _ = gst::init();
+    });
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn comparison_open(
     json: *const c_char,
     available: u64,
+    adapter: i64,
     context: usize,
     present: Present,
     release: extern "C" fn(usize),
 ) -> *mut Session {
     let target = Target {
+        adapter,
         context,
         present,
         release,
@@ -87,12 +118,16 @@ pub unsafe extern "C" fn comparison_open(
         status: status.clone(),
     });
     std::thread::spawn(move || {
+        static ACTIVE: Mutex<()> = Mutex::new(());
+        let _active = ACTIVE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pipeline::run(source, available, rx, &status, Arc::new(target))
         }))
         .unwrap_or(Err("RUNTIME"));
         if let Err(reason) = result {
-            status.lock().unwrap().error = Some(reason);
+            status.lock().unwrap().error.get_or_insert(reason);
         }
     });
     Box::into_raw(session)

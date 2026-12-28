@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'utils/utils.dart' show isWindowsDesktop;
 import 'theme/app_theme.dart';
 import 'theme/tokens.dart';
 import 'widgets/ambient_background.dart';
@@ -65,7 +66,7 @@ class _WatchtoAppState extends State<WatchtoApp> {
     return AppScope(
       state: _state,
       child: MaterialApp(
-        title: 'Watchto',
+        title: isWindowsDesktop ? 'Soul Watch' : 'Watchto',
         themeAnimationDuration: Duration.zero,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),

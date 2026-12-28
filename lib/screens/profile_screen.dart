@@ -10,7 +10,6 @@ import '../widgets/social_sheet.dart';
 import '../widgets/inputs.dart';
 import '../state/app_state.dart';
 import '../models/models.dart';
-import '../utils/utils.dart' show isWindowsDesktop;
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -101,11 +100,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ]),
               const SizedBox(height: Spacing.s5),
               _section(context, 'Playback', p, t, [
-                if (isWindowsDesktop) ...[
-                  _toggleRow(context, 'B · Official YouTube player', state.officialPlayer, state.setOfficialPlayer),
-                  Text('Off: A · NewPipe + GStreamer. Quality and zoom settings apply to A only.', style: t.caption),
-                  Divider(color: p.borderHairline, height: Spacing.s6),
-                ],
                 _toggleRow(
                   context,
                   'Force fullscreen',

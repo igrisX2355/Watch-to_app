@@ -6,8 +6,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:flutter/foundation.dart';
 
 import 'media_range_proxy.dart';
-import 'playback_relay.dart';
-import 'room_player.dart';
 import 'hls_server_io.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
 
@@ -48,7 +46,6 @@ class PlaybackSource {
     this.bitrate = 0,
     this.localMaster = false,
     this._proxy,
-    this._relay,
   });
 
   final String url;
@@ -66,7 +63,6 @@ class PlaybackSource {
   bool get isDash => dash != null;
   bool get isEdl => url.startsWith('edl://');
   final MediaRangeProxy? _proxy;
-  final PlaybackRelay? _relay;
   final _appliedBuffer = <String, String>{};
 
   Future<void> configureBuffer(Player player, {
@@ -81,15 +77,13 @@ class PlaybackSource {
     for (final setting in policy.properties(rate, starting: starting).entries) {
       if (!current()) return;
       if (_appliedBuffer[setting.key] == setting.value) continue;
-      if (native is RoomPlayer) {
-        await native.configure({setting.key: setting.value});
-      } else if (native is NativePlayer) {
+      if (native is NativePlayer) {
         await native.setProperty(setting.key, setting.value);
       }
       _appliedBuffer[setting.key] = setting.value;
     }
   }
-  int get _status => _relay?.failure ?? _proxy?.failure ?? 0;
+  int get _status => _proxy?.failure ?? 0;
   String? get deliveryFailure => deliveryError(_status);
   bool get denied => const {401, 403, 429}.contains(_status);
   bool get canRefreshDelivery =>
@@ -104,9 +98,6 @@ class PlaybackSource {
   Future<void> seek(Player player, Duration target) async {
     final native = player.platform;
     final snapshot = player.state;
-    if (native is RoomPlayer) {
-      return native.seekTo(target, keyframes: !snapshot.completed && keyframeJump(snapshot.position, target, snapshot.buffer));
-    }
     if (native is NativePlayer &&
         !snapshot.completed &&
         keyframeJump(snapshot.position, target, snapshot.buffer)) {
@@ -121,8 +112,7 @@ class PlaybackSource {
   }
 
   void release() {
-    _relay?.close();
-    if (localMaster && _relay == null) LocalHlsServer.release(url);
+    if (localMaster) LocalHlsServer.release(url);
     _proxy?.close();
   }
 
@@ -206,37 +196,10 @@ class PlaybackSource {
     bool live = false,
     bool? windowsEdl,
     Duration start = Duration.zero,
-    Future<PlaybackRelay> Function(Map<String, Object>)? prepareRelay,
   }) async {
     final source = PlaybackSource.fromMap(data);
     if (data['videoItag'] is int) debugPrint(formatSummary(data));
     if (!(windowsEdl ?? Platform.isWindows)) return source;
-    if (data['source'] == 'rust-tracks' || data['source'] == 'rust-hls') {
-      final audio = source.isHls ? data['hlsAudio'] : source.nativeAudioUrl;
-      final relay = await (prepareRelay ?? NativeCore.prepareRelay)({
-        'video': source.nativeUrl,
-        if (audio is String) 'audio': audio,
-        'hls': source.isHls,
-        'live': live || data['isLive'] == true,
-        'highRate': source.highFrameRate,
-        'bitrate': source.bitrate,
-        'startMs': start.inMilliseconds,
-      });
-      final local = relay.urls;
-      final split = local.length == 2;
-      return PlaybackSource._(
-        split ? _edl(local.first, local.last) : local.first,
-        nativeUrl: source.nativeUrl,
-        nativeAudioUrl: source.nativeAudioUrl,
-        audioUrl: split ? local.last : null,
-        name: source.name,
-        qualities: source.qualities,
-        highFrameRate: source.highFrameRate,
-        bitrate: source.bitrate,
-        localMaster: source.isHls,
-        relay: relay,
-      );
-    }
     final master = data['hlsMaster'];
     if (source.isHls && master is String) {
       await LocalHlsServer.ensureStarted();
@@ -358,8 +321,8 @@ class PlaybackSource {
     _appliedBuffer.clear();
     await configureBuffer(player, live: live, rate: rate, starting: true, current: current);
     if (!current()) return;
-    if (localMaster && _relay == null && !live) LocalHlsServer.prefetch(url, start ?? Duration.zero);
-    final tracks = _relay?.urls ?? _proxy?.urls;
+    if (localMaster && !live) LocalHlsServer.prefetch(url, start ?? Duration.zero);
+    final tracks = _proxy?.urls;
     if (!isEdl || tracks == null) {
       return _open(player, current, start, timeout, live: live);
     }
@@ -379,7 +342,6 @@ class PlaybackSource {
         audioUrl: audioUrl,
         nativeAudioUrl: nativeAudioUrl,
         proxy: _proxy,
-        relay: _relay,
       );
       await split._open(player, current, start, timeout - probe, live: live);
     }
@@ -451,10 +413,7 @@ class PlaybackSource {
     required bool live,
   }) async {
     const timeout = Duration(seconds: 15);
-    final owner = player.platform;
-    if (owner is RoomPlayer) {
-      await owner.load(url, start, hls: isHls, live: live).timeout(timeout);
-    } else if (isEdl || url.startsWith('watchto://')) {
+    if (isEdl || url.startsWith('watchto://')) {
       await player.stop().timeout(timeout);
       if (!current()) return;
       NativeCore.takeStreamStatus(player);

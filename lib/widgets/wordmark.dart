@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 
 class Wordmark extends StatelessWidget {
   const Wordmark({super.key, this.size = 22, this.showMark = true});
@@ -15,7 +16,7 @@ class Wordmark extends StatelessWidget {
         SizedBox(width: size * .3),
       ],
       Text(
-        'Watchto',
+        isWindowsDesktop ? 'Soul Watch' : 'Watchto',
         style: TextStyle(
           color: context.palette.textPrimary,
           fontSize: size,

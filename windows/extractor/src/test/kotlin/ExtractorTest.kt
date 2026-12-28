@@ -22,7 +22,7 @@ class ExtractorTest {
     """.trimIndent()
 
     @Test fun hlsHonorsQualityAndFrameRateAndIncludesOnlyPairedAudio() {
-        val best = requireNotNull(WindowsHls.select(master, 0))
+        val best = requireNotNull(WindowsHls.select(master, 2160))
         assertEquals(60.0, best["fps"])
         assertEquals(listOf("Auto", "2160p", "1440p"), best["qualities"])
         val text = best["hlsMaster"] as String
@@ -33,6 +33,39 @@ class ExtractorTest {
         assertEquals(59.94, capped["fps"])
         assertEquals("1440p", capped["quality"])
         assertTrue((capped["hlsMaster"] as String).contains("1440.m3u8"))
+    }
+
+    @Test fun autoKeepsLadderAndPairedAudioButStartsLight() {
+        val mixed = master + """
+
+            #EXT-X-STREAM-INF:BANDWIDTH=1900000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="other"
+            https://example.googlevideo.com/720.m3u8
+        """.trimIndent()
+        val result = requireNotNull(WindowsHls.select(mixed, 0))
+        val text = result["hlsMaster"] as String
+        assertEquals("720p", result["quality"])
+        assertEquals(4, Regex("#EXT-X-STREAM-INF:").findAll(text).count())
+        assertEquals(2, Regex("#EXT-X-MEDIA:").findAll(text).count())
+        assertTrue(text.contains("avc1.4d401f,mp4a.40.2"))
+        assertTrue(text.contains("fast.m3u8?sig=a%2Fb"))
+        assertTrue(!text.contains("dub.m3u8"))
+    }
+
+    @Test fun autoDoesNotStartOnHigherResolutionOrAnotherCodecWithTheSameBitrate() {
+        val mixed = master + """
+
+            #EXT-X-STREAM-INF:BANDWIDTH=1900000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="234"
+            https://example.googlevideo.com/720-avc.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1900000,RESOLUTION=1280x720,CODECS="av01.0.05M.08,mp4a.40.2",AUDIO="234"
+            https://example.googlevideo.com/720-av1.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080,CODECS="av01.0.05M.08,mp4a.40.2",AUDIO="234"
+            https://example.googlevideo.com/1080-av1.m3u8
+        """.trimIndent()
+        val auto = requireNotNull(WindowsHls.select(mixed, 0))["hlsMaster"] as String
+        assertTrue(auto.contains("720-avc"))
+        assertTrue(!auto.contains("-av1"))
+        val manual = requireNotNull(WindowsHls.select(mixed, 1080))["hlsMaster"] as String
+        assertTrue(manual.contains("1080-av1"))
     }
 
     @Test fun hlsRejectsMissingAudioAndUntrustedUris() {

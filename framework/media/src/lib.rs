@@ -31,6 +31,8 @@ static SCREEN: Mutex<Option<Arc<Media>>> = Mutex::new(None);
 
 #[derive(Default)]
 struct Media {
+    #[cfg(windows)]
+    endpoints: Mutex<(Option<String>, Option<String>)>,
     session: i64,
     dimensions: Mutex<Option<[u32; 2]>>,
     voice_tokens: Mutex<Option<moq_net::auth::Tokens>>,
@@ -156,6 +158,13 @@ fn control(config: Value) -> anyhow::Result<Value> {
             }));
         }
         "controls" => {
+            #[cfg(windows)]
+            {
+                *media.endpoints.lock().unwrap() = (
+                    config["input"].as_str().map(str::to_owned),
+                    config["output"].as_str().map(str::to_owned),
+                );
+            }
             media.mic.store(config["mic"] == true, Ordering::Release);
             media
                 .speaker

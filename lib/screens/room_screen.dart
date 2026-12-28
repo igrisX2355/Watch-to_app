@@ -647,7 +647,6 @@ class _RoomScreenState extends State<RoomScreen> {
                   fit: StackFit.expand,
                   children: [
                     RoomVideoSurface(key: _surface, room: room),
-                    if (!state.embeddedVideo || state.playbackError != null) ...[
                     Positioned.fill(
                       child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
@@ -716,7 +715,6 @@ class _RoomScreenState extends State<RoomScreen> {
                         ],
                       ),
                     ),
-                    ],
                   ],
                 ),
               ),

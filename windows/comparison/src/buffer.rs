@@ -9,6 +9,28 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    pub fn progress(
+        &self,
+        ahead: u64,
+        remaining: Option<u64>,
+        started: bool,
+        playing: bool,
+    ) -> i32 {
+        let threshold = if playing {
+            250
+        } else if started {
+            self.resume
+        } else {
+            self.startup
+        };
+        let needed = remaining.map_or(threshold, |left| left.min(threshold));
+        if needed == 0 || ahead >= needed {
+            100
+        } else {
+            (ahead * 100 / needed) as i32
+        }
+    }
+
     pub fn new(live: bool, bitrate: u64, rate: f64, available: u64) -> Self {
         let seconds = |value: f64| (value * rate.clamp(0.45, 2.1) * 1000.).ceil() as u64;
         let cap = (available / 8).clamp(16 << 20, (if live { 32 } else { 384 }) << 20);
@@ -34,6 +56,17 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserve_never_gates_start_resume_or_short_tail() {
+        let limits = Buffer::new(false, 20_000_000, 1., 8 << 30);
+        assert_eq!(limits.progress(2000, None, false, false), 100);
+        assert_eq!(limits.progress(1500, None, true, false), 50);
+        assert_eq!(limits.progress(3000, None, true, false), 100);
+        assert_eq!(limits.progress(300, None, true, true), 100);
+        assert_eq!(limits.progress(125, Some(125), true, false), 100);
+        assert_eq!(limits.progress(0, None, true, true), 0);
+    }
 
     #[test]
     fn reserve_scales_with_speed_but_not_past_memory_limit() {

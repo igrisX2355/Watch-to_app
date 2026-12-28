@@ -20,9 +20,15 @@ class SoulClock extends InheritedWidget {
 }
 
 class NightSky extends StatefulWidget {
-  const NightSky({super.key, required this.child, this.festoon = false});
+  const NightSky({
+    super.key,
+    required this.child,
+    this.festoon = false,
+    this.conserveFrames = false,
+  });
   final Widget child;
   final bool festoon;
+  final bool conserveFrames;
   @override
   State<NightSky> createState() => _NightSkyState();
 }
@@ -65,7 +71,8 @@ class _NightSkyState extends State<NightSky>
 
   void _tick(Duration elapsed) {
     final delta = elapsed.inMicroseconds - _last;
-    if (delta < (_throttled ? 50000 : _budget) - 500) return;
+    final interval = _throttled || widget.conserveFrames ? 50000 : _budget;
+    if (delta < interval - 500) return;
     _last = elapsed.inMicroseconds;
     if (!_throttled) {
       _slow = delta > 52000 ? _slow + 1 : math.max(0, _slow - 1);
@@ -98,7 +105,7 @@ class _NightSkyState extends State<NightSky>
                 settings.enabled(SoulFeature.winter),
                 widget.festoon,
                 settings.intensity,
-                _throttled
+                _throttled || widget.conserveFrames
                     ? 0
                     : settings.motion == SoulMotion.full
                     ? 2

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show listEquals;
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
@@ -44,33 +43,28 @@ class AppState extends ChangeNotifier {
   bool get backendReady => _client.configured;
   GuestIdentity? get identity => _identity;
   final resolver = nativePlayback ? StreamResolver() : null;
-  bool get officialPlayer => isWindowsDesktop && resolver?.officialPlayer == true;
-  bool get embeddedVideo => officialPlayer && _activeRoom?.video.fromYouTube == true;
-  List<double> desktopRates = const [1.0];
-  bool _waitingForGesture = false;
+  static const accelerationModes = {'auto': 'Automatic', 'hardware': 'Hardware preferred', 'software': 'Compatibility'};
+  String acceleration = 'auto';
+  Map<String, String> desktopStats = const {};
+  final List<String> playbackHistory = [];
 
-  void setWaitingForGesture(bool value) {
-    if (embeddedVideo) _waitingForGesture = value;
+  void desktopPhase(String phase) {
+    if (playbackHistory.isNotEmpty && playbackHistory.last == phase) return;
+    if (playbackHistory.length == 24) playbackHistory.removeAt(0);
+    playbackHistory.add(phase);
+    _progress.value++;
   }
 
-  void setOfficialPlayer(bool value) {
-    if (!isWindowsDesktop || resolver == null || officialPlayer == value) return;
-    resolver!.officialPlayer = value;
+  void setAcceleration(String mode) {
+    if (!isWindowsDesktop || !accelerationModes.containsKey(mode) || mode == acceleration) return;
+    acceleration = mode;
     final room = _activeRoom;
-    if (room != null && room.video.fromYouTube) {
+    if (room != null) {
       if (!remote && playbackError != null) room.playing = _resumeOnRetry;
-      room.availableQualities = const [];
       _beginSource();
     }
     notifyListeners();
-    unawaited(SharedPreferences.getInstance().then((prefs) =>
-        prefs.setBool('windowsOfficialPlayer', officialPlayer)));
-  }
-
-  void setDesktopRates(List<double> rates) {
-    if (!embeddedVideo || rates.isEmpty || listEquals(desktopRates, rates)) return;
-    desktopRates = rates;
-    notifyListeners();
+    unawaited(SharedPreferences.getInstance().then((prefs) => prefs.setString('windowsAcceleration', mode)));
   }
   int sourceRevision = 0;
   int seekRevision = 0;
@@ -106,8 +100,8 @@ class AppState extends ChangeNotifier {
     _positionSample = null;
     _activeRoom?.correction = 1;
     sourceRevision++;
-    desktopRates = const [1.0];
-    _waitingForGesture = false;
+    desktopStats = const {};
+    playbackHistory.clear();
     videoStats = null;
     playbackError = null;
     _youtubeHandoffId = null;
@@ -131,13 +125,14 @@ class AppState extends ChangeNotifier {
         buffering && percentage.isFinite && percentage > 0 && percentage < 100
         ? percentage.round() / 100
         : null;
+    final bufferingChanged = buffering != _buffering;
     final statusChanged =
         buffering != _buffering || progress != _bufferingProgress;
     if (end == bufferedUntilSec && !statusChanged) return;
     bufferedUntilSec = end;
     _buffering = buffering;
     _bufferingProgress = progress;
-    if (statusChanged) {
+    if (statusChanged && (!isWindowsDesktop || bufferingChanged)) {
       notifyListeners();
     } else {
       _progress.value++;
@@ -196,7 +191,7 @@ class AppState extends ChangeNotifier {
       if (!remote) room.playing = false;
       if (_youtubeHandoffId != null) {
         _showAuto = false;
-      } else if (!embeddedVideo && room.video.fromYouTube &&
+      } else if (room.video.fromYouTube &&
           !room.video.isLive && room.quality != 'Auto') {
         _showAuto = true;
       }
@@ -247,7 +242,11 @@ class AppState extends ChangeNotifier {
   bool get solo => _solo;
 
   void restoreProfile(SharedPreferences preferences) {
-    if (isWindowsDesktop) resolver?.officialPlayer = preferences.getBool('windowsOfficialPlayer') ?? false;
+    if (isWindowsDesktop) {
+      final mode = preferences.getString('windowsAcceleration');
+      if (mode != null && accelerationModes.containsKey(mode)) acceleration = mode;
+      if (preferences.containsKey('windowsOfficialPlayer')) unawaited(preferences.remove('windowsOfficialPlayer'));
+    }
     appearance.restore(preferences);
     forceFullscreen = preferences.getBool('forceFullscreen') ?? false;
     final quality = preferences.getString('defaultQuality');
@@ -867,7 +866,7 @@ class AppState extends ChangeNotifier {
     _syncing = true;
     if (!_reporting) {
       _reporting = true;
-      final health = playbackError != null || _waitingForGesture ? 'away' : (_buffering ? 'buffering' : 'ready');
+      final health = playbackError != null ? 'away' : (_buffering ? 'buffering' : 'ready');
       unawaited(_client.reportHealth(room.id, health, room.mediaGeneration).catchError((_) {}).whenComplete(() {
         if (generation == _generation) _reporting = false;
       }));

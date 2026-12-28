@@ -106,18 +106,6 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         : const AlwaysStoppedAnimation<int>(0);
     final canSeek = state.isHost && duration > 0 && !room.video.isLive;
     final failed = state.playbackError != null;
-    if (state.embeddedVideo && !failed) {
-      return ColoredBox(color: Colors.black, child: Column(children: [
-        Expanded(child: widget.surface),
-        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-          if (full && !state.solo)
-            IconButton(onPressed: state.toggleSelfMute, tooltip: liveMic ? 'Mute' : 'Unmute',
-                icon: Icon(liveMic ? Icons.mic : Icons.mic_off)),
-          IconButton(onPressed: () => showPlayerSettings(context), tooltip: 'Player settings', icon: const Icon(Icons.settings)),
-          IconButton(onPressed: widget.onFullscreen, tooltip: 'Fullscreen', icon: Icon(full ? Icons.fullscreen_exit : Icons.fullscreen)),
-        ]),
-      ]));
-    }
     final revision = state.sourceRevision;
     final accent = context.soulNight
         ? WatchtoPalette.night
@@ -142,7 +130,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              IgnorePointer(child: widget.surface),
+              IgnorePointer(child: RepaintBoundary(child: widget.surface)),
               if (full && !context.soulNight && !state.solo && widget.barrage)
                 Positioned(
                   top: 56,

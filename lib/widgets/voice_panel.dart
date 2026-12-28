@@ -4,6 +4,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 import 'avatar.dart';
 import '../soul_night/appearance.dart';
 
@@ -17,6 +18,27 @@ class VoicePanel extends StatefulWidget {
 
 class _VoicePanelState extends State<VoicePanel> {
   double _volume = 0.8;
+  Widget _devices(AppState state, bool mic) {
+    final media = state.media;
+    final selected = mic ? media.input : media.output;
+    return PopupMenuButton<String>(
+      initialValue: selected ?? '',
+      onSelected: (value) => media.selectDevice(microphone: mic, name: value.isEmpty ? null : value),
+      itemBuilder: (_) {
+        final names = (media.devices()[mic ? 'inputs' : 'outputs'] as List? ?? const []).whereType<String>().toSet();
+        return [
+          const PopupMenuItem(value: '', child: Text('System default')),
+          for (final name in names) PopupMenuItem(value: name, child: Text(name)),
+        ];
+      },
+      child: ListTile(
+        leading: Icon(mic ? Icons.mic_outlined : Icons.volume_up_outlined),
+        title: Text(mic ? 'Voice microphone' : 'Voice output'),
+        subtitle: Text(selected ?? 'System default', overflow: TextOverflow.ellipsis),
+        trailing: const Icon(Icons.arrow_drop_down),
+      ),
+    );
+  }
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -62,6 +84,7 @@ class _VoicePanelState extends State<VoicePanel> {
                   TextButton(onPressed:!widget.room.allowVoice?null:state.media.voiceJoined?state.media.stopVoice:state.media.joinVoice,child:Text(state.media.voiceJoined?'Leave voice':'Join voice')),
                   if(state.isHost)TextButton(onPressed:()=>state.setAllowVoice(!widget.room.allowVoice),child:Text(widget.room.allowVoice?'End voice for all':'Enable voice')),
                 ]),
+                if(isWindowsDesktop)...[_devices(state,true),_devices(state,false)],
                 if(state.media.routes.isNotEmpty)Wrap(spacing:6,children:[
                   for(final route in state.media.routes)ChoiceChip(
                     label:Text(route),selected:route==state.media.route,

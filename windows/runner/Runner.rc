@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "app.watchto" "\0"
-            VALUE "FileDescription", "watchto" "\0"
+            VALUE "FileDescription", "Soul Watch" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "watchto" "\0"
+            VALUE "InternalName", "Soul Watch" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 app.watchto. All rights reserved." "\0"
             VALUE "OriginalFilename", "watchto.exe" "\0"
-            VALUE "ProductName", "watchto" "\0"
+            VALUE "ProductName", "Soul Watch" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

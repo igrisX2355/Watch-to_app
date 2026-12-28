@@ -19,6 +19,7 @@ class _Relay extends FrameworkClient {
   Completer<void>? gate;
   final updates = <Map<String, dynamic>>[];
   final commands = <String>[];
+  Map<String, dynamic>? controls;
   final muteStates = <bool>[];
   final deviceStatus = <String, dynamic>{};
   List<int>? size = [1920, 1080];
@@ -46,6 +47,7 @@ class _Relay extends FrameworkClient {
 
   Map<String, dynamic> command(String action, Map<String, dynamic> fields) {
     commands.add(action);
+    if (action == 'controls') controls = fields;
     return {'ok': true, 'screen': ready, 'size': size, ...deviceStatus};
   }
 
@@ -78,6 +80,23 @@ void main() {
       relay.dispose();
     });
   }
+
+  testWidgets('Windows endpoints switch independently without reconnect or unmute', (tester) async {
+    setup();
+    await media.joinVoice();
+    media.selectDevice(microphone: true, name: 'Headset');
+    expect(relay.controls!['mic'], false);
+    await media.toggleMic();
+    media.selectDevice(microphone: false, name: 'Speakers');
+    expect(relay.controls!['input'], 'Headset');
+    expect(relay.controls!['output'], 'Speakers');
+    expect(relay.controls!['speaker'], true);
+    expect(relay.controls!['mic'], true);
+    media.selectDevice(microphone: true, name: null);
+    expect(relay.controls!['input'], isNull);
+    expect(relay.commands.where((action) => action == 'voice'), hasLength(1));
+    expect(relay.commands, isNot(contains('stopScreen')));
+  });
 
   testWidgets('device retries preserve voice transport and sharing', (tester) async {
     setup();

@@ -7,8 +7,6 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/models.dart';
 import '../services/playback_source.dart';
-import '../services/native_stub.dart' if (dart.library.ffi) '../services/native_core.dart';
-import '../services/room_player.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
@@ -94,7 +92,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
 
   Future<void> _checkSync(Player player, int seconds) async {
     final native = player.platform;
-    if (_checkingSync || (native is! NativePlayer && native is! RoomPlayer) || seconds == _lastSyncCheck) {
+    if (_checkingSync || native is! NativePlayer || seconds == _lastSyncCheck) {
       return;
     }
     final revision = _source;
@@ -114,7 +112,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
     }
     _checkingSync = true;
     try {
-      final offset = native is RoomPlayer ? native.avsync : double.tryParse(await (native as NativePlayer).getProperty('avsync'));
+      final offset = double.tryParse(await native.getProperty('avsync'));
       if (!_ready || !_current(revision) || seek != _state.seekRevision) return;
       if (offset == null || !offset.isFinite || offset.abs() < 1) {
         _driftStart = null;
@@ -154,21 +152,13 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
     }
   }
 
-  int _ownerGeneration = 0;
   Future<void> _initialize() async {
-    final generation = ++_ownerGeneration;
-    final owner = await NativeCore.roomPlayer();
-    if (!mounted || generation != _ownerGeneration) {
-      await owner?.dispose();
-      return;
-    }
-    if (owner == null) MediaKit.ensureInitialized();
+    MediaKit.ensureInitialized();
     final player = Player(
-      platformPlayer: owner,
       configuration: const PlayerConfiguration(title: 'Watchto'),
     );
     _player = player;
-    final controller = owner != null ? null : VideoController(
+    final controller = VideoController(
       player,
       configuration: const VideoControllerConfiguration(hwdec: 'auto-safe'),
     );
@@ -250,10 +240,6 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
         );
       }),
     ]);
-    if (controller == null) {
-      setState(() {});
-      return;
-    }
     await controller.platform.future;
     if (mounted && identical(_player, player)) {
       await PlaybackSource.initialize(player);
@@ -263,18 +249,6 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   void _reportBuffer(Player player) {
     if (!_acceptEvents || _seek != _state.seekRevision) return;
     final room = widget.room;
-    final native = player.platform;
-    if (native is RoomPlayer && native.dimensions.value.width > 0) {
-      final size = native.dimensions.value;
-      _state.videoStats = (
-        width: size.width,
-        height: size.height,
-        fps: native.sourceFps,
-        dropped: native.droppedFrames,
-        rendered: -1,
-        codec: null,
-      );
-    }
     if (_started && !room.video.isLive && room.quality != 'Auto' &&
         _activeSource?.highFrameRate == true) {
       final position = player.state.position.inMilliseconds;
@@ -382,12 +356,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
         _state.setAvailableQualities(source.qualities);
         _activeSource = source;
         failure = 'Playback transport or decoder failed';
-        if (native is RoomPlayer && _recoveryRevision != null) {
-          final recovery = source.highFrameRate ? 'auto-copy' : 'no';
-          await native.configure({'hwdec': _recoveryRevision == revision ? recovery : 'auto-safe'});
-          if (!_current(revision)) return;
-          if (_recoveryRevision != revision) _recoveryRevision = null;
-        } else if (native is NativePlayer && _recoveryRevision != null) {
+        if (native is NativePlayer && _recoveryRevision != null) {
           final recovery = source.highFrameRate ? 'auto-copy' : 'no';
           await native.setProperty(
             'hwdec',
@@ -396,7 +365,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
           if (!_current(revision)) return;
           if (_recoveryRevision != revision) _recoveryRevision = null;
         }
-        final start = room.positionMs > 0 && !video.isLive && (source.isHls || native is RoomPlayer)
+        final start = room.positionMs > 0 && !video.isLive && source.isHls
             ? Duration(milliseconds: room.positionMs)
             : null;
         _seek = start == null && room.positionMs > 0
@@ -516,7 +485,6 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   }
 
   void _releasePlayer() {
-    _ownerGeneration++;
     _errorCheck?.cancel();
     _errorCheck = null;
     _initialization = null;
@@ -543,7 +511,6 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final video = widget.room.video;
     final controller = _controller;
-    final owner = _player?.platform;
     final error = _state.playbackError;
     return Stack(
       fit: StackFit.expand,
@@ -556,15 +523,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
             radius: 0,
           ),
         ),
-        if (owner is RoomPlayer)
-          ValueListenableBuilder(
-            valueListenable: owner.dimensions,
-            builder: (context, size, child) => size.width == 0 || size.height == 0
-                ? const SizedBox.shrink()
-                : ClipRect(child: FittedBox(fit: widget.fit, child: SizedBox(width: size.width.toDouble(), height: size.height.toDouble(), child: child))),
-            child: Texture(textureId: owner.texture),
-          )
-        else if (controller != null)
+        if (controller != null)
           Video(
             controller: controller,
             pauseUponEnteringBackgroundMode: false,

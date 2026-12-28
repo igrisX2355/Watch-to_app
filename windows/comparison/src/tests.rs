@@ -9,8 +9,29 @@ extern "C" fn release(_: usize) {}
 
 #[test]
 fn invalid_source_cannot_create_a_session() {
-    let result = unsafe { comparison_open(c"{}".as_ptr(), 0, 0, show, release) };
+    let result = unsafe { comparison_open(c"{}".as_ptr(), 0, 0, 0, show, release) };
     assert!(result.is_null());
+}
+
+#[test]
+fn auto_caps_before_the_first_unsupported_codec_even_if_later_rates_are_safe() {
+    let source: Source = serde_json::from_value(serde_json::json!({
+        "uri": "file:///fixture", "live": false, "bitrate": 2000000,
+        "control": {"rate": 1.0, "playing": true, "volume": 0.5},
+        "ladder": [
+            {"height": 720, "bitrate": 2000000, "codec": "avc1.4d401f"},
+            {"height": 1080, "bitrate": 3000000, "codec": "av01.0.05M.08"},
+            {"height": 1080, "bitrate": 4000000, "codec": "avc1.640028"}
+        ]
+    }))
+    .unwrap();
+    let mut hardware = vec!["d3d11h264dec".into()];
+    assert_eq!(pipeline::safe_ladder(&source, &hardware), [2_000_000]);
+    hardware.push("d3d11av1dec".into());
+    assert_eq!(
+        pipeline::safe_ladder(&source, &hardware),
+        [2_000_000, 3_000_000, 4_000_000]
+    );
 }
 
 #[test]
@@ -45,18 +66,23 @@ fn decodes_real_2160p60_with_separate_audio() {
         rate: 1.,
         volume: 0.,
         seek: None,
+        revision: 0,
+        base_rate: None,
     };
     let source = Source {
         uri: format!("file://{}/blank-2160p.webm", root.display()),
         audio: Some(format!("file://{}/silence.m4a", root.display())),
         live: false,
         bitrate: 40_000_000,
+        mode: String::new(),
+        ladder: vec![],
         control,
     };
     let status = Status::default();
     let snapshot = status.clone();
     let (tx, rx) = mpsc::channel();
     let target = Arc::new(Target {
+        adapter: 0,
         context: 0,
         present: show,
         release,
@@ -100,18 +126,34 @@ fn real_muxed_and_split_playback() {
             rate: 1.,
             volume: 0.25,
             seek: None,
+            revision: 0,
+            base_rate: None,
         };
         let source = Source {
             uri,
             audio,
             live: false,
             bitrate: 500_000,
+            mode: "software".to_owned(),
+            ladder: vec![
+                Rendition {
+                    bitrate: 500_000,
+                    height: 180,
+                    codec: "avc1".into(),
+                },
+                Rendition {
+                    bitrate: 2_000_000,
+                    height: 720,
+                    codec: "avc1".into(),
+                },
+            ],
             control,
         };
         let status = Status::default();
         let snapshot = status.clone();
         let (tx, rx) = mpsc::channel();
         let target = Arc::new(Target {
+            adapter: 0,
             context: 0,
             present: show,
             release,
@@ -127,7 +169,7 @@ fn real_muxed_and_split_playback() {
                 panic!("worker: {:?}", worker.join());
             }
             assert!(
-                start.elapsed().as_secs() < 10,
+                start.elapsed().as_secs() < 20,
                 "phase {phase} position {} frames {} ready {}",
                 state.position,
                 state.rendered,
@@ -142,15 +184,26 @@ fn real_muxed_and_split_playback() {
                 .unwrap();
                 phase = 1;
             } else if phase == 1 && !state.playing {
-                tx.send(Control {
-                    rate: 1.25,
-                    seek: Some(2000),
-                    ..control
-                })
-                .unwrap();
+                for (revision, destination) in [(1, 2000), (2, 7500), (3, 11000)] {
+                    tx.send(Control {
+                        rate: 1.25,
+                        seek: Some(destination),
+                        revision,
+                        ..control
+                    })
+                    .unwrap();
+                }
                 phase = 2;
-            } else if phase == 2 && state.ended {
-                assert!(state.position >= 3900 && state.rendered > 30);
+            } else if phase == 2 && state.revision == 3 && state.ready && state.playing {
+                assert!(
+                    (10500..=12500).contains(&state.position),
+                    "seek landed at {}",
+                    state.position
+                );
+                phase = 3;
+            } else if phase == 3 && state.ended {
+                assert_eq!(state.revision, 3);
+                assert!(state.position >= 13900 && state.rendered > 30);
                 break;
             }
         }

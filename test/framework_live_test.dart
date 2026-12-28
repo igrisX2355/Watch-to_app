@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/services/framework_client.dart';
 import 'package:watchto/models/reaction_catalog.dart';
 import 'package:watchto/state/app_state.dart';
-import 'package:watchto/models/models.dart' show VideoItem,Role,ConnectionStatus;
+import 'package:watchto/models/models.dart' show VideoItem,Role,ConnectionStatus,VoiceState;
 
 Future<void> until(bool Function() ready,String label)async{
   final elapsed=Stopwatch()..start();
@@ -86,6 +86,11 @@ void main(){
     await until(()=>room.participants.length==2 && joined.participants.length==2,'rosters');
     expect(joined.host?.name,'Nova');expect(guest.self?.avatarSeed,'orbit2');
     expect((await guest.api.relay(room.id))['port'],greaterThan(0));
+    final peerId = guest.identity!.id;
+    await guest.api.voice(room.id, false, true);
+    await until(() => room.participants.any((peer) => peer.id == peerId && peer.voiceState == VoiceState.live && peer.speaking), 'remote mic speaking');
+    await guest.api.voice(room.id, true, false);
+    await until(() => room.participants.any((peer) => peer.id == peerId && peer.voiceState == VoiceState.muted && !peer.speaking), 'remote mic muted');
     host.sendMessage('Hello 🎉');
     await until(()=>joined.messages.any((item)=>item.text=='Hello 🎉'),'chat');
     final original=joined.messages.firstWhere((item)=>item.text=='Hello 🎉');

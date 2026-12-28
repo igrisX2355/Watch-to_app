@@ -56,7 +56,17 @@ class PartyMedia {
       try{return jsonDecode(result.toDartString());}finally{_free(result);}
     }finally{malloc.free(text);}
   }
-  Map<String,dynamic> devices()=>Platform.isWindows?_call('devices'):{};
+  Map<String,dynamic> devices()=>!_androidCapture && (Platform.isWindows || nativeCommand!=null)?_call('devices'):{};
+  void selectDevice({required bool microphone, required String? name}) {
+    if (_androidCapture || (!Platform.isWindows && nativeCommand == null)) return;
+    if (microphone) {
+      input = name;
+    } else {
+      output = name;
+    }
+    _controls();
+    changed();
+  }
   void attach(String id){
     if(room!=null)detach();
     room=id;error=null;screenError=null;
@@ -207,7 +217,8 @@ class PartyMedia {
     }catch(_){if(epoch==_voiceEpoch){stopVoice();error='Voice unavailable. Check relay configuration and network.';}}
     finally{if(epoch==_voiceEpoch)_connecting=false;changed();}
   }
-  void _controls(){if(_wanted)_call('controls',{'mic':mic,'speaker':speaker,'volume':(volume*100).round()});}
+  void _controls(){if(_wanted)_call('controls',{'mic':mic,'speaker':speaker,'volume':(volume*100).round(),
+    if(!_androidCapture)...{'input':input,'output':output}});}
   void setVolume(double value){volume=value;_controls();changed();}
   Future<void> toggleSpeaker() async {
     if(!_wanted){speaker=true;await joinVoice();return;}

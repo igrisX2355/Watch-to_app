@@ -6,11 +6,24 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use std::{thread, time::{Duration, Instant}};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-pub(super) fn audio(media: Arc<Media>, config: Value) {
+pub(super) fn audio(media: Arc<Media>, mut config: Value) {
     thread::spawn(move || {
         let mut playback = Endpoint::default();
         let mut capture = Endpoint::default();
         while media.connected.load(Ordering::Acquire) && !media.retired.load(Ordering::Acquire) {
+            {
+                let selected = media.endpoints.lock().unwrap();
+                if config["input"].as_str() != selected.0.as_deref() {
+                    capture = Endpoint::default();
+                    config["input"] = json!(selected.0);
+                    media.capture.lock().unwrap().clear();
+                }
+                if config["output"].as_str() != selected.1.as_deref() {
+                    playback = Endpoint::default();
+                    config["output"] = json!(selected.1);
+                    media.output.lock().unwrap().clear();
+                }
+            }
             playback.update(media.speaker.load(Ordering::Acquire), &media.output_missing,
                 |failure| open_audio(&media, &config, false, failure));
             capture.update(media.mic.load(Ordering::Acquire), &media.input_missing,

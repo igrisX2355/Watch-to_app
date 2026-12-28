@@ -71,29 +71,26 @@ class StreamResolver {
   final Future<Map<String, dynamic>> Function(String, {int? maxHeight}) _stream;
   Map<String, dynamic>? _preview;
   final _previewAge = Stopwatch();
-  bool _warming = false;
-  bool officialPlayer = false;
+  final _desktopRequests = <(String, int?), Future<Map<String, dynamic>>>{};
+
+  Future<Map<String, dynamic>> _desktopRequest(String id, {int? maxHeight}) {
+    final key = (id, maxHeight);
+    return _desktopRequests.putIfAbsent(key, () {
+      late final Future<Map<String, dynamic>> request;
+      request = _request(id, maxHeight: maxHeight).whenComplete(() {
+        if (identical(_desktopRequests[key], request)) _desktopRequests.remove(key);
+      });
+      return request;
+    });
+  }
 
   StreamResolver({
     Future<Map<String, dynamic>> Function(String, {int? maxHeight})? stream,
   }) : _stream = stream ?? NativeCore.stream;
 
-  Future<void> warm(VideoItem video) async {
-    if (!isWindowsDesktop || officialPlayer || !video.fromYouTube || video.isLive || _warming) {
-      return;
-    }
-    _warming = true;
-    try {
-      await _request(video.id);
-    } on Object {
-      return;
-    } finally {
-      _warming = false;
-    }
-  }
-
   void invalidate(VideoItem video) {
-    if (!video.fromYouTube || officialPlayer) return;
+    if (!video.fromYouTube) return;
+    _desktopRequests.removeWhere((key, _) => key.$1 == video.id);
     if (_preview?['id'] == video.id) _preview = null;
     NativeCore.invalidateStream(video.id);
   }
@@ -159,7 +156,7 @@ class StreamResolver {
   Future<Map<String, dynamic>> desktopSource(VideoItem video, String quality) async {
     if (!video.fromYouTube) return {'streamUrl': video.streamUrl};
     final height = video.isLive ? null : int.tryParse(quality.split('p').first);
-    final source = await _request(video.id, maxHeight: height);
+    final source = await _desktopRequest(video.id, maxHeight: height);
     if (height != null && source['quality'] != quality && source['isLive'] != true) {
       throw StreamFailure.qualityUnavailable;
     }
@@ -200,12 +197,8 @@ class StreamResolver {
     }
     final id = youtubeVideoId(input);
     if (id == null) return null;
-    if (officialPlayer) {
-      return VideoItem(id: id, title: 'YouTube', channel: 'YouTube', durationSec: 0,
-          posterSeed: id, fromYouTube: true, thumbnail: 'https://i.ytimg.com/vi/$id/hqdefault.jpg');
-    }
     try {
-      final data = await _request(id);
+      final data = isWindowsDesktop ? await _desktopRequest(id) : await _request(id);
       final item = VideoItem.fromMap(data);
       if (isWindowsDesktop) return item;
       _preview = data;

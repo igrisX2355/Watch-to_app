@@ -10,6 +10,7 @@ import '../theme/tokens.dart';
 import '../widgets/cards.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/video_feed_view.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 import 'souls.dart';
 
 class NightDock extends StatelessWidget {
@@ -191,7 +192,7 @@ class _CinemaLobbyState extends State<CinemaLobby> {
           children: [
             Row(
               children: [
-                Expanded(child: Text('Watchto', style: type.h2)),
+                Expanded(child: Text(isWindowsDesktop ? 'Soul Watch' : 'Watchto', style: type.h2)),
                 IconButton(
                   tooltip: 'Explore videos',
                   onPressed: widget.onExplore,

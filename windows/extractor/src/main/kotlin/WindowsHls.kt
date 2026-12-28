@@ -29,7 +29,7 @@ internal object WindowsHls {
 
     private data class Variant(
         val width: Int, val height: Int, val fps: Double, val bandwidth: Long,
-        val url: String, val audio: String?
+        val url: String, val audio: String?, val codecs: String?
     ) {
         val edge = minOf(width, height)
     }
@@ -49,7 +49,7 @@ internal object WindowsHls {
             val height = size.last().toIntOrNull() ?: return@mapIndexedNotNull null
             val bandwidth = fields["BANDWIDTH"]?.toLongOrNull() ?: return@mapIndexedNotNull null
             val fps = fields["FRAME-RATE"]?.toDoubleOrNull() ?: 0.0
-            if (size.size != 2 || minOf(width, height) <= 0 || bandwidth <= 0 || fps !in 0.0..240.0) {
+            if (size.size != 2 || minOf(width, height) <= 0 || bandwidth !in 1..Int.MAX_VALUE.toLong() || fps !in 0.0..240.0) {
                 return@mapIndexedNotNull null
             }
             val group = fields["AUDIO"]
@@ -57,26 +57,43 @@ internal object WindowsHls {
             val paired = tracks.firstOrNull { it["NAME"]?.contains("Original", true) == true }
                 ?: tracks.firstOrNull { it["DEFAULT"] == "YES" } ?: tracks.firstOrNull()
             if (group != null && paired == null) return@mapIndexedNotNull null
-            Variant(width, height, fps, bandwidth, url, paired?.get("URI"))
+            val codecs = fields["CODECS"]?.takeIf { it.matches(Regex("[a-zA-Z0-9., _-]+")) }
+            Variant(width, height, fps, bandwidth, url, paired?.get("URI"), codecs)
         }
         val heights = variants.map { it.edge }.distinct().sortedDescending()
-        val best = variants.filter { maxHeight == 0 || it.edge <= maxHeight }.maxWithOrNull(
-            compareBy<Variant> { it.edge }.thenBy { it.fps }.thenBy { it.bandwidth }
+        val auto = maxHeight == 0
+        val edge = if (auto) heights.firstOrNull { it <= 720 } ?: heights.lastOrNull()
+            else heights.firstOrNull { it <= maxHeight }
+        val best = variants.filter { it.edge == edge }.maxWithOrNull(
+            compareBy<Variant> { auto && it.codecs?.contains("avc1", true) == true }
+                .thenBy { if (auto) -it.fps else it.fps }.thenBy { it.bandwidth }
         ) ?: return null
+        val ladder = if (auto) variants.filter {
+            when {
+                it.edge < best.edge -> it.bandwidth < best.bandwidth
+                it.edge > best.edge -> it.bandwidth > best.bandwidth
+                else -> it == best
+            }
+        }.sortedBy { it.bandwidth } else listOf(best)
+        val audioGroups = ladder.mapNotNull { it.audio }.distinct()
         val master = buildString {
             appendLine("#EXTM3U")
-            if (best.audio != null) {
-                appendLine("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"${best.audio}\"")
+            audioGroups.forEachIndexed { index, uri ->
+                appendLine("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio$index\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"$uri\"")
             }
-            append("#EXT-X-STREAM-INF:BANDWIDTH=${best.bandwidth},RESOLUTION=${best.width}x${best.height}")
-            if (best.fps > 0) append(",FRAME-RATE=${best.fps}")
-            if (best.audio != null) append(",AUDIO=\"audio\"")
-            appendLine()
-            appendLine(best.url)
+            for (variant in ladder) {
+                append("#EXT-X-STREAM-INF:BANDWIDTH=${variant.bandwidth},RESOLUTION=${variant.width}x${variant.height}")
+                if (variant.fps > 0) append(",FRAME-RATE=${variant.fps}")
+                variant.codecs?.let { append(",CODECS=\"$it\"") }
+                variant.audio?.let { append(",AUDIO=\"audio${audioGroups.indexOf(it)}\"") }
+                appendLine()
+                appendLine(variant.url)
+            }
         }
         return mapOf(
             "streamUrl" to best.url, "hlsMaster" to master, "hlsAudio" to best.audio.orEmpty(), "fps" to best.fps,
             "bitrate" to best.bandwidth,
+            "ladder" to ladder.map { mapOf("bitrate" to it.bandwidth, "height" to it.edge, "codec" to it.codecs.orEmpty()) },
             "quality" to "${best.edge}p", "qualities" to listOf("Auto") + heights.map { "${it}p" }
         )
     }
@@ -126,6 +143,6 @@ internal object WindowsHls {
         } catch (failure: Exception) {
             if (failure is SecurityException || method == "resolveHls" || extractionError(failure) in listOf("UNAVAILABLE", "LOGIN_REQUIRED")) throw failure
         }
-        return YtStreams.resolve(id, maxHeight, includeDash = false) { StreamInfo.getInfo(extractor) }
+        return YtStreams.resolve(id, if (maxHeight == 0) 720 else maxHeight, includeDash = false) { StreamInfo.getInfo(extractor) }
     }
 }

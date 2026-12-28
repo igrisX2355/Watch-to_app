@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../models/models.dart';
@@ -16,7 +17,7 @@ class DesktopSurface extends StatefulWidget {
   });
   final Room room;
   final BoxFit fit;
-  final DesktopPlayer Function(bool official)? create;
+  final DesktopPlayer Function(String mode)? create;
 
   @override
   State<DesktopSurface> createState() => _DesktopSurfaceState();
@@ -30,13 +31,17 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
   bool visible = false;
   Timer? timer;
   bool ended = false;
+  bool recovered = false;
+  final frameWait = Stopwatch();
+  int acquired = 0;
   final opening = Stopwatch();
   final low = Stopwatch();
   Room get room => widget.room;
 
   DesktopControl get desired => (
     playing: room.shouldPlay,
-    rate: state.embeddedVideo ? room.rate : room.effectiveRate,
+    rate: room.effectiveRate,
+    baseRate: room.rate,
     volume: room.volume,
     revision: state.seekRevision,
   );
@@ -69,13 +74,26 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
       _release().ignore();
       return;
     }
-    if (source == state.sourceRevision && player != null) return;
+    if (source == state.sourceRevision && player != null) {
+      if (sent != null && sent != desired && timer?.isActive == true) {
+        timer!.cancel();
+        timer = Timer(Duration.zero, () => _tick(player!));
+      }
+      return;
+    }
+    recovered = false;
+    _start(resolver, state.acceleration);
+  }
+
+  void _start(StreamResolver resolver, String mode) {
     final closing = _release();
     source = state.sourceRevision;
-    final engine =
-        widget.create?.call(state.embeddedVideo) ??
-        (state.embeddedVideo ? OfficialPlayer() : GstPlayer(resolver));
+    final engine = widget.create?.call(mode) ?? GstPlayer(resolver, mode);
     player = engine;
+    acquired = 0;
+    frameWait
+      ..stop()
+      ..reset();
     ended = false;
     low
       ..stop()
@@ -87,6 +105,7 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
     try {
       await closing;
       if (!current(engine)) return;
+      state.desktopPhase('Resolving');
       final initial = desired;
       final start = room.video.isLive || room.positionMs <= 0
           ? null
@@ -109,15 +128,28 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
 
   void _fail(DesktopPlayer engine, Object error) {
     if (!current(engine)) return;
+    final reason = switch (error) {
+      PlatformException(code: 'renderer') => 'RENDERER',
+      StateError(:final message) => message,
+      _ => null,
+    };
+    if (!recovered &&
+        state.acceleration == 'auto' &&
+        const {'DECODER', 'RENDERER', 'TIMEOUT'}.contains(reason)) {
+      recovered = true;
+      state.desktopPhase('Compatibility recovery: $reason');
+      _start(state.resolver!, 'software');
+      setState(() {});
+      return;
+    }
+    state.desktopPhase('Error');
     final failure = error is StreamFailure ? error : null;
     final message =
         failure?.message ??
         (error is TimeoutException
             ? desktopError('TIMEOUT')
-            : error is StateError
-            ? desktopError(error.message)
-            : state.embeddedVideo
-            ? 'Cannot start the YouTube player. Check the WebView2 runtime.'
+            : reason != null
+            ? desktopError(reason)
             : StreamFailure.runtime.message);
     if (engine is GstPlayer) state.resolver?.invalidate(room.video);
     _release().ignore();
@@ -134,20 +166,42 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
             : room.positionMs;
         await engine.update(next, seek).timeout(const Duration(seconds: 5));
         if (!current(engine)) return;
-        if (seek != null) ended = false;
+        if (seek != null) {
+          ended = false;
+          opening
+            ..reset()
+            ..start();
+          state.reportBuffer(
+            room,
+            revision: source,
+            buffered: Duration(milliseconds: seek),
+            buffering: true,
+            percentage: 0,
+          );
+        }
         sent = next;
       }
       final event = await engine.poll().timeout(const Duration(seconds: 5));
       if (!current(engine)) return;
       if (event?['error'] case final String error) throw StateError(error);
-      if (event?['ready'] != true) {
+      if (event?['phase'] case final String phase) state.desktopPhase(phase);
+      final stale =
+          event?['revision'] != null && event!['revision'] != next.revision;
+      if (event?['ready'] != true || stale) {
         if (opening.elapsed.inSeconds >= 30) throw TimeoutException('open');
       } else if (desired == next) {
         opening.stop();
         _sample(engine, event!);
       }
       if (current(engine)) {
-        timer = Timer(const Duration(milliseconds: 150), () => _tick(engine));
+        final interval = desired != next
+            ? 0
+            : stale || event?['ready'] != true
+            ? 70
+            : !next.playing
+            ? 700
+            : 200;
+        timer = Timer(Duration(milliseconds: interval), () => _tick(engine));
       }
     } catch (error) {
       _fail(engine, error);
@@ -171,6 +225,35 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
       state.reportPlayback(room, duration: duration);
     }
     if (engine is GstPlayer && event['width'] > 0 && event['height'] > 0) {
+      final received = event['acquired'] as int;
+      if (received != acquired ||
+          !playing ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden) {
+        acquired = received;
+        frameWait
+          ..stop()
+          ..reset();
+      } else {
+        frameWait.start();
+        if (frameWait.elapsed.inSeconds >= 5) throw StateError('RENDERER');
+      }
+      final decoder = event['decoder'] as String;
+      state.desktopStats = {
+        'Renderer': engine.mode == 'software' ? 'CPU / RGBA' : 'D3D11',
+        if (event['adapter'] != '') 'GPU': event['adapter'] as String,
+        if (event['driver'] != '') 'Driver': event['driver'] as String,
+        'Resolve': '${engine.resolveMs} ms',
+        if (event['first_frame_ms'] != null)
+          'First sample': '${event['first_frame_ms']} ms',
+        if (engine.acquiredMs != null)
+          'First texture': '${engine.acquiredMs} ms',
+        if (engine.advancingMs != null) 'Playing': '${engine.advancingMs} ms',
+        if (event['seek_ms'] > 0) 'Last seek': '${event['seek_ms']} ms',
+        if (event['bandwidth'] > 0)
+          'Download':
+              '${(event['bandwidth'] / 1000000).toStringAsFixed(1)} Mbps',
+        'Texture reads': '$received',
+      };
       final width = event['width'] as int;
       final height = event['height'] as int;
       final size = Size(width.toDouble(), height.toDouble());
@@ -181,31 +264,8 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
         fps: (event['fps'] as num).toDouble(),
         rendered: event['rendered'] as int,
         dropped: event['dropped'] as int,
-        codec: null,
+        codec: decoder.isEmpty ? null : decoder,
       );
-    }
-    if (state.embeddedVideo) {
-      state.setWaitingForGesture(event['blocked'] == true);
-      final rates = event['rates'] as List? ?? const [];
-      state.setDesktopRates(kPlaybackSpeeds.where(rates.contains).toList());
-      if (event['interactive'] == true &&
-          !room.scheduled &&
-          !room.pausedForPeer) {
-        if (playing != room.playing) {
-          if (state.isHost) {
-            state.togglePlayback();
-          } else {
-            sent = null;
-          }
-        }
-        if (event['jump'] == true && !room.video.isLive) {
-          if (state.isHost) {
-            state.seekTo(position ~/ 1000);
-          } else {
-            sent = null;
-          }
-        }
-      }
     }
     state.reportBuffer(
       room,

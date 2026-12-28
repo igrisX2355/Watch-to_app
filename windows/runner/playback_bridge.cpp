@@ -8,6 +8,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -28,21 +29,35 @@ struct PlaybackBridge::Surface {
   int64_t id = -1;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  ComPtr<ID3D11Texture2D> texture;
-  FlutterDesktopGpuSurfaceDescriptor descriptor{};
+  struct Slot {
+    ComPtr<ID3D11Texture2D> texture;
+    FlutterDesktopGpuSurfaceDescriptor descriptor{};
+    FlutterDesktopPixelBuffer pixels{};
+    std::vector<uint8_t> rgba;
+  };
+  using FrameRef = std::shared_ptr<Slot>;
+  FrameRef frames[2];
+  int latest = -1;
+  int acquired = -1;
+  bool software = false;
+  bool has_adapter = false;
+  DXGI_ADAPTER_DESC adapter{};
+  std::string adapter_name;
+  std::string driver;
+  std::atomic<uint64_t> received{0};
   std::mutex mutex;
   std::atomic<bool> closing{false};
-  UINT width = 640;
-  UINT height = 360;
   void* session = nullptr;
   using Retained = std::shared_ptr<Surface>;
-  using Present = bool (*)(uintptr_t, ID3D11Resource*, UINT, UINT, UINT);
-  void* (*open)(const char*, uint64_t, uintptr_t, Present, void (*)(uintptr_t)) = nullptr;
+  using Present = bool (*)(uintptr_t, void*, UINT, UINT, UINT);
+  void* (*open)(const char*, uint64_t, int64_t, uintptr_t, Present, void (*)(uintptr_t)) = nullptr;
   bool (*control)(void*, const char*) = nullptr;
   bool (*status)(void*, char*, size_t) = nullptr;
   void (*close)(void*) = nullptr;
 
-  bool Allocate() {
+  static void Release(void* data) { delete static_cast<FrameRef*>(data); }
+
+  bool Allocate(Slot& slot, UINT width, UINT height) {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
     desc.Height = height;
@@ -50,58 +65,95 @@ struct PlaybackBridge::Surface {
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-    ComPtr<ID3D11Texture2D> next;
     ComPtr<IDXGIResource> resource;
     HANDLE shared = nullptr;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &next)) ||
-        FAILED(next.As(&resource)) || FAILED(resource->GetSharedHandle(&shared))) {
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &slot.texture)) ||
+        FAILED(slot.texture.As(&resource)) || FAILED(resource->GetSharedHandle(&shared))) {
       return false;
     }
-    texture = next;
+    auto& descriptor = slot.descriptor;
     descriptor.struct_size = sizeof(descriptor);
     descriptor.handle = shared;
     descriptor.width = descriptor.visible_width = width;
     descriptor.height = descriptor.visible_height = height;
     descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
+    descriptor.release_callback = Release;
     return true;
   }
 
-  static bool Show(uintptr_t token, ID3D11Resource* source, UINT index,
-                   UINT frame_width, UINT frame_height) {
-    const auto& surface = *reinterpret_cast<Retained*>(token);
-    std::lock_guard<std::mutex> lock(surface->mutex);
-    if (surface->closing.load()) return true;
-    if (!source || !frame_width || !frame_height) return false;
+  bool Copy(Slot& slot, ID3D11Resource* source, UINT index, UINT width, UINT height) {
+    ComPtr<ID3D11Texture2D> image;
+    if (FAILED(source->QueryInterface(IID_PPV_ARGS(&image)))) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    image->GetDesc(&desc);
+    if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.Width < width || desc.Height < height ||
+        desc.MipLevels != 1 || index >= desc.ArraySize || desc.SampleDesc.Count != 1) return false;
     ComPtr<ID3D11Device> frame_device;
     source->GetDevice(&frame_device);
-    if (frame_device.Get() != surface->device.Get() || frame_width != surface->width ||
-        frame_height != surface->height || !surface->texture) {
-      surface->device = frame_device;
-      frame_device->GetImmediateContext(&surface->context);
+    if (frame_device.Get() != device.Get()) {
+      ComPtr<IDXGIDevice> dxgi;
+      ComPtr<IDXGIAdapter> actual;
+      DXGI_ADAPTER_DESC info{};
+      if (FAILED(frame_device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&actual)) ||
+          FAILED(actual->GetDesc(&info)) || (has_adapter &&
+          std::memcmp(&adapter.AdapterLuid, &info.AdapterLuid, sizeof(LUID)) != 0)) return false;
+      device = frame_device;
+      device->GetImmediateContext(&context);
       ComPtr<ID3D11Multithread> safety;
-      if (FAILED(surface->context.As(&safety))) return false;
+      if (FAILED(context.As(&safety))) return false;
       safety->SetMultithreadProtected(TRUE);
-      surface->width = frame_width;
-      surface->height = frame_height;
-      if (!surface->Allocate()) return false;
     }
-    D3D11_BOX box{0, 0, 0, frame_width, frame_height, 1};
-    surface->context->CopySubresourceRegion(surface->texture.Get(), 0, 0, 0, 0,
-                                            source, index, &box);
-    surface->context->Flush();
-    FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
-        surface->registrar, surface->id);
+    ComPtr<ID3D11Device> owner;
+    if (slot.texture) slot.texture->GetDevice(&owner);
+    if (owner.Get() != device.Get() || slot.descriptor.width != width || slot.descriptor.height != height) {
+      if (!Allocate(slot, width, height)) return false;
+    }
+    D3D11_BOX box{0, 0, 0, width, height, 1};
+    context->CopySubresourceRegion(slot.texture.Get(), 0, 0, 0, 0, source, index, &box);
+    context->Flush();
+    return SUCCEEDED(device->GetDeviceRemovedReason());
+  }
+
+  static bool Show(uintptr_t token, void* source, UINT index, UINT width, UINT height) {
+    const auto& surface = *reinterpret_cast<Retained*>(token);
+    if (!source || !width || !height || width > 16384 || height > 16384) return false;
+    {
+      std::lock_guard<std::mutex> lock(surface->mutex);
+      if (surface->closing.load()) return true;
+      const int next = surface->acquired == 0 ? 1 : 0;
+      auto& slot = surface->frames[next];
+      if (slot && slot.use_count() > 1) return true;
+      if (!slot) slot = std::make_shared<Slot>();
+      if (surface->software) {
+        const auto* bytes = static_cast<const uint8_t*>(source);
+        slot->rgba.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
+        slot->pixels.buffer = slot->rgba.data();
+        slot->pixels.width = width;
+        slot->pixels.height = height;
+        slot->pixels.release_callback = Release;
+      } else if (!surface->Copy(*slot, static_cast<ID3D11Resource*>(source), index, width, height)) {
+        return false;
+      }
+      surface->latest = next;
+    }
+    FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(surface->registrar, surface->id);
     return true;
   }
 
-  static const FlutterDesktopGpuSurfaceDescriptor* Frame(size_t, size_t, void* data) {
+  template <typename Descriptor, Descriptor Slot::*member>
+  static const Descriptor* Frame(size_t, size_t, void* data) {
     auto* surface = static_cast<Surface*>(data);
     std::lock_guard<std::mutex> lock(surface->mutex);
-    if (surface->closing.load() || !surface->texture) return nullptr;
-    return &surface->descriptor;
+    if (surface->closing.load() || surface->latest < 0) return nullptr;
+    surface->acquired = surface->latest;
+    const auto& frame = surface->frames[surface->latest];
+    auto& descriptor = frame.get()->*member;
+    descriptor.release_context = new FrameRef(frame);
+    ++surface->received;
+    return &descriptor;
   }
 
-  bool Attach(FlutterDesktopPluginRegistrarRef plugin) {
+  static HMODULE Library() {
     static const auto module = []() -> HMODULE {
       wchar_t path[32768];
       const DWORD length = GetModuleFileNameW(nullptr, path, 32768);
@@ -122,6 +174,11 @@ struct PlaybackBridge::Surface {
       return LoadLibraryExW((bin + L"\\watchto_comparison.dll").c_str(), nullptr,
           LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     }();
+    return module;
+  }
+
+  bool Attach(FlutterDesktopPluginRegistrarRef plugin) {
+    const auto module = Library();
     if (!module || !Bind(module, "comparison_open", open) ||
         !Bind(module, "comparison_control", control) ||
         !Bind(module, "comparison_status", status) ||
@@ -129,9 +186,29 @@ struct PlaybackBridge::Surface {
     registrar = FlutterDesktopRegistrarGetTextureRegistrar(plugin);
     if (!registrar) return false;
     FlutterDesktopTextureInfo info{};
-    info.type = kFlutterDesktopGpuSurfaceTexture;
-    info.gpu_surface_config = {sizeof(FlutterDesktopGpuSurfaceTextureConfig),
-        kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle, Frame, this};
+    ComPtr<IDXGIAdapter> graphics;
+    if (FlutterDesktopPluginRegistrarGetGraphicsAdapter(plugin, &graphics) && graphics &&
+        SUCCEEDED(graphics->GetDesc(&adapter))) {
+      has_adapter = true;
+      char name[512]{};
+      WideCharToMultiByte(CP_UTF8, 0, adapter.Description, -1, name, 512, nullptr, nullptr);
+      adapter_name = name;
+      LARGE_INTEGER version{};
+      if (SUCCEEDED(graphics->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version))) {
+        driver = std::to_string(HIWORD(version.HighPart)) + "." + std::to_string(LOWORD(version.HighPart)) +
+            "." + std::to_string(HIWORD(version.LowPart)) + "." + std::to_string(LOWORD(version.LowPart));
+      }
+    }
+    if (software) {
+      info.type = kFlutterDesktopPixelBufferTexture;
+      info.pixel_buffer_config.callback = Frame<FlutterDesktopPixelBuffer, &Slot::pixels>;
+      info.pixel_buffer_config.user_data = this;
+    } else {
+      info.type = kFlutterDesktopGpuSurfaceTexture;
+      info.gpu_surface_config = {sizeof(FlutterDesktopGpuSurfaceTextureConfig),
+          kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
+          Frame<FlutterDesktopGpuSurfaceDescriptor, &Slot::descriptor>, this};
+    }
     id = FlutterDesktopTextureRegistrarRegisterExternalTexture(registrar, &info);
     return id >= 0;
   }
@@ -157,6 +234,15 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
   const auto plugin = engine->GetRegistrarForPlugin("WatchtoPlayback");
   channel_.SetMethodCallHandler([this, plugin](const auto& call, auto result) {
     const auto* args = call.arguments();
+    if (call.method_name() == "gstWarm") {
+      std::thread([] {
+        void (*warm)() = nullptr;
+        const auto module = Surface::Library();
+        if (module && Bind(module, "comparison_warm", warm)) warm();
+      }).detach();
+      result->Success();
+      return;
+    }
     if (call.method_name() == "openYouTube") {
       const auto* id = args ? std::get_if<std::string>(args) : nullptr;
       if (!id || id->size() != 11 || id->find_first_not_of(
@@ -184,6 +270,7 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
     if (call.method_name() == "gstOpen") {
       const auto* json = std::get_if<std::string>(&values->at(0));
       auto surface = std::make_shared<Surface>();
+      surface->software = values->size() == 2 && std::get<bool>(values->at(1));
       if (!json || !surface->Attach(plugin)) {
         result->Error("renderer");
         return;
@@ -191,7 +278,10 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
       MEMORYSTATUSEX memory{};
       memory.dwLength = sizeof(memory);
       GlobalMemoryStatusEx(&memory);
-      surface->session = surface->open(json->c_str(), memory.ullAvailPhys,
+      int64_t adapter_luid = 0;
+      static_assert(sizeof(adapter_luid) == sizeof(LUID));
+      std::memcpy(&adapter_luid, &surface->adapter.AdapterLuid, sizeof(adapter_luid));
+      surface->session = surface->open(json->c_str(), memory.ullAvailPhys, adapter_luid,
           reinterpret_cast<uintptr_t>(new Surface::Retained(surface)), Surface::Show,
           [](uintptr_t token) { delete reinterpret_cast<Surface::Retained*>(token); });
       if (!surface->session) {
@@ -216,8 +306,12 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
       if (json && surface->control(surface->session, json->c_str())) result->Success();
       else result->Error("control");
     } else if (call.method_name() == "gstStatus") {
-      char status[1024]{};
-      if (surface->status(surface->session, status, sizeof(status))) result->Success(Value(std::string(status)));
+      char status[2048]{};
+      if (surface->status(surface->session, status, sizeof(status))) {
+        result->Success(Value(flutter::EncodableList{Value(std::string(status)),
+            Value(surface->adapter_name), Value(surface->driver),
+            Value(static_cast<int64_t>(surface->received.load()))}));
+      }
       else result->Error("status");
     } else if (call.method_name() == "detach") {
       surfaces_.erase(found);

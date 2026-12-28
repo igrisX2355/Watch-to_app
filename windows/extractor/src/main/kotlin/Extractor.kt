@@ -55,6 +55,7 @@ fun main() {
             workers.submit(method, request) { current ->
                 val result = runCatching {
                     when (method) {
+                        "warm" -> true
                         "check" -> {
                             Class.forName("jdk.dynalink.DynamicLinker")
                             val engine = checkNotNull(javax.script.ScriptEngineManager().getEngineByName("rhino"))

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../utils/utils.dart' show isWindowsDesktop;
 import '../soul_night/appearance.dart';
 import '../soul_night/sky.dart';
 
@@ -19,7 +20,11 @@ class AmbientBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => context.soulNight
-      ? NightSky(festoon: !player, child: child ?? const SizedBox.expand())
+      ? NightSky(
+          festoon: !player,
+          conserveFrames: player && isWindowsDesktop,
+          child: child ?? const SizedBox.expand(),
+        )
       : ColoredBox(
           color: context.palette.bgCanvas,
           child: Stack(

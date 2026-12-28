@@ -7,11 +7,8 @@
 #include "generated_plugin_registrant.h"
 
 #include <media_kit_video/media_kit_video_plugin_c_api.h>
-#include <webview_flutter_windows/webview_flutter_windows_plugin.h>
 
 void RegisterPlugins(flutter::PluginRegistry* registry) {
   MediaKitVideoPluginCApiRegisterWithRegistrar(
       registry->GetRegistrarForPlugin("MediaKitVideoPluginCApi"));
-  WebviewFlutterWindowsPluginRegisterWithRegistrar(
-      registry->GetRegistrarForPlugin("WebviewFlutterWindowsPlugin"));
 }

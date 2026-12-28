@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -31,18 +30,14 @@ class _FixtureClient implements HttpClient {
 }
 
 void main() {
-  final plannerPath = Platform.environment['WATCHTO_TEST_PLANNER'];
-  test('native planner ABI returns owned indexes across repeated seeks', () {
-    final library = DynamicLibrary.open(plannerPath!);
-    addTearDown(library.close);
-    final planner = NativeOpening(library);
+  test('opening planner returns owned indexes across repeated seeks', () {
     const timeline = [0.0, 2.5, 1.5, 3.0, 4.0, 2.0];
-    final initial = planner.select(timeline, Duration.zero);
-    expect(planner.select(timeline, const Duration(seconds: 4)), [0, 1, 3, 4, 5]);
+    final initial = NativeOpening.plan(timeline, Duration.zero);
+    expect(NativeOpening.plan(timeline, const Duration(seconds: 4)), [0, 1, 3, 4, 5]);
     expect(initial, [0, 1, 2, 3]);
-    expect(planner.select([double.nan], Duration.zero), isEmpty);
-    expect(planner.select(timeline, const Duration(seconds: -1)), isEmpty);
-  }, skip: plannerPath == null);
+    expect(NativeOpening.plan([double.nan], Duration.zero), isEmpty);
+    expect(NativeOpening.plan(timeline, const Duration(seconds: -1)), isEmpty);
+  });
 
   test('opening prefetch shares VOD downloads, ranges and release', () async {
     await LocalHlsServer.ensureStarted();
