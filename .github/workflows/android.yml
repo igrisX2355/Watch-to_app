@@ -31,6 +31,20 @@ jobs:
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
       - name: Select required NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Build ARM64 screen sharing and voice library
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: |
+          rustup target add aarch64-linux-android
+          tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="$tools/aarch64-linux-android24-clang++"
+          export AR_aarch64_linux_android="$tools/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build --locked --release --target aarch64-linux-android --target-dir "$RUNNER_TEMP/media" --manifest-path framework/media/Cargo.toml
+          install -Dm644 "$RUNNER_TEMP/media/aarch64-linux-android/release/libwatchto_media.so" android/app/src/main/jniLibs/arm64-v8a/libwatchto_media.so
       - name: Resolve Flutter dependencies
         run: flutter pub get --enforce-lockfile
       - name: Build Android arm64 release APK
@@ -49,7 +63,17 @@ jobs:
             --split-debug-info="$RUNNER_TEMP/watchto-symbols" --tree-shake-icons \
             --build-number="${{ github.run_number }}" \
             --dart-define-from-file="$config"
-          unzip -q build/app/outputs/flutter-apk/app-release.apk 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk")
+          grep -F "package: name='app.watchto.watchto.previous'" <<< "$badging"
+          grep -F "application-label:'Soul Watch Previous'" <<< "$badging"
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
+          native="$RUNNER_TEMP/apk-check/lib/arm64-v8a/libwatchto_media.so"
+          readelf -h "$native" | grep 'AArch64'
+          exports=$(nm -D --defined-only "$native" | awk '{print $NF}')
+          for symbol in watchto_command watchto_free watchto_frame Java_app_watchto_watchto_PartyMedia_{capture,render,picture}; do
+            grep -Fx "$symbol" <<< "$exports" || { echo "Missing $symbol" >&2; exit 1; }
+          done
           for library in "$RUNNER_TEMP"/apk-check/lib/arm64-v8a/*.so; do
             sections=$(readelf -SW "$library")
             if grep -Eq '\.(debug_info|debug_line|symtab) ' <<< "$sections"; then

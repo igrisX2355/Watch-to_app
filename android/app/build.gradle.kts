@@ -36,6 +36,7 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".previous"
             isMinifyEnabled = false
             isShrinkResources = false
             // TODO: Add your own signing config for the release build.
