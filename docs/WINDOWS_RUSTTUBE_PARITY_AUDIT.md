@@ -2,6 +2,22 @@
 
 Baseline: Watchto `a731d57` (Windows run 12), RustTube MIT `d9841c4f97218d54dbd1440ff38376faf59a54f1`, framework `1b44d71`. Locations below refer to those revisions. Android is outside the change set.
 
+## Windows run 16 and local preflight — December 28, 2026
+
+Run `52282042668` at `ced11ae` built and packaged successfully. All 32 native tests passed including the separately run libmpv controller test; 66 Flutter checks passed and two skipped. The public check failed. The helper exited successfully but reported `public=false listed=0 video_candidates=0`, then `VERIFICATION_REQUIRED` at `PlaybackJobs.request` (`lib/services/windows_playback.dart:79`). There was no video for selection, relay, buffering or decoding. This result does not mean the clip itself is private. The diagnostic archive `Watchto-Windows-UNQUALIFIED-16` (ID `18044871962`) was downloaded and checked against the source SHA in `BUILD.txt` and the pinned libmpv hash. It is not a release.
+
+### Termux first, no GitHub or release build required
+
+Run from the integration app root with cached Cargo dependencies. Use the version-pinned Python helper at `build/yt-dlp` or set `WATCHTO_TEST_YTDLP`. For decoding, use the locally unpacked Termux libmpv or set `WATCHTO_TEST_MPV` to its absolute path. `play` also needs the existing Flutter dependencies and compatibility library. Choose one network check as needed; stop on a refusal.
+
+- `sh tool/check_windows_playback.sh offline` — format check and 34 native tests including the empty-inventory regression and 2160p60 controller fixture. All passed, 1.07 s test execution excluding compilation.
+- `sh tool/check_windows_playback.sh resolve jNQXAC9IVRw` — real acquisition and selection without compiling Flutter. About 5 s total on a warm cache; 24 formats, 12 video candidates, 240p15. This does not test decoding.
+- `sh tool/check_windows_playback.sh play jNQXAC9IVRw` — actual Rust library, Flutter bridge, loopback relay and libmpv with null outputs. Passed with 4521 ms acquisition and 1232 ms A/V probe. Not a Windows GPU or high-rate network test.
+
+An isolated synthetic helper returning an empty list and a verification warning reproduced the same failure through both the Rust preflight (0.09 s test execution) and the Flutter bridge at line 79. This replay approximates the redacted failure, not a captured response. A synthetic 2160p59.94 selection passed the strict 2160p60 check and correctly failed a mismatched 1440p60 request.
+
+The updated workflow stages the pinned helper once. For public probes it runs the Rust acquisition test before Flutter setup, voice, release compilation and packaging. If blocked here, no package is produced. If successful, the final packaged A/V test is still required. The workflow passed local `actionlint`; it has not run on Windows since this change. Local results cannot predict which network will require viewer verification. Do not re-dispatch an unchanged refused probe. For an affected PC, collect the build SHA, video ID and exact player message, not cookies or signed URLs.
+
 ## RustTube v1.4.2 comparison after run 15 — December 28, 2026
 
 Compared `18163c93e80187c0eb9259b07671d8e47724db2b` with the original pin. `src/api/streams.rs:1329` (`ytdlp_inventory`) is unchanged from `d9841c4:1296`. This is the signed-out helper path, not RustTube's full Auto dispatcher or account handling. The upstream default is still Auto (`src/store.rs:290`).

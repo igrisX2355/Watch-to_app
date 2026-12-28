@@ -64,6 +64,7 @@ Baseline targeted Flutter suite: 18 passed, optional visual capture skipped. Ver
 
 ### Windows follow-up — 2026-12-28
 
+- **Run 16 / local-first checks:** the Windows helper returned zero formats and `VERIFICATION_REQUIRED` before decoding. The same public clip played in Termux. Use `sh tool/check_windows_playback.sh offline` and `sh tool/check_windows_playback.sh play VIDEO_ID` before another release attempt; `resolve VIDEO_ID` isolates acquisition. See `docs/WINDOWS_RUSTTUBE_PARITY_AUDIT.md` for evidence and the early Windows preflight. No new Windows build or qualification after run 16.
 - **After run 15:** `docs/WINDOWS_RUSTTUBE_PARITY_AUDIT.md` records the RustTube v1.4.2 parser comparison, subtitle-only warning and standalone HLS fixes, and redacted helper diagnostics. Termux: 32 native, 38 framework and 128 Flutter tests passed; one optional capture skipped. Auto and HLS played at 240p15. Run 15 failed public qualification with `VERIFICATION_REQUIRED`; neither parser fix proves that failure resolved. Windows uses the signed-out helper, not RustTube's full Auto/account path.
 - **After runs 13/14:** fixed incomplete A/V metadata and HDR selection, and surfaced an explicit unsynchronized YouTube browser action for verification. 30 native playback and 38 social framework tests passed. Earlier counts below describe the pre-CI checkpoint.
 - Track acquisition, theme and invites in `docs/WINDOWS_RUSTTUBE_PARITY_AUDIT.md`. Keep this pass isolated from Android and the deployed framework.

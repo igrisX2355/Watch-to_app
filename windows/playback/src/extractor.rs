@@ -5,7 +5,11 @@ use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
 
 #[cfg(windows)]
 fn command() -> Result<Command> {
+    #[cfg(not(test))]
     let root = crate::bundle_dir().ok_or("RUNTIME")?.join("yt-dlp");
+    #[cfg(test)]
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WATCHTO_TEST_HELPER_DIR").ok_or("RUNTIME")?);
     let mut command = Command::new(root.join("yt-dlp.exe"));
     command.current_dir(root).creation_flags(0x08000000);
     Ok(command)
@@ -167,6 +171,17 @@ pub async fn lookup(id: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_inventory_with_verification_stops_before_selection() {
+        for data in [br#"{"formats":[]}"#.as_slice(), br#"{}"#] {
+            assert_eq!(
+                decode(true, data, b"WARNING: Sign in to confirm you're not a bot"),
+                Err("VERIFICATION_REQUIRED")
+            );
+            assert!(decode(true, data, b"").is_ok());
+        }
+    }
 
     #[test]
     fn metadata_only_does_not_hide_the_reason_for_missing_video() {

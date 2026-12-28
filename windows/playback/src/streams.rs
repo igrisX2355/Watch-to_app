@@ -631,6 +631,37 @@ pub(crate) async fn fixture_selection() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn acquisition_preflight() {
+        let Ok(id) = std::env::var("WATCHTO_TEST_PUBLIC_VIDEO") else {
+            fixture_selection().await;
+            return;
+        };
+        let height = match std::env::var("PUBLIC_QUALITY").as_deref() {
+            Ok("1440p60") => 1440,
+            Ok("2160p60") => 2160,
+            Ok("auto" | "") | Err(_) => 0,
+            _ => panic!("Invalid public quality"),
+        };
+        let args = json!({"id": id, "method": "resolve", "maxHeight": height});
+        let selected = tokio::time::timeout(Duration::from_secs(18), resolve(&args))
+            .await
+            .unwrap_or(Err("TIMEOUT"))
+            .unwrap_or_else(|reason| panic!("Public acquisition stopped: {reason}"));
+        assert!(selected["id"] == id && selected["streamUrl"].is_string());
+        if height != 0 {
+            assert_eq!(selected["quality"], format!("{height}p"));
+            assert!((selected["fps"].as_f64().unwrap_or_default() - 60.).abs() <= 0.1);
+            assert_eq!(selected["isLive"], false);
+            assert!(selected["durationSec"].as_u64().unwrap_or_default() > 60);
+        }
+        println!(
+            "Public acquisition passed: {} {} {} fps; decode not tested",
+            selected["source"], selected["quality"], selected["fps"]
+        );
+    }
+
     #[tokio::test]
     async fn signed_out_inventory_pairs_fresh_audio_and_ignores_protected_formats() {
         let response = json!({
