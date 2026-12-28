@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <application
-        android:label="Watchto"
+        android:label="Soul Watch"
         android:name=".WatchtoApp"
         android:icon="@mipmap/ic_launcher">
         <service android:name=".ShareService" android:foregroundServiceType="mediaProjection" android:exported="false"/>

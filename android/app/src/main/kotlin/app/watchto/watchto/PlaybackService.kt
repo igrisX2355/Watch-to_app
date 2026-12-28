@@ -21,7 +21,7 @@ class PlaybackService : Service() {
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val notification = NotificationCompat.Builder(this, "playback")
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Watchto is playing")
+            .setContentTitle("Soul Watch is playing")
             .setContentText("Tap to return to playback")
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)

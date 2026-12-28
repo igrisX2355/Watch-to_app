@@ -494,7 +494,7 @@ class AppState extends ChangeNotifier {
           video: VideoItem(
             id: '',
             title: preview['name'],
-            channel: 'Watchto',
+            channel: 'Soul Watch',
             durationSec: 0,
             posterSeed: invite,
           ),
@@ -649,7 +649,7 @@ class AppState extends ChangeNotifier {
       video: VideoItem(
         id: playback.videoId ?? '',
         title: server.name,
-        channel: 'Watchto',
+        channel: 'Soul Watch',
         durationSec: 0,
         posterSeed: playback.videoId ?? server.id,
         fromYouTube: true,
@@ -781,7 +781,7 @@ class AppState extends ChangeNotifier {
       room.video = VideoItem(
         id: video,
         title: room.name,
-        channel: 'Watchto',
+        channel: 'Soul Watch',
         durationSec: 0,
         posterSeed: video,
         fromYouTube: true,
@@ -821,7 +821,7 @@ class AppState extends ChangeNotifier {
       ChatMessage(
         id: 'notice-${_client.newMessageId()}',
         authorId: '',
-        authorName: 'Watchto',
+        authorName: 'Soul Watch',
         avatarSeed: 'orbit',
         text: text,
         time: DateTime.now(),

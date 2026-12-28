@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/app.dart';
 import 'package:watchto/services/stream_resolver.dart';
 import 'package:watchto/services/video_feed.dart';
+import 'package:watchto/soul_night/appearance.dart';
 import 'package:watchto/models/models.dart';
 import 'package:watchto/widgets/cards.dart';
 
@@ -16,7 +17,10 @@ void main() {
   final messenger = binding.defaultBinaryMessenger;
   setUp(() {
     nativePlayback = true;
-    SharedPreferences.setMockInitialValues({'displayName': 'Tester'});
+    SharedPreferences.setMockInitialValues({
+      'displayName': 'Tester',
+      AppearanceController.preferenceKey: '{"experience":"classic"}',
+    });
   });
   tearDown(() {
     messenger.setMockMethodCallHandler(channel, null);

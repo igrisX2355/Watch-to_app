@@ -172,7 +172,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 _infoRow(context, 'Output', 'System default', p, t),
               ]),
               const SizedBox(height: Spacing.s6),
-              Text('Watchto · v0.1 · design preview', style: t.caption),
+              Text('Soul Watch', style: t.caption),
             ],
           ),
         ),

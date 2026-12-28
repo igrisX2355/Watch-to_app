@@ -137,7 +137,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     SectionHeader(
                       title: _query.isNotEmpty
                           ? 'Search results'
-                          : 'Popular on Watchto',
+                          : 'Popular on Soul Watch',
                     ),
                   const SizedBox(height: 12),
                   if (videos.isEmpty &&

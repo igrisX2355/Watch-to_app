@@ -17,7 +17,7 @@ Future<void> showThemes(BuildContext context) => showModalBottomSheet<void>(
   builder: (context) => const PanelSheet(
     icon: Icons.auto_awesome_rounded,
     title: 'Themes',
-    subtitle: 'Only changes how Watchto looks on this device.',
+    subtitle: 'Only changes how Soul Watch looks on this device.',
     child: _Themes(),
   ),
 );

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/app.dart';
 import 'package:watchto/screens/room_screen.dart';
+import 'package:watchto/services/framework_client.dart';
 import 'package:watchto/services/mock_service.dart';
 import 'package:watchto/soul_night/appearance.dart';
 import 'package:watchto/soul_night/celebrations.dart';
@@ -15,6 +16,16 @@ import 'package:watchto/state/app_state.dart';
 import 'package:watchto/theme/app_theme.dart';
 import 'package:watchto/widgets/room_video_surface.dart';
 import 'package:watchto/widgets/share_stage.dart';
+
+class _InviteClient extends FrameworkClient {
+  _InviteClient() : super(baseUrl: 'https://fixture.invalid');
+
+  @override
+  Future<List<ServerChat>> chatHistory(String roomId) async => [];
+
+  @override
+  Stream<Map<String, dynamic>> watchRoom(String roomId) => const Stream.empty();
+}
 
 void main() {
   const capture = bool.fromEnvironment('WATCHTO_RENDER_SOUL');
@@ -58,11 +69,15 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
-  Future<AppState> room(WidgetTester tester, {bool reduced = false}) async {
+  Future<AppState> room(
+    WidgetTester tester, {
+    bool reduced = false,
+    FrameworkClient? client,
+  }) async {
     await setup(tester);
-    final state = AppState()..setDisplayName('Meera', avatar: 'orbit2');
+    final state = AppState(client: client)
+      ..setDisplayName('Meera', avatar: 'orbit2');
     addTearDown(state.dispose);
-    state.appearance.update(experience: UiExperience.soulNight);
     state.openRoom(MockService().featuredRoom()..playing = false);
     await tester.pumpWidget(
       RepaintBoundary(
@@ -109,9 +124,8 @@ void main() {
       const RepaintBoundary(key: frame, child: WatchtoApp()),
     );
     await settle(tester);
+    expect(find.byType(NightSky), findsOneWidget);
     await tester.tap(find.text('Themes'));
-    await settle(tester);
-    await tester.tap(find.text('Soul Night'));
     await settle(tester);
     await shot(tester, 'themes');
     await tester.tap(find.text('Soul animations'));
@@ -143,7 +157,50 @@ void main() {
     await settle(tester);
     expect(find.text('Profile & preferences'), findsOneWidget);
     expect(find.byType(NightSky), findsNothing);
+    restored.restore(await SharedPreferences.getInstance());
+    expect(restored.night, isFalse);
+    restored.dispose();
   });
+
+  for (final remote in [false, true]) {
+    testWidgets(
+      '${remote ? 'Remote' : 'Local'} invitations copy only the room code',
+      (tester) async {
+        final state = await room(
+          tester,
+          client: remote ? _InviteClient() : null,
+        );
+        final code = state.activeRoom!.code;
+        final copied = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied.add(call.arguments['text'] as String);
+            }
+            return null;
+          },
+        );
+        await tester.tap(find.byTooltip('Invite'));
+        if (remote) {
+          await settle(tester);
+          await tester.tap(find.text('Copy room code'));
+        }
+        await settle(tester);
+        expect(copied, [code]);
+        if (!remote) {
+          await tester.tap(find.byTooltip('More'));
+          await settle(tester);
+          await tester.tap(find.text('Room settings'));
+          await settle(tester);
+          await tester.tap(find.byTooltip('Copy code'));
+          await settle(tester);
+          expect(copied, [code, code]);
+        }
+        await tester.pump(const Duration(seconds: 3));
+      },
+    );
+  }
 
   testWidgets('celebrations stay in chat and fullscreen discards all effects', (
     tester,

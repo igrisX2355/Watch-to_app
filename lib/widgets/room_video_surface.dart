@@ -150,7 +150,7 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
   Future<void> _initialize() async {
     MediaKit.ensureInitialized();
     final player = Player(
-      configuration: const PlayerConfiguration(title: 'Watchto'),
+      configuration: const PlayerConfiguration(title: 'Soul Watch'),
     );
     _player = player;
     final controller = VideoController(

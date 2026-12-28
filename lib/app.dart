@@ -32,7 +32,7 @@ class _WatchtoAppState extends State<WatchtoApp> {
   }
 
   ThemeMode _theme = ThemeMode.dark;
-  bool _night = false;
+  late bool _night = _state.appearance.night;
 
   void _updateTheme() {
     if (_theme != _state.themeMode || _night != _state.appearance.night) {
@@ -65,7 +65,7 @@ class _WatchtoAppState extends State<WatchtoApp> {
     return AppScope(
       state: _state,
       child: MaterialApp(
-        title: 'Watchto',
+        title: 'Soul Watch',
         themeAnimationDuration: Duration.zero,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),

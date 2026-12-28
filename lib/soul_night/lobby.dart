@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
 import '../widgets/cards.dart';
+import '../widgets/wordmark.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/video_feed_view.dart';
 import 'souls.dart';
@@ -191,7 +192,7 @@ class _CinemaLobbyState extends State<CinemaLobby> {
           children: [
             Row(
               children: [
-                Expanded(child: Text('Watchto', style: type.h2)),
+                const Expanded(child: Align(alignment: Alignment.centerLeft, child: FittedBox(fit: BoxFit.scaleDown, child: Wordmark(size: 24)))),
                 IconButton(
                   tooltip: 'Explore videos',
                   onPressed: widget.onExplore,

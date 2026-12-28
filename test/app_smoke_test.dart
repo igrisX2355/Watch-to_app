@@ -8,7 +8,7 @@ import 'package:watchto/screens/room_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('first launch saves name and opens Discover', (tester) async {
+  testWidgets('first launch saves name and opens the Soul Night lobby', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const WatchtoApp());
     await tester.pump();
@@ -19,14 +19,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Discover'), findsWidgets);
+    expect(find.text('Lobby'), findsWidgets);
+    expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).title, 'Soul Watch');
     expect((await SharedPreferences.getInstance()).getString('displayName'), 'Meera');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(const WatchtoApp());
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('What should we call you?'), findsNothing);
-    expect(find.text('Discover'), findsWidgets);
+    expect(find.text('Lobby'), findsWidgets);
     expect(tester.widget<AppScope>(find.byType(AppScope)).notifier!.user!.name, 'Meera');
   });
 

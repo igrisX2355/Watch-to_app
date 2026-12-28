@@ -29,7 +29,7 @@ class ShareService:Service(){
     override fun onCreate(){
         super.onCreate();worker.start();handler=Handler(worker.looper)
         if(Build.VERSION.SDK_INT>=26)getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("screen","Screen sharing",NotificationManager.IMPORTANCE_LOW))
-        val notification=androidx.core.app.NotificationCompat.Builder(this,"screen").setSmallIcon(android.R.drawable.ic_menu_share).setContentTitle("Watchto is sharing your screen").setOngoing(true).build()
+        val notification=androidx.core.app.NotificationCompat.Builder(this,"screen").setSmallIcon(android.R.drawable.ic_menu_share).setContentTitle("Soul Watch is sharing your screen").setOngoing(true).build()
         startForeground(817,notification)
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
@@ -72,7 +72,7 @@ class ShareService:Service(){
                 }
             }
         },handler)
-        if(display==null)display=projection!!.createVirtualDisplay("Watchto",columns,rows,density,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,next.surface,null,handler)
+        if(display==null)display=projection!!.createVirtualDisplay("Soul Watch",columns,rows,density,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,next.surface,null,handler)
         else {display?.resize(columns,rows,density);display?.surface=next.surface}
         reader?.close();reader=next;event?.invoke(listOf(columns,rows))
     }

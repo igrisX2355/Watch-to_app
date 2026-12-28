@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'feedback.dart';
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
@@ -8,6 +10,17 @@ import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'buttons.dart';
 import '../soul_night/themes.dart';
+
+Future<void> copyRoomCode(BuildContext context, String code) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: code));
+    if (context.mounted) showWtToast(context, 'Room code copied · $code');
+  } on PlatformException {
+    if (context.mounted) {
+      showWtToast(context, 'Could not copy room code', icon: Icons.error_outline);
+    }
+  }
+}
 
 Future<void> showRoomSettings(BuildContext context, Room room) {
   return showModalBottomSheet<void>(
@@ -75,7 +88,7 @@ class _RoomSettingsSheet extends StatelessWidget {
                       tooltip: 'Copy code',
                       size: WtSize.target,
                       filled: false,
-                      onPressed: () {},
+                      onPressed: () => copyRoomCode(context, room.code),
                     ),
                   ],
                 ),

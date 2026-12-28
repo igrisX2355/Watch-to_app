@@ -24,7 +24,7 @@ enum SoulFeature {
 
 class AppearanceController extends ChangeNotifier {
   static const preferenceKey = 'appearance.v1';
-  UiExperience experience = UiExperience.classic;
+  UiExperience experience = UiExperience.soulNight;
   ThemeMode brightness = ThemeMode.dark;
   SoulMotion motion = SoulMotion.balanced;
   double intensity = .7;
@@ -41,7 +41,7 @@ class AppearanceController extends ChangeNotifier {
       if (data is! Map) return;
       experience =
           UiExperience.values.asNameMap()[data['experience']] ??
-          UiExperience.classic;
+          UiExperience.soulNight;
       brightness =
           ThemeMode.values.asNameMap()[data['brightness']] ?? ThemeMode.dark;
       motion =
