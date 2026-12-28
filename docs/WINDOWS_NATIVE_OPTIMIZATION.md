@@ -84,6 +84,27 @@ the connection and mute controls. System default is available for both.
   staging set including controller and GIO: 58.34 MiB. Verify the built ZIP,
   portable plugins, both native DLLs and build SHA before distribution.
 
+## Windows build 18 · verified 2026-12-28
+
+Windows-only [run 52324431801](https://github.com/igrisX2355/Watch-to_app/actions/runs/52324431801)
+succeeded in 14m52s at `7d59ad4e8ca2a1322ff4d4d175369ee2fddfba68`.
+The JVM checks, five Windows controller tests, 63 Windows Flutter tests,
+media library, native release and portable runtime checks passed. The generated
+media test ran locally, not on the Windows runner. Separately the opt-in room
+render test generated 33 temporary frames and matched all on a second run.
+This checks reproducibility and layout, not Windows GPU rendering or frame time.
+
+- [Soul-Watch-Windows-x64-Native-18](https://github.com/igrisX2355/Watch-to_app/actions/runs/52324431801/artifacts/18064170760)
+  (artifact `18064170760`, 88,043,603 bytes, 14-day retention).
+- Downloaded SHA-256 matched GitHub:
+  `5632afcdb084acb99c435c9dd7ab7c004d2c63a8303826c3912cd3ccf8e4cdf7`.
+- ZIP CRC passed; checked build SHA, x64 app and both native libraries, all 86
+  manifest entries, GIO, Java, extractor, product name and seven embedded icon
+  sizes. No WebView2, yt-dlp, libmpv, retired playback DLL or debug files found.
+- Build 17 → 18: ZIP 160.98 → 83.96 MiB (−47.8%); unpacked files 377.66 →
+  165.55 MiB (−56.2%). Extract the entire ZIP into a new directory, not over
+  build 17. Launch `watchto.exe` and check `BUILD.txt` for the exact SHA.
+
 ## Hardware and network checks still required
 
 Start with `zSRU1y1pn38` windowed on the sixth-generation i5, then resize and
