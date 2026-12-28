@@ -24,7 +24,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   final _search = TextEditingController();
   String _filter = 'All';
   String _query = '';
+  int _submission = 0;
   void _searchVideos(String query) => setState(() => _query = query.trim());
+  void _submitSearch(String query) => setState(() {
+    _query = query.trim();
+    _submission++;
+  });
 
   @override
   void dispose() {
@@ -55,6 +60,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
 
     return VideoFeedView(
       query: _query,
+      submission: _submission,
       fillViewport: _filter != 'Live',
       builder: (feed, scroll) {
         final videos = _filter == 'Live'
@@ -85,6 +91,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           child: WtSearchField(
                             controller: _search,
                             onChanged: _searchVideos,
+                            onSubmitted: _submitSearch,
                           ),
                         ),
                     ],
@@ -99,6 +106,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                     WtSearchField(
                       controller: _search,
                       onChanged: _searchVideos,
+                      onSubmitted: _submitSearch,
                     ),
                   ],
                   const SizedBox(height: 16),

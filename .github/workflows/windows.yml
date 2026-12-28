@@ -66,7 +66,7 @@ jobs:
         run: |
           flutter pub get --enforce-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          flutter test --no-pub test/desktop_comparison_test.dart test/windows_parity_test.dart test/native_playback_test.dart test/screen_share_test.dart test/room_clock_test.dart
+          flutter test --no-pub test/desktop_comparison_test.dart test/windows_parity_test.dart test/native_playback_test.dart test/screen_share_test.dart test/room_clock_test.dart test/soul_night_test.dart
       - name: Build voice and screen sharing client library
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
@@ -96,5 +96,14 @@ jobs:
           name: Soul-Watch-Windows-x64-Native-${{ github.run_number }}
           compression-level: 9
           path: build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build and smoke test the standalone EXE
+        run: ./tool/package_standalone.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Soul-Watch-Windows-x64-Standalone-${{ github.run_number }}
+          compression-level: 0
+          path: build/windows/standalone/Soul Watch.exe
           if-no-files-found: error
           retention-days: 14

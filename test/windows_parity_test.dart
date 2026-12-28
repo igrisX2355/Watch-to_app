@@ -20,6 +20,10 @@ import 'package:watchto/widgets/room_settings_sheet.dart';
 void main() {
   const code = '1234567890ABCDEF';
   final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+  final invitePlatforms = TargetPlatformVariant({
+    TargetPlatform.android,
+    TargetPlatform.windows,
+  });
 
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -73,16 +77,17 @@ void main() {
     expect(android.night, isFalse);
   });
 
-  test('Windows accepts room codes and Watchto invite links only', () {
-    expect(windowsRoomCode(' ${code.toLowerCase()} '), code);
+  test('Room invites accept full codes and Watchto links only', () {
+    expect(parseRoomInvite(' ${code.toLowerCase()} '), code);
     expect(
-      windowsRoomCode('https://watchto.app/r/$code/?ref=party#join'),
+      parseRoomInvite('https://watchto.app/r/$code/?ref=party#join'),
       code,
     );
-    expect(windowsRoomCode('watchto.app/r/$code'), code);
-    expect(windowsRoomCode('https://another.example/r/$code'), isNull);
-    expect(windowsRoomCode('https://watchto.app/other/$code'), isNull);
-    expect(windowsRoomCode('invalid'), isNull);
+    expect(parseRoomInvite('watchto.app/r/$code'), code);
+    expect(parseRoomInvite('https://another.example/r/$code'), isNull);
+    expect(parseRoomInvite('https://watchto.app/other/$code'), isNull);
+    expect(parseRoomInvite('https://watchto.app@another.example/r/$code'), isNull);
+    expect(parseRoomInvite('9F2KQM'), isNull);
   });
 
   testWidgets(
@@ -117,7 +122,7 @@ void main() {
       }
       expect(writes, [code, 'https://watchto.app/r/$code']);
     },
-    variant: windows,
+    variant: invitePlatforms,
   );
 
   test(

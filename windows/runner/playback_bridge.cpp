@@ -126,7 +126,17 @@ struct PlaybackBridge::Surface {
       if (!slot) slot = std::make_shared<Slot>();
       if (surface->software) {
         const auto* bytes = static_cast<const uint8_t*>(source);
-        slot->rgba.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
+        const size_t row_bytes = static_cast<size_t>(width) * 4;
+        if (index < row_bytes) return false;
+        slot->rgba.resize(row_bytes * height);
+        if (index == row_bytes) {
+          std::memcpy(slot->rgba.data(), bytes, slot->rgba.size());
+        } else {
+          for (size_t row = 0; row < height; ++row) {
+            std::memcpy(slot->rgba.data() + row * row_bytes,
+                        bytes + row * index, row_bytes);
+          }
+        }
         slot->pixels.buffer = slot->rgba.data();
         slot->pixels.width = width;
         slot->pixels.height = height;

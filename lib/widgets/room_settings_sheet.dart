@@ -5,7 +5,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
-import '../utils/utils.dart' show isWindowsDesktop;
+import '../utils/utils.dart' show parseRoomInvite;
 import 'feedback.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
@@ -16,7 +16,7 @@ Future<void> copyRoomInvite(BuildContext context, String code, {bool link = fals
   final text = link ? 'https://watchto.app/r/$code' : code;
   try {
     await Clipboard.setData(ClipboardData(text: text));
-  } on PlatformException {
+  } catch (_) {
     if (context.mounted) {
       showWtToast(context, 'Could not copy invite', icon: Icons.error_outline);
     }
@@ -49,6 +49,11 @@ class _RoomSettingsSheet extends StatelessWidget {
     final room = state.activeRoom;
     if (room == null) return const SizedBox.shrink();
     final host = state.isHost;
+    final code = state.remote
+        ? parseRoomInvite(room.code)
+        : !state.backendReady && !state.solo
+        ? room.code
+        : null;
 
     return AnimatedBuilder(
       animation: state,
@@ -74,31 +79,32 @@ class _RoomSettingsSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: Spacing.s3),
-              _row(
+              if (code != null) _row(
                 context,
-                'Code',
-                Row(
+                state.remote ? 'Code' : 'Local code',
+                Flexible(flex: 3, child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      room.code,
+                    Flexible(child: Text(
+                      code,
+                      textAlign: TextAlign.end,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
                       style: t.mono.copyWith(
                         color: p.accentStrong,
                         letterSpacing: 2,
                       ),
-                    ),
+                    )),
                     const SizedBox(width: Spacing.s2),
                     WtIconButton(
                       icon: Icons.copy_rounded,
                       tooltip: 'Copy code',
                       size: WtSize.target,
                       filled: false,
-                      onPressed: isWindowsDesktop
-                          ? () => copyRoomInvite(context, room.code)
-                          : () {},
+                      onPressed: () => copyRoomInvite(context, code),
                     ),
                   ],
-                ),
+                )),
               ),
               const SizedBox(height: Spacing.s3),
               _row(

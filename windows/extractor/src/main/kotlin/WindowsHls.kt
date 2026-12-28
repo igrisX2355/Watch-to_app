@@ -63,7 +63,7 @@ internal object WindowsHls {
         val heights = variants.map { it.edge }.distinct().sortedDescending()
         val auto = maxHeight == 0
         val edge = if (auto) heights.firstOrNull { it <= 720 } ?: heights.lastOrNull()
-            else heights.firstOrNull { it <= maxHeight }
+            else heights.firstOrNull { it == maxHeight }
         val best = variants.filter { it.edge == edge }.maxWithOrNull(
             compareBy<Variant> { auto && it.codecs?.contains("avc1", true) == true }
                 .thenBy { if (auto) -it.fps else it.fps }.thenBy { it.bandwidth }
@@ -93,7 +93,8 @@ internal object WindowsHls {
         return mapOf(
             "streamUrl" to best.url, "hlsMaster" to master, "hlsAudio" to best.audio.orEmpty(), "fps" to best.fps,
             "bitrate" to best.bandwidth,
-            "ladder" to ladder.map { mapOf("bitrate" to it.bandwidth, "height" to it.edge, "codec" to it.codecs.orEmpty()) },
+            "ladder" to ladder.map { mapOf("bitrate" to it.bandwidth, "width" to it.width, "height" to it.height,
+                "fps" to it.fps, "codec" to it.codecs.orEmpty()) },
             "quality" to "${best.edge}p", "qualities" to listOf("Auto") + heights.map { "${it}p" }
         )
     }
@@ -121,7 +122,7 @@ internal object WindowsHls {
     }
 
     fun resolve(id: String, maxHeight: Int, method: String): Map<String, Any?> {
-        if (method == "resolveTracks") return YtStreams.resolve(id, maxHeight, includeDash = false)
+        if (method == "resolveTracks") return YtStreams.resolve(id, maxHeight, includeDash = false, preferHighFps = maxHeight > 0)
         val now = System.currentTimeMillis()
         cached?.takeIf { it.id == id && now - it.at in 0..600_000L }?.let { entry ->
             select(entry.text, maxHeight)?.let { return it + entry.metadata }
@@ -130,8 +131,8 @@ internal object WindowsHls {
         extractor.fetchPage()
         try {
             val text = playlist(extractor.hlsUrl)
-            val selection = select(text, maxHeight) ?: error("No HLS variant")
             val live = extractor.streamType == StreamType.LIVE_STREAM
+            val selection = select(text, if (live) 0 else maxHeight) ?: error("No HLS variant")
             val metadata = mapOf(
                 "id" to id, "title" to extractor.name, "channel" to extractor.uploaderName,
                 "durationSec" to extractor.length, "isLive" to live,
@@ -143,6 +144,7 @@ internal object WindowsHls {
         } catch (failure: Exception) {
             if (failure is SecurityException || method == "resolveHls" || extractionError(failure) in listOf("UNAVAILABLE", "LOGIN_REQUIRED")) throw failure
         }
-        return YtStreams.resolve(id, if (maxHeight == 0) 720 else maxHeight, includeDash = false) { StreamInfo.getInfo(extractor) }
+        return YtStreams.resolve(id, if (maxHeight == 0) 720 else maxHeight,
+            includeDash = false, preferHighFps = maxHeight > 0) { StreamInfo.getInfo(extractor) }
     }
 }

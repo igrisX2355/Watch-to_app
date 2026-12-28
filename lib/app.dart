@@ -4,7 +4,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'utils/utils.dart' show isWindowsDesktop;
 import 'theme/app_theme.dart';
 import 'theme/tokens.dart';
-import 'widgets/ambient_background.dart';
 import 'widgets/wordmark.dart';
 import 'state/app_state.dart';
 import 'services/yt_service.dart';
@@ -77,8 +76,7 @@ class _WatchtoAppState extends State<WatchtoApp> {
         home: _loaded
             ? const _RootView()
             : const Scaffold(
-                body: AmbientBackground(
-                  child: Center(
+                body: Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -87,7 +85,6 @@ class _WatchtoAppState extends State<WatchtoApp> {
                         CircularProgressIndicator(strokeWidth: 2),
                       ],
                     ),
-                  ),
                 ),
               ),
       ),

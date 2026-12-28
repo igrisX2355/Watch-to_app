@@ -43,7 +43,7 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
     final engine = defaultTargetPlatform == TargetPlatform.android
         ? 'Media3 (ExoPlayer)'
         : isWindowsDesktop
-        ? 'Rust / GStreamer'
+        ? 'Native player'
         : 'libmpv (media_kit)';
 
     return AnimatedBuilder(

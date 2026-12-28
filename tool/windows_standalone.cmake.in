@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.20)
+project(soul_watch_package LANGUAGES C CXX RC)
+
+set(sdk "@SDK@/C")
+add_executable(soul_watch WIN32 "@SOURCE@/windows_standalone.cpp" package.rc
+  "${sdk}/7zAlloc.c" "${sdk}/7zArcIn.c" "${sdk}/7zBuf.c" "${sdk}/7zBuf2.c"
+  "${sdk}/7zCrc.c" "${sdk}/7zCrcOpt.c" "${sdk}/7zDec.c" "${sdk}/7zStream.c"
+  "${sdk}/Bcj2.c" "${sdk}/Bra.c" "${sdk}/Bra86.c" "${sdk}/BraIA64.c"
+  "${sdk}/CpuArch.c" "${sdk}/Delta.c" "${sdk}/LzmaDec.c" "${sdk}/Lzma2Dec.c")
+target_include_directories(soul_watch PRIVATE "${sdk}" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(soul_watch PRIVATE cxx_std_17)
+target_compile_definitions(soul_watch PRIVATE Z7_EXTRACT_ONLY _WIN32_WINNT=0x0A00)
+target_link_libraries(soul_watch PRIVATE shell32 ole32 uuid user32)
+set_property(TARGET soul_watch PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+set_target_properties(soul_watch PROPERTIES OUTPUT_NAME "Soul Watch")

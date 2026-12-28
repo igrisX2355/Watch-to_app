@@ -6,8 +6,40 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.services.youtube.ItagItem
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 class ExtractorTest {
+    @Test fun manualProgressiveSelectionPrefersHighestFpsWithoutChangingDefault() {
+        val id = "fpsfallback"
+        val url = "https://example.googlevideo.com/track"
+        val info = StreamInfo(0, url, url, StreamType.VIDEO_STREAM, id, "test", 0).apply {
+            audioStreams = emptyList()
+            videoOnlyStreams = emptyList()
+            videoStreams = listOf(30, 60).map { rate ->
+                VideoStream.Builder().setId("$rate").setContent("$url/$rate", true)
+                    .setMediaFormat(MediaFormat.MPEG_4).setIsVideoOnly(false).setResolution("720p")
+                    .setItagItem(ItagItem.getItag(22).apply {
+                        width = 1280
+                        height = 720
+                        codec = "avc1"
+                        fps = rate
+                    }).build()
+            }
+        }
+        try {
+            assertEquals("$url/30", YtStreams.resolve(id, 720) { info }["streamUrl"])
+            val manual = WindowsHls.resolve(id, 720, "resolveTracks")
+            assertEquals("$url/60", manual["streamUrl"])
+            assertEquals(60, manual["fps"])
+        } finally {
+            WindowsHls.invalidate(id)
+        }
+    }
+
     private val master = """
         #EXTM3U
         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="other",NAME="Other",URI="https://example.googlevideo.com/other.m3u8"
@@ -33,6 +65,11 @@ class ExtractorTest {
         assertEquals(59.94, capped["fps"])
         assertEquals("1440p", capped["quality"])
         assertTrue((capped["hlsMaster"] as String).contains("1440.m3u8"))
+    }
+
+    @Test fun manualHlsNeverSubstitutesAMissingResolution() {
+        assertNull(WindowsHls.select(master, 1080))
+        assertNull(WindowsHls.select(master, 4320))
     }
 
     @Test fun autoKeepsLadderAndPairedAudioButStartsLight() {

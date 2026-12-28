@@ -53,6 +53,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
   final _search = TextEditingController();
   final _link = TextEditingController();
   String _query = '';
+  int _submission = 0;
   bool _parsing = false;
 
   @override
@@ -148,7 +149,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
               border: p.reflection,
               boxShadow: WtElevation.e3(p.isDark),
             ),
-            child: VideoFeedView(query: _query, builder: (feed, scroll) => CustomScrollView(
+            child: VideoFeedView(query: _query, submission: _submission, builder: (feed, scroll) => CustomScrollView(
               controller: scroll,
               shrinkWrap: true,
               slivers: [
@@ -166,6 +167,10 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                           controller: _search,
                           autofocus: true,
                           onChanged: (query) => setState(() => _query = query.trim()),
+                          onSubmitted: (query) => setState(() {
+                            _query = query.trim();
+                            _submission++;
+                          }),
                           style: t.bodyL.copyWith(color: p.textPrimary),
                           cursorColor: p.accentBase,
                           decoration: InputDecoration(

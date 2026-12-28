@@ -51,6 +51,7 @@ enum StreamFailure implements Exception {
 
 class StreamResolver {
   static const _timeout = Duration(seconds: 20);
+  final _searches = <(String, String?), Future<VideoPage>>{};
 
   Future<void> openWithFallback(
     VideoItem video,
@@ -164,8 +165,19 @@ class StreamResolver {
   }
 
   Future<VideoPage> search(String query, String? cursor) async {
+    final normalized = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final key = (normalized.toLowerCase(), cursor);
+    final request = _searches.putIfAbsent(key, () => _search(normalized, cursor));
+    try {
+      return await request;
+    } finally {
+      if (identical(_searches[key], request)) _searches.remove(key);
+    }
+  }
+
+  Future<VideoPage> _search(String query, String? cursor) async {
     final page = await NativeCore.search(
-      query.trim(),
+      query,
       cursor,
     ).timeout(_timeout);
     return (

@@ -172,8 +172,8 @@ class GstPlayer extends DesktopPlayer {
 String desktopError(String code) => switch (code) {
   'RENDERER' => 'Video display failed. Try Compatibility in Player settings.',
   'DENIED' => 'The media server denied playback.',
-  'TRANSPORT' => 'GStreamer could not read the stream.',
-  'DECODER' => 'GStreamer could not decode the stream.',
+  'TRANSPORT' => 'The player could not read the stream.',
+  'DECODER' => 'The player could not decode this video format.',
   'TIMEOUT' => 'The player stopped responding.',
   'SEEK' => 'This stream does not support that seek or playback speed.',
   _ => 'Player initialization failed ($code).',

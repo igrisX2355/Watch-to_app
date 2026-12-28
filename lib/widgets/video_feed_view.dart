@@ -11,10 +11,12 @@ class VideoFeedView extends StatefulWidget {
     required this.query,
     required this.builder,
     this.fillViewport = true,
+    this.submission = 0,
   });
 
   final String query;
   final bool fillViewport;
+  final int submission;
   final Widget Function(VideoFeed feed, ScrollController scroll) builder;
 
   @override
@@ -26,6 +28,7 @@ class _VideoFeedViewState extends State<VideoFeedView> {
   VideoFeed? _feed;
   Timer? _debounce;
   int _checkedCount = 0;
+  int _lastSubmission = 0;
 
   @override
   void initState() {
@@ -34,8 +37,8 @@ class _VideoFeedViewState extends State<VideoFeedView> {
   }
 
   void _nearEnd() {
-    final feed = _feed!;
-    if (_scroll.hasClients &&
+    final feed = _feed;
+    if (feed != null && _scroll.hasClients &&
         _scroll.position.extentAfter < 500 &&
         feed.hasMore &&
         !feed.failed &&
@@ -55,6 +58,13 @@ class _VideoFeedViewState extends State<VideoFeedView> {
   void didUpdateWidget(VideoFeedView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.query != oldWidget.query) _reset();
+    if (widget.submission != oldWidget.submission && _feed != null) {
+      _debounce?.cancel();
+      final feed = _feed!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && feed == _feed) feed.start();
+      });
+    }
   }
 
   @override
@@ -71,16 +81,18 @@ class _VideoFeedViewState extends State<VideoFeedView> {
       final feed = _feed = widget.query.isEmpty
           ? state.feed
           : state.videoFeed(widget.query);
+      final submitted = widget.submission != _lastSubmission;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || feed != _feed) return;
         if (_scroll.hasClients && _scroll.offset != 0) _scroll.jumpTo(0);
-        if (feed.query.isEmpty) {
+        if (feed.query.isEmpty || submitted) {
           feed.start();
         } else {
-          _debounce = Timer(const Duration(milliseconds: 200), feed.start);
+          _debounce = Timer(const Duration(milliseconds: 120), feed.start);
         }
       });
     }
+    _lastSubmission = widget.submission;
     final feed = _feed!;
     return ListenableBuilder(
       listenable: feed,

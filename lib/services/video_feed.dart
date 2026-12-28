@@ -14,6 +14,7 @@ class VideoFeed extends ChangeNotifier {
   final Future<VideoPage> Function(String? cursor) _fetch;
   final items = <VideoItem>[];
   final _ids = <String>{};
+  final _pages = <String>{};
   String? _cursor;
   bool _started = false;
   bool _disposed = false;
@@ -65,11 +66,15 @@ class VideoFeed extends ChangeNotifier {
       final page = await _fetch(_cursor);
       if (_disposed) return;
       final first = _cursor == null;
-      if (first) items.clear();
+      if (first && (page.items.isNotEmpty || page.next != null)) {
+        items.clear();
+        _ids.clear();
+      }
       for (final video in page.items) {
         if (video.id.isNotEmpty && _ids.add(video.id)) items.add(video);
       }
-      _cursor = page.next == _cursor ? null : page.next;
+      final next = page.next;
+      _cursor = next != null && _pages.add(next) ? next : null;
       if (first &&
           query.isEmpty &&
           items.isNotEmpty &&

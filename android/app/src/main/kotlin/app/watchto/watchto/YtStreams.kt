@@ -40,7 +40,7 @@ object YtStreams {
 
     /** Resolve playable URLs for [id], capped at [maxHeight] (0 = best available). */
     fun resolve(
-        id: String, maxHeight: Int, includeDash: Boolean = true,
+        id: String, maxHeight: Int, includeDash: Boolean = true, preferHighFps: Boolean = false,
         fetch: () -> StreamInfo = { StreamInfo.getInfo(yt, "https://www.youtube.com/watch?v=$id") }
     ): Map<String, Any?> {
         val (cached, version) = synchronized(this) {
@@ -69,8 +69,11 @@ object YtStreams {
         val heights = (adaptive + muxed).map { it.qualityEdge }.distinct().sortedDescending()
         val target = heights.firstOrNull { maxHeight == 0 || it <= maxHeight }
             ?: heights.lastOrNull()
-        val chosen = adaptive.firstOrNull { it.qualityEdge == target }
-        val mux = muxed.firstOrNull { it.qualityEdge == target }
+        fun select(tracks: List<VideoStream>) = if (preferHighFps && !live)
+            tracks.filter { it.qualityEdge == target }.maxByOrNull { it.fps }
+        else tracks.firstOrNull { it.qualityEdge == target }
+        val mux = select(muxed)
+        val chosen = select(adaptive)?.takeUnless { preferHighFps && mux != null && mux.fps > it.fps }
         val available = linkedSetOf("Auto")
         if (!live || liveUrl == null) available.addAll(heights.map(::qualityLabel))
         val base = linkedMapOf<String, Any?>(
@@ -124,6 +127,7 @@ object YtStreams {
             base["quality"] = qualityLabel(mux.qualityEdge)
             base["resolution"] = "${mux.width}x${mux.height}"
             base["codec"] = mux.codec
+            if (preferHighFps) base["fps"] = mux.fps
         } else {
             throw IllegalStateException("No playable streams were found for this video")
         }

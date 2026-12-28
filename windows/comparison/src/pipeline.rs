@@ -1,5 +1,7 @@
 use super::{buffer::Buffer, Control, Source, Status, Target};
 use gst::{prelude::*, ClockTime, Element, MessageView, State};
+#[cfg(any(windows, test))]
+use gst_video::{VideoFormat, VideoInfo, VideoMeta};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc, Mutex},
@@ -7,6 +9,37 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+#[cfg(any(windows, test))]
+fn with_rgba_frame<T>(sample: &gst::Sample, consume: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+    let info = VideoInfo::from_caps(sample.caps()?).ok()?;
+    if info.format() != VideoFormat::Rgba || info.width() == 0 || info.height() == 0 {
+        return None;
+    }
+    let buffer = sample.buffer()?;
+    let meta = buffer.meta::<VideoMeta>();
+    let (offset, stride) = if let Some(meta) = meta {
+        if meta.format() != info.format()
+            || meta.width() != info.width()
+            || meta.height() != info.height()
+            || meta.n_planes() != 1
+        {
+            return None;
+        }
+        (meta.offset()[0], meta.stride()[0])
+    } else {
+        (info.offset()[0], info.stride()[0])
+    };
+    let stride = usize::try_from(stride).ok()?;
+    let row = (info.width() as usize).checked_mul(4)?;
+    if stride < row {
+        return None;
+    }
+    let last_row = stride.checked_mul(info.height() as usize - 1)?;
+    let end = offset.checked_add(last_row)?.checked_add(row)?;
+    let bytes = buffer.map_readable().ok()?;
+    Some(consume(bytes.get(offset..end)?, stride as u32))
+}
 
 #[cfg(windows)]
 #[repr(C)]
@@ -48,18 +81,16 @@ fn present(
         .unwrap_or_default();
     #[cfg(windows)]
     let shown = if software {
-        let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-        let bytes = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-        width > 0
-            && height > 0
-            && bytes.len() == width as usize * height as usize * 4
-            && (target.present)(
+        with_rgba_frame(&sample, |bytes, stride| {
+            (target.present)(
                 target.context,
                 bytes.as_ptr() as *mut _,
-                0,
+                stride,
                 width as u32,
                 height as u32,
             )
+        })
+        .unwrap_or(false)
     } else {
         unsafe {
             let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
@@ -243,46 +274,97 @@ fn build(source: &Source, sink: gst::Bin) -> Result<(Pipeline, Element)> {
     }
 }
 
-fn decoder_policy(source: &Source) -> Vec<u32> {
-    let mut hardware = Vec::new();
-    if cfg!(windows) {
-        let decoders = gst::ElementFactory::factories_with_type(
-            gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
-            gst::Rank::NONE,
-        );
-        for factory in decoders {
-            let name = factory.name();
-            if name.starts_with("d3d11") && name.ends_with("dec") {
-                let rank = match source.mode.as_str() {
-                    "software" => gst::Rank::NONE,
-                    "hardware" => gst::Rank::PRIMARY + 100,
-                    _ => gst::Rank::PRIMARY + 1,
-                };
-                factory.set_rank(rank);
-                if rank != gst::Rank::NONE {
-                    hardware.push(name.to_string());
-                }
+#[cfg(any(windows, test))]
+pub(super) fn supports_rendition(caps: &gst::CapsRef, variant: &super::Rendition) -> bool {
+    let Some((codec, mut request)) = variant.codec.split(',').map(str::trim).find_map(|codec| {
+        let caps = gst_pbutils::codec_utils_caps_from_mime_codec(codec)?;
+        caps.structure(0)?.name().starts_with("video/").then_some((codec, caps))
+    }) else {
+        return false;
+    };
+    let request_mut = request.make_mut();
+    for structure in request_mut.iter_mut() {
+        if let Some(profile) = codec.strip_prefix("vp09.").and_then(|details| details.split('.').next()) {
+            let Ok(profile @ 0..=3) = profile.parse::<u8>() else { return false };
+            structure.set("profile", profile.to_string());
+        }
+        if variant.width > 0 && variant.height > 0 {
+            structure.set("width", variant.width as i32);
+            structure.set("height", variant.height as i32);
+        }
+        if variant.fps.is_finite() && variant.fps > 0. && variant.fps <= 240. {
+            let fraction = gst::Fraction::approximate_f64(variant.fps);
+            if let Some(fraction) = fraction {
+                structure.set("framerate", fraction);
             }
         }
     }
-    safe_ladder(source, &hardware)
+    caps.can_intersect(&request)
 }
 
-pub(super) fn safe_ladder(source: &Source, hardware: &[String]) -> Vec<u32> {
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn maps_offset_and_padded_rgba_rows() {
+        gst::init().unwrap();
+        let caps = VideoInfo::builder(VideoFormat::Rgba, 2, 2).build().unwrap().to_caps().unwrap();
+        for (stride, offset, size, valid) in [(16, 4, 36, true), (-16, 20, 36, false), (16, 4, 27, false)] {
+            let mut buffer = gst::Buffer::from_mut_slice((0..size as u8).collect::<Vec<_>>());
+            VideoMeta::add_full(buffer.get_mut().unwrap(), gst_video::VideoFrameFlags::empty(), VideoFormat::Rgba, 2, 2, &[offset], &[stride]).unwrap();
+            let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+            let result = with_rgba_frame(&sample, |bytes, stride| {
+                assert_eq!(stride, 16);
+                assert_eq!(&bytes[..8], &[4, 5, 6, 7, 8, 9, 10, 11]);
+                assert_eq!(&bytes[16..24], &[20, 21, 22, 23, 24, 25, 26, 27]);
+            });
+            assert_eq!(result.is_some(), valid);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn decoder_policy(source: &Source, adapter: i64) -> Vec<u32> {
+    let mut hardware = Vec::new();
+    let decoders = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+        gst::Rank::NONE,
+    );
+    for factory in decoders {
+        let name = factory.name();
+        if !name.starts_with("d3d11") || !name.ends_with("dec") {
+            continue;
+        }
+        let matches_adapter = source.mode != "software"
+            && adapter != 0
+            && factory.create().build().ok().is_some_and(|decoder| {
+                decoder.find_property("adapter-luid").is_some()
+                    && decoder.property::<i64>("adapter-luid") == adapter
+            });
+        factory.set_rank(if matches_adapter {
+            gst::Rank::PRIMARY + 100
+        } else {
+            gst::Rank::NONE
+        });
+        if matches_adapter {
+            hardware.extend(factory.static_pad_templates().iter().filter_map(|pad| {
+                (pad.direction() == gst::PadDirection::Sink).then(|| pad.caps())
+            }));
+        }
+    }
+    safe_ladder(source, |variant| hardware.iter().any(|caps| supports_rendition(caps, variant)))
+}
+
+pub(super) fn safe_ladder(
+    source: &Source,
+    supported: impl Fn(&super::Rendition) -> bool,
+) -> Vec<u32> {
     let blocked = source
         .ladder
         .iter()
         .filter(|variant| variant.height > 720 && u64::from(variant.bitrate) > source.bitrate)
-        .filter(|variant| {
-            let codec = match variant.codec.split('.').next().unwrap_or("") {
-                "avc1" | "avc3" => "h264",
-                "hvc1" | "hev1" => "h265",
-                "vp09" | "vp9" => "vp9",
-                "av01" => "av1",
-                _ => return variant.height > 1080 || source.mode == "software",
-            };
-            !hardware.iter().any(|name| name.contains(codec))
-        })
+        .filter(|variant| !supported(variant))
         .map(|variant| variant.bitrate)
         .min();
     let mut ladder: Vec<_> = source
@@ -315,15 +397,19 @@ pub(super) fn run(
 ) -> Result<()> {
     let opened = Instant::now();
     gst::init().map_err(|_| "RUNTIME")?;
-    let ladder = decoder_policy(&source);
     let software = source.mode == "software";
     let adapter = target.adapter;
+    #[cfg(windows)]
+    let ladder = decoder_policy(&source, adapter);
+    #[cfg(not(windows))]
+    let ladder = safe_ladder(&source, |_| false);
     let (guard, volume) = build(&source, video_sink(target, status, software, opened)?)?;
     let pipeline = &guard.0;
     #[cfg(windows)]
     if !software && adapter != 0 {
         unsafe {
-            let device = gst_d3d11_device_new_for_adapter_luid(adapter, 0);
+            const D3D11_CREATE_DEVICE_BGRA_SUPPORT: u32 = 0x20;
+            let device = gst_d3d11_device_new_for_adapter_luid(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT);
             if device.is_null() {
                 return Err("RENDERER");
             }

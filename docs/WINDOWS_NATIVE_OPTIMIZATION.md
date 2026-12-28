@@ -1,7 +1,8 @@
 # Soul Watch · Windows native player
 
 Work on `test/windows-player-comparison` only. Rollback: `a90ec10`, build 17
-(161 MiB ZIP, 377.7 MiB installed). Do not deploy Android or the server.
+(161 MiB ZIP, 377.7 MiB installed). Android and Windows test-branch release
+artifacts are authorized. Do not deploy the server.
 
 ## Baseline and qualification
 
@@ -115,3 +116,35 @@ clients. Switch Bluetooth/headset and default endpoints while muted and live;
 verify both directions, unplug/reconnect, and screen-share start/pause/return.
 Physical audio, echo, production relay grants, sustained 4K60 and the actual
 YouTube response cannot be qualified by the loopback tests.
+
+## Standalone release candidate · 2026-12-28
+
+- Shared fixes: Soul Night fullscreen barrage, pending-message removal and
+  deduplication, full online invite codes/links versus local codes, cached feed
+  refresh and coalesced searches. Live Android and Windows invite tests use a
+  local framework binary, not a deployed server. Android keeps its existing
+  codec order. Only Windows manual progressive selection opts into FPS priority.
+- Windows checks the matching adapter's decoder caps, handles RGBA offsets and
+  row padding, and requests D3D11 BGRA support. Test the i5-6300U/HD 520 at
+  the actual display refresh rate. Intel's 60 Hz DP/eDP output specification
+  does not establish 4K60 decode; native HDMI is limited to 24 Hz at 4096×2304.
+  Record the chosen decoder, codec/profile, CPU load, drops and power on both
+  AC and battery before claiming smooth playback. Linux media-driver tables
+  cannot establish what the Windows driver exposes.
+- Local gates: 123 Flutter tests passed including live invites; three optional
+  tests skipped (visual capture and legacy libmpv/HLS fixtures). Dart analysis:
+  99 info messages, no warnings/errors. Eight extractor tests and eight Rust
+  controller tests passed, plus the generated 59.94 fps playback/seek fixture.
+  All ten Android unit tests passed (buffering, voice routes, stream selection).
+- Repacking **build 18**, not the new release, produced a 69,051,904-byte x64
+  cross-compiled test EXE. Windows CI checks the final `Soul Watch.exe` against
+  a strict 80,000,000-byte limit. The embedded 7z payload uses the public-domain
+  ip7z/7zip 26.06 LZMA SDK. A locked, versioned directory under
+  `%LOCALAPPDATA%\Soul Watch\Portable` stores the expanded app. The launcher
+  validates archive paths and file CRCs and stages repairs before replacing a
+  damaged cache. CRCs detect corruption, not publisher authenticity.
+- CI uploads the folder fallback separately, then tests cold, warm and repaired
+  standalone launches without system GStreamer on PATH. These checks do not
+  qualify hardware decoding. If the standalone fails, extract the entire Native
+  artifact to a fresh folder and run `watchto.exe`. With all instances closed,
+  old Portable cache directories can be deleted. Pre-change source: `103f1f3`.

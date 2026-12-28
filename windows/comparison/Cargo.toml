@@ -12,6 +12,14 @@ gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_24"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+gst-pbutils = { package = "gstreamer-pbutils", version = "0.25", features = ["v1_24"] }
+gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_24"] }
+
+[dev-dependencies]
+gst-pbutils = { package = "gstreamer-pbutils", version = "0.25", features = ["v1_24"] }
+gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_24"] }
+
 [profile.release]
 strip = "symbols"
 lto = "thin"

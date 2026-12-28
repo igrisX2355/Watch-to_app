@@ -12,6 +12,7 @@ import '../widgets/misc.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
 import '../routing/routes.dart';
+import '../utils/utils.dart';
 import 'room_screen.dart';
 
 class JoinRoomScreen extends StatefulWidget {
@@ -44,10 +45,18 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
   }
 
   Future<void> _resolve() async {
+    if (!mounted || _resolving || _joining) return;
     final state = AppScope.of(context);
     final raw = _code.text.trim();
-    if (raw.length < 4) {
+    if (raw.isEmpty) {
       setState(() => _error = 'Enter a room code or invite link.');
+      return;
+    }
+    if (state.backendReady && parseRoomInvite(raw) == null) {
+      setState(
+        () => _error =
+            'Enter the full 16-character room code or Watchto invite link.',
+      );
       return;
     }
     setState(() {
@@ -55,12 +64,26 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
       _error = null;
       _preview = null;
     });
-    final room = await state.resolveCode(raw);
+    Room? room;
+    try {
+      room = await state.resolveCode(raw);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _resolving = false;
+          _error =
+              'Could not reach online rooms. Check your connection and retry.';
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _resolving = false;
       if (room == null) {
-        _error = 'No room found for that code. Check it and try again.';
+        _error = state.backendReady
+            ? 'No room found for that code. Check it and try again.'
+            : 'No local room found. Online rooms are unavailable on this build.';
       } else {
         _preview = room;
       }
@@ -70,7 +93,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
   Future<void> _join() async {
     final state = AppScope.of(context);
     final room = _preview;
-    if (room == null) return;
+    if (room == null || _joining) return;
     setState(() => _joining = true);
     try {
       final joined = await state.confirmJoin(room);
@@ -152,7 +175,10 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                                 controller: _code,
                                 prefixIcon: Icons.tag_rounded,
                                 label: 'Room code',
-                                hint: '9F2KQM',
+                                hint: AppScope.of(context).backendReady
+                                    ? '16-character code or invite link'
+                                    : 'Local room code',
+                                enabled: !_resolving,
                                 onSubmitted: (_) => _resolve(),
                               ),
                               if (_error != null) ...[
@@ -206,17 +232,13 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                                                   _preview!.name,
                                                   style: t.title,
                                                 ),
-                                                Text(
-                                                  'Hosted by ${_preview!.host?.name ?? 'host'} · ${_preview!.participants.length} here',
-                                                  style: t.caption,
-                                                ),
+                                                if (_preview!.host case final host?)
+                                                  Text(
+                                                    'Hosted by ${host.name}',
+                                                    style: t.caption,
+                                                  ),
                                               ],
                                             ),
-                                          ),
-                                          LiveBadge(
-                                            label: _preview!.playing
-                                                ? 'LIVE'
-                                                : 'PAUSED',
                                           ),
                                         ],
                                       ),
@@ -236,8 +258,9 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                               const SizedBox(height: Spacing.s2),
                               Center(
                                 child: TextButton(
-                                  onPressed: () =>
-                                      setState(() => _preview = null),
+                                  onPressed: _joining
+                                      ? null
+                                      : () => setState(() => _preview = null),
                                   child: Text(
                                     'Use a different code',
                                     style: t.label.copyWith(

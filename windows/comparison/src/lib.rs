@@ -26,6 +26,10 @@ struct Source {
 struct Rendition {
     bitrate: u32,
     height: u32,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    fps: f64,
     codec: String,
 }
 

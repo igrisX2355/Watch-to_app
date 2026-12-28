@@ -19,8 +19,9 @@ Future<void> until(bool Function() ready,String label)async{
 
 void main(){
   final binary=File(Platform.environment['WATCHTO_SERVER_BIN'] ?? 'framework/target/debug/watchto-social-framework');
-  test('Windows code, link and friend invites join a live Rust room',()async{
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+  test('$platform code, link and friend invites join a live Rust room',()async{
+    debugDefaultTargetPlatformOverride = platform;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     SharedPreferences.setMockInitialValues({});
     final root=await Directory.systemTemp.createTemp('watchto-live');
@@ -51,6 +52,8 @@ void main(){
     host.togglePlayback();
     await until(()=>host.connection==ConnectionStatus.connected,'host socket');
     expect((await guest.resolveCode(room.code.toLowerCase()))?.id, room.id);
+    expect(room.code, matches(RegExp(r'^[0-9a-fA-F]{16}$')));
+    expect(await guest.resolveCode(room.code.substring(0, 6)), isNull);
     expect(await guest.resolveCode('not-a-room'), isNull);
     expect(await guest.resolveCode('https://unrelated.example/r/${room.code}'), isNull);
     expect(await guest.resolveCode('0000000000000000'), isNull);
@@ -142,4 +145,5 @@ void main(){
     await until(()=>host.activeRoom==null,'kick');
     guest.leaveRoom();
   },skip:!binary.existsSync());
+  }
 }

@@ -563,17 +563,10 @@ class AppState extends ChangeNotifier {
 
   Future<Room?> resolveCode(String code) async {
     if (_client.configured) {
-      if (!await _ensureSession()) return null;
+      final invite = parseRoomInvite(code);
+      if (invite == null) return null;
+      if (!await _ensureSession()) throw StateError('Service unavailable');
       try {
-        final invite = isWindowsDesktop ? windowsRoomCode(code) : code
-            .trim()
-            .split(RegExp('[?#]'))
-            .first
-            .split('/')
-            .where((part) => part.isNotEmpty)
-            .last
-            .toUpperCase();
-        if (invite == null) return null;
         final preview = await _client.previewInvite(invite);
         return Room(
           id: preview['room_id'],
@@ -588,8 +581,9 @@ class AppState extends ChangeNotifier {
             posterSeed: invite,
           ),
         );
-      } catch (_) {
-        return null;
+      } on ApiException catch (error) {
+        if (error.status == 404 || error.status == 410) return null;
+        rethrow;
       }
     }
     for (final room in _rooms) {

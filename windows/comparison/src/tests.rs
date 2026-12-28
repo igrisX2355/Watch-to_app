@@ -15,6 +15,7 @@ fn invalid_source_cannot_create_a_session() {
 
 #[test]
 fn auto_caps_before_the_first_unsupported_codec_even_if_later_rates_are_safe() {
+    gst::init().unwrap();
     let source: Source = serde_json::from_value(serde_json::json!({
         "uri": "file:///fixture", "live": false, "bitrate": 2000000,
         "control": {"rate": 1.0, "playing": true, "volume": 0.5},
@@ -25,13 +26,31 @@ fn auto_caps_before_the_first_unsupported_codec_even_if_later_rates_are_safe() {
         ]
     }))
     .unwrap();
-    let mut hardware = vec!["d3d11h264dec".into()];
-    assert_eq!(pipeline::safe_ladder(&source, &hardware), [2_000_000]);
-    hardware.push("d3d11av1dec".into());
+    let h264: gst::Caps = "video/x-h264".parse().unwrap();
+    let av1: gst::Caps = "video/x-av1".parse().unwrap();
+    assert_eq!(pipeline::safe_ladder(&source, |variant| pipeline::supports_rendition(&h264, variant)), [2_000_000]);
     assert_eq!(
-        pipeline::safe_ladder(&source, &hardware),
+        pipeline::safe_ladder(&source, |variant| pipeline::supports_rendition(&h264, variant) || pipeline::supports_rendition(&av1, variant)),
         [2_000_000, 3_000_000, 4_000_000]
     );
+}
+
+#[test]
+fn auto_checks_profile_dimensions_and_frame_rate() {
+    gst::init().unwrap();
+    let caps: gst::Caps = "video/x-vp9,profile=(string)0,width=(int)[1,2560],height=(int)[1,1440],framerate=(fraction)[0/1,60/1]".parse().unwrap();
+    let mut variant = Rendition { bitrate: 10_000_000, width: 2560, height: 1440, fps: 60., codec: "vp09.00.51.08,mp4a.40.2".into() };
+    assert!(pipeline::supports_rendition(&caps, &variant));
+    variant.fps = 120.;
+    assert!(!pipeline::supports_rendition(&caps, &variant));
+    variant.fps = 60.;
+    variant.width = 3840;
+    variant.height = 2160;
+    assert!(!pipeline::supports_rendition(&caps, &variant));
+    variant.width = 2560;
+    variant.height = 1440;
+    variant.codec = "vp09.02.51.10,mp4a.40.2".into();
+    assert!(!pipeline::supports_rendition(&caps, &variant));
 }
 
 #[test]
@@ -138,12 +157,16 @@ fn real_muxed_and_split_playback() {
             ladder: vec![
                 Rendition {
                     bitrate: 500_000,
+                    width: 320,
                     height: 180,
+                    fps: 59.94,
                     codec: "avc1".into(),
                 },
                 Rendition {
                     bitrate: 2_000_000,
+                    width: 1280,
                     height: 720,
+                    fps: 59.94,
                     codec: "avc1".into(),
                 },
             ],
