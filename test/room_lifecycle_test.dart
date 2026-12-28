@@ -3,7 +3,28 @@ import 'dart:async';
 import 'package:watchto/services/framework_client.dart' hide PlaybackState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:watchto/state/app_state.dart';
-import 'package:watchto/models/models.dart';
+import 'package:watchto/models/models.dart' hide PlaybackState;
+import 'package:watchto/services/framework_client.dart' as api show PlaybackState;
+
+class _PendingCommands extends _ChatFixture {
+  final calls = <String>[];
+  final pending = Completer<api.PlaybackState>();
+
+  @override
+  Stream<Map<String, dynamic>> watchRoom(String roomId) => const Stream.empty();
+
+  @override
+  Future<api.PlaybackState> commandPlayback(String roomId, {
+    bool seek = false,
+    double rate = 1, required String videoId, required int positionMs,
+    required bool playing, required int expectedRevision,
+  }) {
+    calls.add(roomId);
+    if (roomId == 'first') return pending.future;
+    return Future.value(api.PlaybackState(videoId: videoId, positionMs: positionMs,
+        playing: playing, pausedForPeer: false, revision: 1, serverTimeMs: 1));
+  }
+}
 
 class _ChatFixture extends FrameworkClient {
   _ChatFixture() : super(baseUrl: 'https://fixture.invalid');
@@ -22,12 +43,38 @@ class _ChatFixture extends FrameworkClient {
     String roomId, {
     String? messageId,
     required String emoji,
+    bool active = true,
   }) async {
     if (rejectReaction) throw StateError('Rejected');
   }
 }
 
 void main() {
+  testWidgets('switching rooms retires pending host commands', (tester) async {
+    final client = _PendingCommands();
+    final state = AppState(client: client)..setDisplayName('Host');
+    addTearDown(state.dispose);
+    Room room(String id) => Room(id: id, code: 'ROOM', name: id, hostId: 'you',
+        video: VideoItem.fromMap({'id': 'xgSpG8UmStk'}));
+    final first = room('first');
+    state.openRoom(first);
+    state.togglePlayback();
+    state.togglePlayback();
+    await tester.pump();
+    expect(client.calls, ['first']);
+    final second = room('second');
+    state.openRoom(second);
+    state.togglePlayback();
+    await tester.pump();
+    expect(client.calls, ['first', 'second']);
+    client.pending.complete(const api.PlaybackState(videoId: 'xgSpG8UmStk',
+        positionMs: 5000, playing: false, pausedForPeer: false, revision: 7, serverTimeMs: 2));
+    await tester.pump();
+    expect(client.calls, ['first', 'second']);
+    expect(first.playbackRevision, 0);
+    expect(second.playbackRevision, 1);
+  });
+
   VideoItem vid(String id) => VideoItem(
     id: id,
     title: 'Video $id',
@@ -76,9 +123,9 @@ void main() {
     expect(room.messages.last.text, 'live');
     expect(room.messages.last.showBarrage, isTrue);
     expect(room.messages.last.replyTo, same(original));
-    void react(String actor) => client.events.add({
+    void react(String actor, {bool active = true}) => client.events.add({
       'type': 'reaction',
-      'data': {'identity_id': actor, 'emoji': '💜', 'message_id': 'original'},
+      'data': {'identity_id': actor, 'emoji': '💜', 'message_id': 'original', 'active': active},
     });
     state.toggleReaction(original, '💜');
     react('you');
@@ -86,6 +133,9 @@ void main() {
     await tester.pump();
     expect(original.reactions['💜'], {'you', 'guest'});
     react('guest');
+    await tester.pump();
+    expect(original.reactions['💜'], {'you', 'guest'});
+    react('guest', active: false);
     await tester.pump();
     expect(original.reactions['💜'], {'you'});
     expect(effects.where((event)=>event.emoji=='💜').map((event)=>event.actor),unorderedEquals(['you','guest']));

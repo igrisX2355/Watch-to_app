@@ -1,12 +1,14 @@
 import 'dart:ffi';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:flutter/services.dart';
 
 import 'package:ffi/ffi.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'windows_extractor.dart';
+import 'windows_playback.dart';
+import 'windows_player.dart';
+import 'room_player.dart';
 
 typedef _Text = Pointer<Utf8>;
 typedef _Open =
@@ -15,11 +17,15 @@ typedef _Open =
     >;
 
 class NativeCore {
+  static Future<RoomPlayer?> roomPlayer() async {
+    if (!Platform.isWindows || _windows.jobs == null) return null;
+    return WindowsPlayer.create('${File(Platform.resolvedExecutable).parent.path}\\watchto_playback.dll');
+  }
   static const _streamChannel = MethodChannel('watchto/stream');
-  static final _library = DynamicLibrary.open(
-    Platform.isWindows ? 'watchto_core.dll' : 'libwatchto_core.so',
-  );
-  static final _windows = WindowsExtractor();
+  static final _windows = WindowsPlayback.load();
+  static final _library = DynamicLibrary.open('libwatchto_core.so');
+  static Future<WindowsRelay> prepareRelay(Map<String, Object> args) =>
+      WindowsRelay.prepare(_windows.jobs!, args);
   static final _handles = Expando<int>();
   static final _takeStatus = _library
       .lookupFunction<Uint16 Function(UintPtr), int Function(int)>(
@@ -49,11 +55,11 @@ class NativeCore {
     await native.setProperty('cache-on-disk', 'no');
     await native.setProperty('demuxer-max-bytes', '${64 * 1024 * 1024}');
     await native.setProperty('demuxer-max-back-bytes', '${8 * 1024 * 1024}');
-    await native.setProperty('cache-secs', '25');
-    await native.setProperty('demuxer-readahead-secs', '25');
+    await native.setProperty('cache-secs', '45');
+    await native.setProperty('demuxer-readahead-secs', '30');
     await native.setProperty('cache-pause', 'yes');
     await native.setProperty('cache-pause-initial', 'yes');
-    await native.setProperty('cache-pause-wait', '0.5');
+    await native.setProperty('cache-pause-wait', '2');
     await native.setProperty('network-timeout', '12');
     await native.setProperty(
       'user-agent',

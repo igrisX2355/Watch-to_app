@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/services/framework_client.dart';
+import 'package:watchto/models/reaction_catalog.dart';
 import 'package:watchto/state/app_state.dart';
 import 'package:watchto/models/models.dart' show VideoItem,Role,ConnectionStatus;
 
@@ -16,7 +17,7 @@ Future<void> until(bool Function() ready,String label)async{
 }
 
 void main(){
-  final binary=File('framework/target/debug/watchto-social-framework');
+  final binary=File(Platform.environment['WATCHTO_SERVER_BIN'] ?? 'framework/target/debug/watchto-social-framework');
   test('Flutter room state talks to Rust with two guests',()async{
     SharedPreferences.setMockInitialValues({});
     final root=await Directory.systemTemp.createTemp('watchto-live');
@@ -55,14 +56,44 @@ void main(){
     host.sendMessage('Hello 🎉');
     await until(()=>joined.messages.any((item)=>item.text=='Hello 🎉'),'chat');
     final original=joined.messages.firstWhere((item)=>item.text=='Hello 🎉');
-    await guest.toggleReaction(original,'🔥');
+    final symbols = reactionPacks.values.expand((pack) => pack.split(' ')).toSet();
+    expect(symbols, hasLength(83));
+    for (final symbol in symbols) {
+      await guest.toggleReaction(original, symbol);
+    }
+    final hostOriginal = room.messages.firstWhere((message) => message.id == original.id);
+    await until(() => hostOriginal.reactions.length == 83, 'all cross-theme reactions');
+    await guest.toggleReaction(original, '❤');
+    await until(() => !hostOriginal.reactions.containsKey('❤️'), 'remove heart via alias');
     guest.sendMessage('Nice',replyTo:original);
     await until(()=>room.messages.any((item)=>item.replyTo?.id==original.id),'reply');
     expect(room.messages.where((item)=>item.id==original.id),hasLength(1));
     host.togglePlayback();await until(()=>joined.playing,'play');
-    host.seekTo(65);await until(()=>joined.positionSec>=65,'seek');
+    await until(()=>room.shouldPlay && joined.shouldPlay,'scheduled start');
+    host.setPlaybackRate(1.5);
+    await until(()=>joined.rate==1.5,'shared playback rate');
+    host.togglePlayback();
+    await until(()=>!joined.playing,'pause before precision check');
+    host.reportPosition(room, 42789, advancing:false);
+    host.setPlaybackRate(1.25);
+    await until(()=>joined.rate==1.25 && joined.positionMs==42789,'millisecond position');
+    expect((await guest.api.playback(room.id)).mediaGeneration,1);
+    host.togglePlayback();await until(()=>joined.playing,'resume');
+    host.seekTo(65);
+    expect(room.scheduled, isTrue);
+    await until(()=>joined.positionSec>=65,'seek');
+    await until(()=>room.shouldPlay && joined.shouldPlay,'scheduled seek resumes');
+    await host.api.setSharing(room.id,{'status':'live','width':1920,'height':1080});
+    await until(()=>joined.sharing=='live' && !joined.playing && !room.playing,'screen pauses playback');
+    final frozen=await host.api.playback(room.id);
+    await host.api.setSharing(room.id,{'status':'paused','width':1080,'height':1920});
+    await until(()=>joined.sharing=='paused','share paused');
+    expect((await guest.api.playback(room.id)).positionMs,frozen.positionMs);
+    await host.api.setSharing(room.id,{'status':'stopped'});
+    await until(()=>joined.sharing=='stopped' && joined.playing && room.playing,'return to video');
     host.changeVideo(const VideoItem(id:'zzzzzzzzzzz',title:'Two',channel:'Video',durationSec:100,posterSeed:'moon'));
     await until(()=>joined.video.id=='zzzzzzzzzzz','change video');
+    expect(joined.mediaGeneration,2);
     await host.moderate(guest.identity!.id,'promote');
     await until(()=>guest.self?.role==Role.leader,'leader');
     await host.moderate(guest.identity!.id,'mute');

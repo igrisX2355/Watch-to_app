@@ -40,18 +40,22 @@ pub(super) async fn run(
             .ok_or_else(|| anyhow::anyhow!("track"))?;
         let connection = client.with_publisher(&origin).connect(url).await?;
         *media.screen_tokens.lock().unwrap() = Some(connection.tokens());
-        media.screen_ready.store(true, Ordering::Release);
         #[cfg(windows)]
         super::windows::screen(media.clone(), config);
         let start = std::time::Instant::now();
         loop {
             tokio::select! {
                 _=connection.closed()=>break,
-                next=input.changed()=>{
-                    next?;
-                    let frame=input.borrow_and_update().clone();
-                    if media.active.load(Ordering::Acquire){track.write_frame(Frame::new(Timestamp::from_millis(start.elapsed().as_millis() as u64)?,bytes::Bytes::from(frame)))?;}
-                }
+                next=input.changed()=>next?,
+                _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}
+            }
+            let frame = input.borrow_and_update().clone();
+            if !frame.is_empty() && media.active.load(Ordering::Acquire) {
+                track.write_frame(Frame::new(
+                    Timestamp::from_millis(start.elapsed().as_millis() as u64)?,
+                    bytes::Bytes::from(frame),
+                ))?;
+                media.screen_ready.store(true, Ordering::Release);
             }
         }
     } else {
@@ -70,13 +74,18 @@ pub(super) async fn run(
             let broadcast = consumer.request("screen", None).await?;
             let mut track = broadcast.track("jpeg")?.subscribe(None).await?;
             media.screen_ready.store(true, Ordering::Release);
-            while let Some(mut group) = track.recv_group().await? {
-                if let Ok(Some(frame)) = group.read_frame().await {
+            while let Some(mut group) = tokio::select! {
+                _ = session.closed() => None,
+                group = track.recv_group() => group?,
+            } {
+                while let Some(frame) = group.read_frame().await? {
+                    let mut latest = media.frame.lock().unwrap();
                     if frame.payload.len() <= 2_000_000 && media.active.load(Ordering::Acquire) {
-                        *media.frame.lock().unwrap() = Some(frame.payload.to_vec());
+                        *latest = Some(frame.payload.to_vec());
                     }
                 }
             }
+            break;
         }
     }
     Ok(())

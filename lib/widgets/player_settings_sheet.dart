@@ -7,10 +7,11 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
+import 'share_stage.dart';
 import '../soul_night/themes.dart';
 
-Future<void> showPlayerSettings(BuildContext context) {
-  return showModalBottomSheet<void>(
+Future<void> showPlayerSettings(BuildContext context) async {
+  final share = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -18,6 +19,7 @@ Future<void> showPlayerSettings(BuildContext context) {
     backgroundColor: Colors.transparent,
     builder: (c) => const _PlayerSettingsSheet(),
   );
+  if(share==true && context.mounted)await startScreen(context,AppScope.of(context));
 }
 
 class _PlayerSettingsSheet extends StatefulWidget {
@@ -56,6 +58,11 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const ThemeEntry(room:true),
+              if(state.canShareScreen)ListTile(
+                leading:const Icon(Icons.screen_share_outlined),
+                title:const Text('Share screen'),
+                onTap:()=>Navigator.pop(context,true),
+              ),
               _label(context, 'PLAYBACK SPEED'),
               _chips(
                 context,
@@ -210,6 +217,11 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                                     'Video',
                                     '${stats.width} × ${stats.height}',
                                   ),
+                                  if (stats.fps > 0)
+                                    _statLine(context, 'Source FPS', stats.fps.toStringAsFixed(2)),
+                                  if (stats.codec != null)
+                                    _statLine(context, 'Codec', stats.codec!),
+                                  _statLine(context, 'Rendered frames', '${stats.rendered}'),
                                   _statLine(
                                     context,
                                     'Dropped frames',

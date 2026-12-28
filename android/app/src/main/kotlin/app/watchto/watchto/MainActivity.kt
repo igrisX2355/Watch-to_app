@@ -13,7 +13,12 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var permission: MethodChannel.Result? = null
     private var share: MethodChannel.Result? = null
+    private var shareRequest = 802
+    private var session = 0L
     private lateinit var media: MethodChannel
+    private val routes by lazy {
+        VoiceRoutes(getSystemService(android.media.AudioManager::class.java)) { media.invokeMethod("routes", it) }
+    }
     private val projection by lazy { getSystemService(android.media.projection.MediaProjectionManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
     private var fullscreen = false
@@ -36,24 +41,39 @@ class MainActivity : FlutterActivity() {
         media.setMethodCallHandler { call,result ->
             try {
                 when(call.method){
-                    "speaker" -> { PartyMedia.listen(); result.success(null) }
+                    "speaker" -> { routes.start(); PartyMedia.listen(); result.success(null) }
+                    "route" -> { routes.select(call.arguments as String); result.success(null) }
                     "mic" -> {
-                        if(call.arguments != true){PartyMedia.mute();result.success(true)}
-                        else if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED){PartyMedia.talk();result.success(true)}
+                        if(call.arguments != true){stopMic();result.success(true)}
+                        else if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED){VoiceService.start(this){result.success(it)}}
                         else if(permission!=null){result.success(false)}
                         else {permission=result;requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),801)}
                     }
-                    "stopVoice" -> { PartyMedia.stop();result.success(null) }
+                    "stopVoice" -> { stopMic();PartyMedia.stop();routes.stop();result.success(null) }
                     "share" -> if(share!=null) result.success(false) else {
+                        session = (call.arguments as Number).toLong()
+                        shareRequest = if (shareRequest == 65534) 802 else shareRequest + 1
                         share=result
-                        startActivityForResult(projection.createScreenCaptureIntent(),802)
+                        startActivityForResult(projection.createScreenCaptureIntent(),shareRequest)
                     }
-                    "stopScreen" -> {stopService(android.content.Intent(this,ShareService::class.java));result.success(null)}
+                    "pauseScreen" -> {
+                        ShareService.paused = call.arguments == true
+                        result.success(null)
+                    }
+                    "stopScreen" -> {
+                        share?.success(false);share=null
+                        stopService(android.content.Intent(this,ShareService::class.java));result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
-            } catch(error:Exception){result.error("device",error.message,null)}
+            } catch(error:Exception){
+                if(call.method=="share")share=null
+                result.error("device",error.message,null)
+            }
         }
-        ShareService.event={size->main.post{media.invokeMethod("projection",size)}}
+        VoiceService.event={action->media.invokeMethod("voiceControl",action)}
+        PartyMedia.captureFailed={main.post{stopMic();media.invokeMethod("voiceControl","failed")}}
+        ShareService.event={id,size->main.post{media.invokeMethod("projection",mapOf("session" to id,"size" to size))}}
         MethodChannel(messenger, "watchto/player").setMethodCallHandler { call, result ->
             if (call.method == "playback") {
                 val service = android.content.Intent(this, PlaybackService::class.java)
@@ -109,20 +129,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun stopMic(){
+        permission?.success(false);permission=null
+        VoiceService.stop(this)
+    }
+
     override fun onRequestPermissionsResult(requestCode:Int, permissions:Array<out String>, grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==801){
             val allowed=grantResults.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED
-            permission?.success(allowed && runCatching { PartyMedia.talk() }.isSuccess)
+            val result=permission ?: return
             permission=null
+            if(allowed)VoiceService.start(this){result.success(it)} else result.success(false)
         }
     }
 
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode==802){
+        if(requestCode==shareRequest && share!=null){
             val started=resultCode==RESULT_OK && data!=null && runCatching {
-                val service=android.content.Intent(this,ShareService::class.java).putExtra("grant",data)
+                val service=android.content.Intent(this,ShareService::class.java).putExtra("grant",data).putExtra("session",session)
                 androidx.core.content.ContextCompat.startForegroundService(this,service)
             }.isSuccess
             share?.success(started);share=null
@@ -130,8 +156,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy(){
+        share?.success(false);share=null
         stopService(android.content.Intent(this, PlaybackService::class.java))
         ShareService.event=null
+        VoiceService.event=null
+        PartyMedia.captureFailed=null
+        stopMic()
+        routes.stop()
         stopService(android.content.Intent(this,ShareService::class.java))
         if(::media.isInitialized) media.setMethodCallHandler(null)
         PartyMedia.stop()

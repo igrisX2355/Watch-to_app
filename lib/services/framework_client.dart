@@ -65,18 +65,24 @@ class ServerRoom {
 class PlaybackState {
   const PlaybackState({
     required this.videoId,
+    this.rate = 1.0,
+    this.mediaGeneration = 0,
     required this.positionMs,
     required this.playing,
     required this.pausedForPeer,
     required this.revision,
     required this.serverTimeMs,
+    this.executeAtMs = 0,
   });
   final String? videoId;
+  final double rate;
+  final int mediaGeneration;
   final int positionMs;
   final bool playing;
   final bool pausedForPeer;
   final int revision;
   final int serverTimeMs;
+  final int executeAtMs;
 
   static const empty = PlaybackState(
     videoId: null,
@@ -89,11 +95,14 @@ class PlaybackState {
 
   factory PlaybackState.fromJson(Map<String, dynamic> json) => PlaybackState(
     videoId: json['video_id'] as String?,
+    rate: (json['rate'] as num?)?.toDouble() ?? 1.0,
+    mediaGeneration: (json['media_generation'] as num?)?.toInt() ?? 0,
     positionMs: (json['position_ms'] as num).toInt(),
     playing: json['playing'] as bool,
     pausedForPeer: json['paused_for_peer'] as bool,
     revision: (json['revision'] as num).toInt(),
     serverTimeMs: (json['server_time_ms'] as num).toInt(),
+    executeAtMs: (json['execute_at_ms'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -285,6 +294,8 @@ class FrameworkClient {
 
   Future<PlaybackState> commandPlayback(
     String roomId, {
+    double rate = 1,
+    bool seek = false,
     required String videoId,
     required int positionMs,
     required bool playing,
@@ -295,19 +306,21 @@ class FrameworkClient {
       '/api/rooms/$roomId/playback',
       body: {
         'video_id': videoId,
+        'rate': rate,
         'position_ms': positionMs,
         'playing': playing,
         'expected_revision': expectedRevision,
+        if (seek) 'seek': true,
       },
       json: true,
     ) as Map<String, dynamic>;
     return PlaybackState.fromJson(json);
   }
 
-  Future<void> reportHealth(String roomId, String state) => _send(
+  Future<void> reportHealth(String roomId, String state, int mediaGeneration) => _send(
     'POST',
     '/api/rooms/$roomId/player-health',
-    body: state,
+    body: {'state': state, 'media_generation': mediaGeneration},
     json: true,
     expect: 204,
   );
@@ -341,10 +354,11 @@ class FrameworkClient {
     String roomId, {
     String? messageId,
     required String emoji,
+    bool active = true,
   }) => _send(
     'POST',
     '/api/rooms/$roomId/reactions',
-    body: {'emoji': emoji, 'message_id': messageId},
+    body: {'emoji': emoji, 'message_id': messageId, 'active': active, 'command_id': newMessageId()},
     json: true,
     expect: 204,
   );
@@ -387,18 +401,64 @@ class FrameworkClient {
   Future<void> background() =>
       _send('DELETE', '/api/usage/foreground', expect: 204);
 
+  static const _protocol = 'watchto.sync.v2';
+  IOWebSocketChannel? _socket;
+  String? _streamId, _watchedRoom;
+  int? _sequence;
+
+  void clearRoomStream() {
+    _streamId = null;
+    _sequence = null;
+    _watchedRoom = null;
+    _socket?.sink.close().ignore();
+    _socket = null;
+  }
+
+  bool probe(String roomId, int sent) {
+    final socket = _socket;
+    if (socket == null || roomId != _watchedRoom) return false;
+    socket.sink.add(jsonEncode({'type': 'probe', 'sent': sent}));
+    return true;
+  }
+
   Stream<Map<String, dynamic>> watchRoom(String roomId) async* {
+    if (_watchedRoom != roomId) clearRoomStream();
+    _watchedRoom = roomId;
     final channel = IOWebSocketChannel.connect(
       eventsUri(roomId),
+      protocols: const [_protocol],
       headers: {'Authorization': 'Bearer $_token'},
       pingInterval: const Duration(seconds: 10),
       connectTimeout: const Duration(seconds: 8),
     );
     try {
+      _socket = channel;
       await channel.ready;
-      yield {'type':'connected'};
-      yield* channel.stream.map((raw) => jsonDecode(raw as String) as Map<String,dynamic>);
-    } finally { await channel.sink.close(); }
+      if (channel.protocol != _protocol || _socket != channel) return;
+      channel.sink.add(jsonEncode({'type':'resume','stream':_streamId,'after':_sequence}));
+      var connected = false;
+      await for (final raw in channel.stream) {
+        if (_socket != channel) return;
+        final event = jsonDecode(raw as String) as Map<String,dynamic>;
+        if (event['type'] == 'connected') {
+          if (connected) return;
+          connected = true;
+          _streamId = event['stream'] as String;
+          _sequence = event['seq'] as int;
+        } else if (!connected) {
+          return;
+        } else if (event['type'] != 'probe') {
+          final seq = event['seq'] as int;
+          if (seq <= _sequence!) continue;
+          if (seq != _sequence! + 1) return;
+          _sequence = seq;
+        }
+        yield event;
+      }
+    } finally {
+      if (_socket == channel) _socket = null;
+      await channel.sink.close();
+    }
   }
 
   Uri eventsUri(String roomId) {

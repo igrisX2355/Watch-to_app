@@ -10,6 +10,22 @@ import 'package:watchto/state/app_state.dart';
 import 'package:watchto/services/hls_server_io.dart';
 
 void main() {
+  test('Windows buffer separates VOD startup, recovery and live limits', () {
+    const vod = PlaybackBuffer(live: false, highRate: true);
+    final start = vod.properties(1, starting: true);
+    expect(start['cache-pause-wait'], '2.0');
+    expect(start['cache-secs'], '45');
+    expect(start['demuxer-readahead-secs'], '30');
+    expect(start['demuxer-max-bytes'], '${192 << 20}');
+    final fast = vod.properties(2, starting: false);
+    expect(fast['cache-pause-wait'], '6.0');
+    expect(fast['demuxer-readahead-secs'], '60');
+    expect(fast['cache-secs'], '90');
+    const live = PlaybackBuffer(live: true, highRate: true);
+    expect(live.properties(2, starting: false)['cache-secs'], '8');
+    expect(live.properties(1, starting: true)['cache-pause-wait'], '0.5');
+  });
+
   test('Windows HLS recovery keeps 1440p60, paired audio and frees the master', () async {
     const master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",URI="https://example.org/audio.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=12000000,AUDIO="audio"\nhttps://example.org/video.m3u8\n';
@@ -117,7 +133,7 @@ https://edge.example/next.m4s
     });
   });
 
-  test('4K request falling back to 1080p resolves playable media', () async {
+  test('manual 4K cannot silently open a lower muxed source', () async {
     const streamUrl = 'https://example.org/video.mp4';
     final resolver = StreamResolver(
       stream: (id, {maxHeight}) async {
@@ -128,10 +144,12 @@ https://edge.example/next.m4s
         };
       },
     );
-    final source = await resolver.resolve(
-      VideoItem.fromMap({'id': '3AYEIes83I8'}),
-      quality: '2160p',
+    final video = VideoItem.fromMap({'id': '3AYEIes83I8'});
+    await expectLater(
+      resolver.resolve(video, quality: '2160p'),
+      throwsA(StreamFailure.qualityUnavailable),
     );
+    final source = await resolver.resolve(video, quality: '2160p', automaticRetry: true);
     addTearDown(source.release);
     expect(source.url, streamUrl);
   });
@@ -486,13 +504,14 @@ https://edge.example/next.m4s
       expect(room.playing, isFalse);
     });
 
-    test('unavailable quality falls back to Auto', () {
+    test('unavailable options leave the current quality unchanged', () {
       state.setAvailableQualities(const ['Auto', '1080p', '720p']);
       final revision = state.sourceRevision;
       state.setQuality('2160p');
       expect(state.sourceRevision, revision);
       expect(room.quality, 'Auto');
       state.setQuality('720p');
+      state.setQuality('2160p');
       expect(room.quality, '720p');
     });
 
@@ -503,7 +522,7 @@ https://edge.example/next.m4s
       expect(room.quality, 'Auto');
     });
 
-    test('resolved low resolution options survive parsing and replace high ones', () {
+    test('a shorter quality list does not silently change manual intent', () {
       state.setAvailableQualities(const ['Auto', '2160p']);
       state.setQuality('2160p');
       final source = PlaybackSource.fromMap({
@@ -511,11 +530,13 @@ https://edge.example/next.m4s
         'qualities': ['Auto', '360p', '144p'],
       });
       state.setAvailableQualities(source.qualities);
-      expect(room.quality, 'Auto');
+      expect(room.quality, '2160p');
       expect(room.availableQualities, ['Auto', '360p', '144p']);
       state.setQuality('144p');
       expect(room.quality, '144p');
       state.setAvailableQualities(const ['Auto']);
+      expect(room.quality, '144p');
+      state.setQuality('Auto');
       expect(room.quality, 'Auto');
     });
 

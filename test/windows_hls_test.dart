@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:watchto/services/hls_server_io.dart';
+import 'package:watchto/services/opening_planner.dart';
 import 'package:watchto/services/playback_source.dart';
 
 class _FixtureClient implements HttpClient {
@@ -28,6 +31,77 @@ class _FixtureClient implements HttpClient {
 }
 
 void main() {
+  final plannerPath = Platform.environment['WATCHTO_TEST_PLANNER'];
+  test('native planner ABI returns owned indexes across repeated seeks', () {
+    final library = DynamicLibrary.open(plannerPath!);
+    addTearDown(library.close);
+    final planner = NativeOpening(library);
+    const timeline = [0.0, 2.5, 1.5, 3.0, 4.0, 2.0];
+    final initial = planner.select(timeline, Duration.zero);
+    expect(planner.select(timeline, const Duration(seconds: 4)), [0, 1, 3, 4, 5]);
+    expect(initial, [0, 1, 2, 3]);
+    expect(planner.select([double.nan], Duration.zero), isEmpty);
+    expect(planner.select(timeline, const Duration(seconds: -1)), isEmpty);
+  }, skip: plannerPath == null);
+
+  test('opening prefetch shares VOD downloads, ranges and release', () async {
+    await LocalHlsServer.ensureStarted();
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    final requests = <String>[];
+    final fetched = Completer<void>();
+    origin.listen((request) async {
+      final response = request.response;
+      requests.add(request.uri.path);
+      if (request.uri.path == '/video.m3u8') {
+        response.write('#EXTM3U\n#EXT-X-MAP:URI="init"\n'
+            '#EXTINF:2.5,\nfirst\n#EXTINF:3,\nnext\n#EXT-X-ENDLIST\n');
+      } else {
+        response.contentLength = 6;
+        response.add([0, 1, 2, 3, 4, 5]);
+        if (!fetched.isCompleted) fetched.complete();
+      }
+      await response.close();
+    });
+    final fixture = _FixtureClient(origin.port);
+    final video = Uri.parse('https://edge.googlevideo.com/video.m3u8');
+    final url = HttpOverrides.runZoned(
+      () => LocalHlsServer.register('#EXTM3U\n$video\n', vod: video),
+      createHttpClient: (_) => fixture,
+    );
+    addTearDown(() => LocalHlsServer.release(url));
+    var plans = 0;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      LocalHlsServer.prefetch(url, const Duration(seconds: 3), planner: (durations, start) {
+        plans++;
+        expect(durations, [0.0, 2.5, 3.0]);
+        expect(start.inSeconds, 3);
+        return [2];
+      });
+    }
+    await fetched.future.timeout(const Duration(seconds: 3));
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<Uri> lastLink(Uri playlist) async {
+      final response = await (await client.getUrl(playlist)).close();
+      final body = await utf8.decoder.bind(response).join();
+      return Uri.parse(body.split('\n').lastWhere((line) => line.startsWith('http')));
+    }
+    final segment = await lastLink(await lastLink(Uri.parse(url)));
+    final request = await client.getUrl(segment);
+    request.headers.set('Range', 'bytes=2-4');
+    final response = await request.close();
+    expect(response.statusCode, 206);
+    expect(response.headers.value('Content-Range'), 'bytes 2-4/6');
+    expect(await response.expand((chunk) => chunk).toList(), [2, 3, 4]);
+    final full = await (await client.getUrl(segment)).close();
+    expect(await full.expand((chunk) => chunk).toList(), [0, 1, 2, 3, 4, 5]);
+    expect(plans, 1);
+    expect(requests, ['/video.m3u8', '/next']);
+    LocalHlsServer.release(url);
+    expect((await (await client.getUrl(segment)).close()).statusCode, 404);
+  });
+
   test(
     'VOD relay rejects unexpected playlist and redirect destinations',
     () async {

@@ -13,6 +13,7 @@ enum StreamFailure implements Exception {
     'YouTube did not offer a stream for this video. Try another video.',
   ),
   unavailable('YouTube did not offer a playable stream'),
+  qualityUnavailable('Selected resolution unavailable. Choose Auto or another quality.'),
   runtime(
     'Windows playback runtime is incomplete. Extract the entire release and try again.',
   ),
@@ -77,6 +78,8 @@ class StreamResolver {
       if (reason == 'TIMEOUT') throw StreamFailure.timeout;
       if (reason == 'NETWORK') throw StreamFailure.network;
       if (reason == 'RUNTIME') throw StreamFailure.runtime;
+      if (reason == 'NO_FORMAT') throw StreamFailure.unavailable;
+      if (reason == 'INVALID_RESPONSE') throw StreamFailure.network;
       if (reason.contains('missing HLS manifest') ||
           reason.contains('no HLS variant') ||
           reason.contains('UNPLAYABLE')) {
@@ -142,7 +145,9 @@ class StreamResolver {
   Future<PlaybackSource> resolve(
     VideoItem video, {
     required String quality,
+    bool automaticRetry = false,
     bool? windowsHls,
+    Duration start = Duration.zero,
   }) async {
     if (!video.fromYouTube) {
       if (!video.isPlayable) throw StateError('Missing media URL');
@@ -150,7 +155,7 @@ class StreamResolver {
         'streamUrl': video.streamUrl,
       }, live: video.isLive);
     }
-    final height = int.tryParse(quality.split('p').first);
+    final height = video.isLive ? null : int.tryParse(quality.split('p').first);
     final preview = _preview;
     _preview = null;
     final data =
@@ -162,6 +167,11 @@ class StreamResolver {
             _previewAge.elapsed < const Duration(minutes: 1)
         ? preview
         : await _request(video.id, maxHeight: height, windowsHls: windowsHls);
-    return PlaybackSource.fromResolved(data, live: video.isLive);
+    final selected = int.tryParse('${data['quality']}'.split('p').first);
+    if (!automaticRetry && height != null && selected != null &&
+        selected != height && data['isLive'] != true) {
+      throw StreamFailure.qualityUnavailable;
+    }
+    return PlaybackSource.fromResolved(data, live: video.isLive, start: start);
   }
 }

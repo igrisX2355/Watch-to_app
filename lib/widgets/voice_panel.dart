@@ -59,8 +59,14 @@ class _VoicePanelState extends State<VoicePanel> {
                   ),
                 ),
                 Wrap(children:[
-                  TextButton(onPressed:!widget.room.allowVoice?null:state.media.connected?state.media.stopVoice:state.media.joinVoice,child:Text(state.media.connected?'Leave voice':'Join voice')),
+                  TextButton(onPressed:!widget.room.allowVoice?null:state.media.voiceJoined?state.media.stopVoice:state.media.joinVoice,child:Text(state.media.voiceJoined?'Leave voice':'Join voice')),
                   if(state.isHost)TextButton(onPressed:()=>state.setAllowVoice(!widget.room.allowVoice),child:Text(widget.room.allowVoice?'End voice for all':'Enable voice')),
+                ]),
+                if(state.media.routes.isNotEmpty)Wrap(spacing:6,children:[
+                  for(final route in state.media.routes)ChoiceChip(
+                    label:Text(route),selected:route==state.media.route,
+                    onSelected:(_)=>state.media.selectRoute(route),
+                  ),
                 ]),
               ],
               for (final person in widget.room.participants)

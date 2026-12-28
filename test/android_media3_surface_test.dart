@@ -11,6 +11,56 @@ import 'package:watchto/widgets/cinema_player.dart';
 import 'package:watchto/widgets/room_video_surface.dart';
 
 void main() {
+  testWidgets('guest keeps quality or accepts Auto for this source only', (tester) async {
+    nativePlayback = true;
+    final state = AppState()..setDisplayName('Guest');
+    addTearDown(() {
+      state.dispose();
+      nativePlayback = false;
+    });
+    final room = Room(
+      id: 'room', code: 'ROOM', name: 'Room', hostId: 'someone-else',
+      video: VideoItem.fromMap({'id': 'xgSpG8UmStk', 'durationSec': 596}),
+      playing: true, positionMs: 67890,
+    );
+    state.openRoom(room);
+    state.setQuality('2160p');
+    final revision = state.sourceRevision;
+    state.suggestAuto(room, revision);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: AppTheme.dark(), home: Scaffold(
+        body: CinemaPlayer(room: room, fullscreen: true, barrage: false,
+          onFullscreen: () {}, onBarrage: () {}, surface: const SizedBox()),
+      )),
+    ));
+    await tester.tap(find.text('Keep'));
+    state.suggestAuto(room, revision);
+    await tester.pump();
+    expect(find.text('Use Auto'), findsNothing);
+    expect(room.quality, '2160p');
+    state.setQuality('1440p');
+    state.reportPlayback(room, error: 'No supported video track');
+    await tester.pump();
+    state.respondToAuto(room, revision, accept: true);
+    expect(room.quality, '1440p');
+    expect(state.isHost, isFalse);
+    await tester.tap(find.text('Use Auto'));
+    await tester.pump();
+    expect(room.quality, 'Auto');
+    expect(state.playbackError, isNull);
+    expect(room.playing, isTrue);
+    expect(room.positionMs, 67890);
+    expect(state.sourceRevision, revision + 2);
+    state.reportPlayback(room, error: 'Retry');
+    await tester.pump();
+    await tester.tapAt(const Offset(50, 120));
+    await tester.pump();
+    expect(state.playbackError, isNull);
+    expect(room.playing, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('hidden controls wake above an interactive video surface', (
     tester,
   ) async {
@@ -171,7 +221,9 @@ void main() {
       loads.last.complete();
       await tester.pump();
       expect(state.playbackError, isNull);
-      expect(controls, containsAllInOrder(['seek', 'play']));
+      expect(starts.last, 67000);
+      expect(controls, contains('play'));
+      expect(controls, isNot(contains('seek')));
       controls.clear();
       await showSurface(BoxFit.contain);
       expect(hybridFallbacks, [true]);
@@ -219,6 +271,10 @@ void main() {
             'durationMs': 596000,
             'bufferedMs': (seconds + 20) * 1000,
             'droppedFrames': 3,
+            'renderedFrames': 300,
+            'codec': 'vp9',
+            'fps': 59.94,
+            'suggestAuto': true,
             'playing': true,
           }),
           null,
@@ -228,7 +284,10 @@ void main() {
 
       await report(state.sourceRevision, 2160, 68);
       await report(state.sourceRevision - 1, 1440, 0);
-      expect(state.videoStats, (width: 3840, height: 2160, dropped: 3));
+      expect(state.videoStats, (width: 3840, height: 2160, dropped: 3,
+          rendered: 300, codec: 'vp9', fps: 59.94));
+      expect(state.showAuto, isTrue);
+      expect(room.quality, '2160p');
       expect(room.positionSec, 68);
       expect(state.bufferedUntilSec, 88);
       expect(controls, isEmpty);
@@ -273,12 +332,13 @@ void main() {
       state.seekTo(145);
       state.togglePlayback();
       await tester.pump(const Duration(seconds: 1));
-      expect(starts.last, isNull);
+      expect(starts.last, 145000);
       expect(loads, hasLength(6));
+      state.seekTo(146);
       controls.clear();
       loads.last.complete();
       await tester.pump();
-      expect(seeks.last, 145000);
+      expect(seeks.last, 146000);
       expect(controls, contains('pause'));
       expect(controls, isNot(contains('play')));
 

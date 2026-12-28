@@ -1,4 +1,6 @@
 pub mod audio;
+#[cfg(any(windows, test))]
+mod audio_rate;
 mod managed;
 pub mod screen;
 pub mod voice_transport;
@@ -25,9 +27,12 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .unwrap()
 });
 static MEDIA: Mutex<Option<Arc<Media>>> = Mutex::new(None);
+static SCREEN: Mutex<Option<Arc<Media>>> = Mutex::new(None);
 
 #[derive(Default)]
 struct Media {
+    session: i64,
+    dimensions: Mutex<Option<[u32; 2]>>,
     voice_tokens: Mutex<Option<moq_net::auth::Tokens>>,
     screen_tokens: Mutex<Option<moq_net::auth::Tokens>>,
     voice: Mutex<Option<JoinHandle<()>>>,
@@ -44,12 +49,16 @@ struct Media {
     levels: Mutex<HashMap<String, f32>>,
     rtt: AtomicU32,
     connected: AtomicBool,
+    retired: AtomicBool,
+    input_missing: AtomicBool,
+    output_missing: AtomicBool,
     voice_denied: AtomicBool,
     screen_ready: AtomicBool,
 }
 
 impl Media {
     fn stop_voice(&self) {
+        self.retired.store(true, Ordering::Release);
         self.mic.store(false, Ordering::Release);
         self.connected.store(false, Ordering::Release);
         if let Some(task) = self.voice.lock().unwrap().take() {
@@ -83,12 +92,20 @@ impl Media {
         input.push_back(pcm);
     }
     fn send_frame(&self, data: Vec<u8>) {
-        if !self.active.load(Ordering::Acquire) || data.len() > 2_000_000 {
+        if data.is_empty() || data.len() > 2_000_000 {
             return;
         }
         if let Some(source) = self.source.lock().unwrap().as_ref() {
-            source.send_replace(data);
+            if self.active.load(Ordering::Acquire) {
+                source.send_replace(data);
+            }
         }
+    }
+}
+
+fn stop_screen() {
+    if let Some(screen) = SCREEN.lock().unwrap().take() {
+        screen.stop_screen();
     }
 }
 
@@ -100,10 +117,12 @@ fn control(config: Value) -> anyhow::Result<Value> {
         .clone();
     match config["action"].as_str().unwrap_or_default() {
         "renewVoice" | "renewScreen" => {
+            let screen;
             let slot = if config["action"] == "renewVoice" {
                 &media.voice_tokens
             } else {
-                &media.screen_tokens
+                screen = SCREEN.lock().unwrap().clone().ok_or_else(|| anyhow::anyhow!("inactive screen"))?;
+                &screen.screen_tokens
             };
             let tokens = slot.lock().unwrap();
             let tokens = tokens
@@ -119,6 +138,8 @@ fn control(config: Value) -> anyhow::Result<Value> {
         "devices" => return Ok(windows::devices()),
         "voice" => {
             media.stop_voice();
+            let media = Arc::new(Media::default());
+            *MEDIA.lock().unwrap() = Some(media.clone());
             let client = media.clone();
             media.speaker.store(true, Ordering::Release);
             media.volume.store(80, Ordering::Release);
@@ -151,7 +172,11 @@ fn control(config: Value) -> anyhow::Result<Value> {
             }
         }
         "screen" => {
-            media.stop_screen();
+            stop_screen();
+            let media = Arc::new(Media {
+                session: config["session"].as_i64().unwrap_or_default(),
+                ..Media::default()
+            });
             let client = media.clone();
             let (sender, receiver) = watch::channel(Vec::new());
             media.active.store(true, Ordering::Release);
@@ -161,22 +186,40 @@ fn control(config: Value) -> anyhow::Result<Value> {
             }
             *media.video.lock().unwrap() = Some(RUNTIME.spawn(async move {
                 let _ = screen::run(client.clone(), config, receiver).await;
+                client.publishing.store(false, Ordering::Release);
                 client.screen_ready.store(false, Ordering::Release);
             }));
+            *SCREEN.lock().unwrap() = Some(media);
         }
-        "pause" => media
-            .active
-            .store(config["paused"] != true, Ordering::Release),
+        "pause" => {
+            if let Some(screen) = SCREEN.lock().unwrap().as_ref() {
+                let paused = config["paused"] == true;
+                screen.active.store(!paused, Ordering::Release);
+                if paused {
+                    if let Some(sender) = screen.source.lock().unwrap().as_ref() {
+                        sender.send_replace(Vec::new());
+                    }
+                    screen.frame.lock().unwrap().take();
+                }
+            }
+        }
         "stopVoice" => media.stop_voice(),
-        "stopScreen" => media.stop_screen(),
+        "stopScreen" => stop_screen(),
         "stop" => {
-            media.stop_screen();
+            stop_screen();
             media.stop_voice();
             MEDIA.lock().unwrap().take();
         }
         "status" => {
+            let screen = SCREEN.lock().unwrap().clone();
+            let ready = screen.as_ref().is_some_and(|session| session.screen_ready.load(Ordering::Acquire));
+            let ended = screen.as_ref().is_some_and(|session| session.video.lock().unwrap().as_ref().is_some_and(JoinHandle::is_finished));
+            let size = screen.and_then(|session| *session.dimensions.lock().unwrap());
             return Ok(
-                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"screen":media.screen_ready.load(Ordering::Acquire),"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
+                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),
+                    "inputMissing":media.input_missing.load(Ordering::Acquire),
+                    "outputMissing":media.output_missing.load(Ordering::Acquire),
+                    "screen":ready,"screenEnded":ended,"size":size,"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
             )
         }
         _ => anyhow::bail!("unknown action"),
@@ -198,7 +241,7 @@ unsafe extern "C" fn watchto_free(input: *mut c_char) {
 }
 #[no_mangle]
 unsafe extern "C" fn watchto_frame(buffer: *mut u8, capacity: usize) -> usize {
-    let Some(media) = MEDIA.lock().unwrap().clone() else {
+    let Some(media) = SCREEN.lock().unwrap().clone() else {
         return 0;
     };
     let Some(frame) = media.frame.lock().unwrap().take() else {
@@ -246,9 +289,13 @@ mod android {
     extern "system" fn Java_app_watchto_watchto_PartyMedia_picture(
         env: JNIEnv,
         _class: JClass,
+        session: i64,
         input: JByteArray,
     ) {
-        if let Some(media) = MEDIA.lock().unwrap().as_ref() {
+        if let Some(media) = SCREEN.lock().unwrap().as_ref() {
+            if media.session != session || !media.active.load(Ordering::Acquire) {
+                return;
+            }
             if let Ok(frame) = env.convert_byte_array(input) {
                 media.send_frame(frame);
             }

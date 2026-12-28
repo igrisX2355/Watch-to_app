@@ -136,6 +136,7 @@ void main() {
         ),
       ),
     );
-    expect(denied.canRefreshDelivery, isTrue);
+    expect(denied.denied, isTrue);
+    expect(denied.canRefreshDelivery, isFalse);
   }, skip: library == null);
 }

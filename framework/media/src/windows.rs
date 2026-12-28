@@ -1,12 +1,21 @@
 use super::*;
+use super::audio_rate::RateConverter;
+use super::voice_transport::FRAME_SAMPLES;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::{thread, time::Duration};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use std::{thread, time::{Duration, Instant}};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 pub(super) fn audio(media: Arc<Media>, config: Value) {
     thread::spawn(move || {
-        if open_audio(media.clone(), config).is_err() {
-            media.connected.store(false, Ordering::Release);
+        let mut playback = Endpoint::default();
+        let mut capture = Endpoint::default();
+        while media.connected.load(Ordering::Acquire) && !media.retired.load(Ordering::Acquire) {
+            playback.update(media.speaker.load(Ordering::Acquire), &media.output_missing,
+                |failure| open_audio(&media, &config, false, failure));
+            capture.update(media.mic.load(Ordering::Acquire), &media.input_missing,
+                |failure| open_audio(&media, &config, true, failure));
+            thread::sleep(Duration::from_millis(50));
         }
     });
 }
@@ -28,78 +37,112 @@ pub(super) fn devices() -> Value {
     json!({"inputs":input,"outputs":output})
 }
 
-fn open_audio(media: Arc<Media>, config: Value) -> anyhow::Result<()> {
+#[derive(Default)]
+struct Endpoint {
+    stream: Option<cpal::Stream>,
+    failed: Arc<AtomicBool>,
+    retry: Option<Instant>,
+}
+
+impl Endpoint {
+    fn update(&mut self, enabled: bool, missing: &AtomicBool,
+        open: impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<cpal::Stream>) {
+        if !enabled {
+            self.stream = None;
+            self.retry = None;
+            missing.store(false, Ordering::Release);
+            return;
+        }
+        if self.failed.swap(false, Ordering::AcqRel) {
+            self.stream = None;
+        }
+        if self.stream.is_some() || self.retry.is_some_and(|time| time > Instant::now()) {
+            return;
+        }
+        self.failed = Arc::new(AtomicBool::new(false));
+        self.stream = open(self.failed.clone()).ok();
+        missing.store(self.stream.is_none(), Ordering::Release);
+        self.retry = Some(Instant::now() + Duration::from_secs(1));
+    }
+}
+
+fn open_audio(media: &Arc<Media>, config: &Value, input: bool, failed: Arc<AtomicBool>) -> anyhow::Result<cpal::Stream> {
     let host = cpal::default_host();
-    let output = host
-        .output_devices()?
-        .find(|device| device.name().ok().as_deref() == config["output"].as_str())
-        .or_else(|| host.default_output_device())
-        .ok_or_else(|| anyhow::anyhow!("speaker"))?;
-    let stream = cpal::StreamConfig {
-        channels: 2,
-        sample_rate: cpal::SampleRate(48000),
-        buffer_size: cpal::BufferSize::Default,
-    };
-    let sink = media.clone();
-    let mut pending = VecDeque::<i16>::new();
-    let playback = output.build_output_stream(
-        &stream,
-        move |data: &mut [f32], _| {
-            for pair in data.chunks_mut(2) {
+    let name = config[if input { "input" } else { "output" }].as_str();
+    let device = match (input, name) {
+        (true, None) => host.default_input_device(),
+        (false, None) => host.default_output_device(),
+        (true, Some(_)) => host.input_devices()?.find(|device| device.name().ok().as_deref() == name),
+        (false, Some(_)) => host.output_devices()?.find(|device| device.name().ok().as_deref() == name),
+    }.ok_or_else(|| anyhow::anyhow!("audio endpoint unavailable"))?;
+    let format = if input { device.default_input_config()? } else { device.default_output_config()? };
+    let settings = format.config();
+    anyhow::ensure!(settings.channels > 0 && (8000..=384000).contains(&settings.sample_rate.0));
+    let stream = match format.sample_format() {
+        SampleFormat::F32 => build_stream::<f32>,
+        SampleFormat::F64 => build_stream::<f64>,
+        SampleFormat::I16 => build_stream::<i16>,
+        SampleFormat::U16 => build_stream::<u16>,
+        SampleFormat::I32 => build_stream::<i32>,
+        _ => anyhow::bail!("unsupported device sample format"),
+    }(&device, &settings, media.clone(), input, failed)?;
+    stream.play()?;
+    Ok(stream)
+}
+
+fn build_stream<SampleType>(device: &cpal::Device, settings: &cpal::StreamConfig,
+    media: Arc<Media>, input: bool, failed: Arc<AtomicBool>) -> Result<cpal::Stream, cpal::BuildStreamError>
+where SampleType: SizedSample + FromSample<f32>, f32: FromSample<SampleType> {
+    let channels = usize::from(settings.channels);
+    let rate = settings.sample_rate.0;
+    let on_error = move |_| failed.store(true, Ordering::Release);
+    if input {
+        let mut converter = RateConverter::new(rate, 48000);
+        let mut frame = Vec::with_capacity(FRAME_SAMPLES);
+        device.build_input_stream(settings, move |data: &[SampleType], _| {
+            if !media.mic.load(Ordering::Acquire) {
+                frame.clear();
+                return;
+            }
+            for samples in data.chunks_exact(channels) {
+                let mono = samples.iter().map(|sample| sample.to_sample::<f32>()).sum::<f32>() / channels as f32;
+                converter.push(mono, |value| {
+                    frame.push((value * 32768.0) as i16);
+                    if frame.len() == FRAME_SAMPLES {
+                        media.push(std::mem::replace(&mut frame, Vec::with_capacity(FRAME_SAMPLES)));
+                    }
+                });
+            }
+        }, on_error, None)
+    } else {
+        let mut converter = RateConverter::new(48000, rate);
+        let mut pending = VecDeque::with_capacity(rate as usize / 50 + 1);
+        device.build_output_stream(settings, move |data: &mut [SampleType], _| {
+            data.fill(SampleType::EQUILIBRIUM);
+            if !media.speaker.load(Ordering::Acquire) {
+                pending.clear();
+                return;
+            }
+            for samples in data.chunks_exact_mut(channels) {
                 if pending.is_empty() {
-                    if let Some(frame) = sink.output.lock().unwrap().pop_front() {
-                        pending.extend(frame);
+                    let frame = media.output.lock().unwrap().pop_front();
+                    let Some(frame) = frame else { break };
+                    for sample in frame {
+                        converter.push(sample as f32 / 32768.0, |value| pending.push_back(value));
                     }
                 }
-                pair.fill(pending.pop_front().unwrap_or_default() as f32 / 32768.0);
+                samples.fill(SampleType::from_sample(pending.pop_front().unwrap_or_default()));
             }
-        },
-        |_| {},
-        None,
-    )?;
-    playback.play()?;
-    let mut capture = None;
-    while media.connected.load(Ordering::Acquire) {
-        if media.mic.load(Ordering::Acquire) && capture.is_none() {
-            let input = host
-                .input_devices()?
-                .find(|device| device.name().ok().as_deref() == config["input"].as_str())
-                .or_else(|| host.default_input_device())
-                .ok_or_else(|| anyhow::anyhow!("mic"))?;
-            let channels = input.default_input_config()?.channels();
-            let source = media.clone();
-            let mut frame = Vec::with_capacity(960);
-            let recording = input.build_input_stream(
-                &cpal::StreamConfig {
-                    channels,
-                    ..stream.clone()
-                },
-                move |data: &[f32], _| {
-                    for chunk in data.chunks(channels as usize) {
-                        frame.push((chunk[0] * 32767.0) as i16);
-                        if frame.len() == 960 {
-                            source.push(std::mem::replace(&mut frame, Vec::with_capacity(960)));
-                        }
-                    }
-                },
-                |_| {},
-                None,
-            )?;
-            recording.play()?;
-            capture = Some(recording);
-        } else if !media.mic.load(Ordering::Acquire) {
-            capture = None;
-        }
-        thread::sleep(Duration::from_millis(20));
+        }, on_error, None)
     }
-    Ok(())
 }
 
 pub(super) fn screen(media: Arc<Media>, _config: Value) {
     thread::spawn(move || {
         while media.publishing.load(Ordering::Acquire) {
             if media.active.load(Ordering::Acquire) {
-                if let Some(jpeg) = unsafe { desktop() } {
+                if let Some((jpeg, size)) = unsafe { desktop() } {
+                    *media.dimensions.lock().unwrap() = Some(size);
                     media.send_frame(jpeg);
                 }
             }
@@ -108,7 +151,7 @@ pub(super) fn screen(media: Arc<Media>, _config: Value) {
     });
 }
 
-unsafe fn desktop() -> Option<Vec<u8>> {
+unsafe fn desktop() -> Option<(Vec<u8>, [u32; 2])> {
     let width = GetSystemMetrics(SM_CXSCREEN);
     let height = GetSystemMetrics(SM_CYSCREEN);
     if width <= 0 || height <= 0 {
@@ -168,5 +211,5 @@ unsafe fn desktop() -> Option<Vec<u8>> {
             jpeg_encoder::ColorType::Bgra,
         )
         .ok()?;
-    Some(jpeg)
+    Some((jpeg, [columns as u32, rows as u32]))
 }

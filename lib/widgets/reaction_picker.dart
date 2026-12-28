@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../models/reaction_catalog.dart';
 import '../state/app_state.dart';
 import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
@@ -176,6 +177,7 @@ Future<bool> showReactions(
   BuildContext context, {
   ChatMessage? target,
   ChatMessage? replyTo,
+  bool floating = false,
 }) async {
   final room = AppScope.of(context).activeRoom;
   if (room == null) return false;
@@ -186,12 +188,14 @@ Future<bool> showReactions(
     showDragHandle: true,
     backgroundColor: context.palette.obsidian,
     sheetAnimationStyle: context.sheetMotion,
-    builder: (context) => _ReactionPicker(target: target),
+    builder: (context) => _ReactionPicker(target: target, floating: floating),
   );
   if (choice == null || !context.mounted) return false;
   final state = AppScope.of(context);
   if (state.activeRoom != room) return false;
-  if (target == null) {
+  if (floating) {
+    await state.floatEmoji(choice);
+  } else if (target == null) {
     state.sendMessage(choice, replyTo: replyTo);
   } else {
     state.toggleReaction(target, choice);
@@ -222,7 +226,8 @@ Widget? reactionStickerFor(String text, {double size = 88}) {
 }
 
 class _ReactionPicker extends StatefulWidget {
-  const _ReactionPicker({this.target});
+  const _ReactionPicker({this.target, required this.floating});
+  final bool floating;
   final ChatMessage? target;
 
   @override
@@ -230,13 +235,7 @@ class _ReactionPicker extends StatefulWidget {
 }
 
 class _ReactionPickerState extends State<_ReactionPicker> {
-  static const packs = {
-    'Stickers': '',
-    'Cinema': '🍿 🎥 🎬 🎞️ 🎟️ 🏆 👏 🤌 🔥 👀 💯 😱 🤯 🫣 🥱 💀 🎭 📽️',
-    'Desi': '🪔 🪷 🦚 🪈 🥁 🛺 🏏 🥭 🫓 🍛 ☕ 🙏 🧿 💃 🕺 🧡 🤍 💚',
-    'Afterglow': '💖 💜 🫶 🥹 💌 🦋 🌙 ⭐ 🌸 💫 🧸 💗 🥰 😘 💘 ❤️‍🔥 🌹 💞',
-    'Chaos': '🤡 🫠 🥴 🫡 👽 👾 🛸 ⚡ 🧨 🫨 🤪 😵‍💫 👻 🥶 🗿 😈 🤨 🤣',
-  };
+  static const packs = reactionPacks;
   String selected = 'Stickers';
 
   @override
@@ -310,7 +309,7 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                     header: true,
                     child: Text(
                       widget.target == null
-                          ? 'Sticker studio'
+                          ? (widget.floating ? 'Screen reactions' : 'Sticker studio')
                           : 'React to ${widget.target!.authorName}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit_video/media_kit_video.dart'
-    show defaultEnterNativeFullscreen, defaultExitNativeFullscreen;
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
@@ -84,9 +82,8 @@ class _RoomScreenState extends State<RoomScreen> {
   Future<void> _systemBars(bool fullscreen) async {
     if (kIsWeb) return;
     if (defaultTargetPlatform == TargetPlatform.windows) {
-      return fullscreen
-          ? defaultEnterNativeFullscreen()
-          : defaultExitNativeFullscreen();
+      return const MethodChannel('watchto/player')
+          .invokeMethod<void>('fullscreen', fullscreen);
     }
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
@@ -163,7 +160,13 @@ class _RoomScreenState extends State<RoomScreen> {
           autofocus: true,
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            body: state.remote && room.sharing!='stopped' ? ShareStage(room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
+            bottomNavigationBar: state.remote && state.media.publishing && room.sharing=='stopped'
+                ? SafeArea(child:ListTile(
+                    leading:const Icon(Icons.screen_share_outlined),
+                    title:Text(state.media.screenStarting?'Starting screen share…':'Sharing your screen'),
+                    trailing:TextButton(onPressed:state.media.stopVideo,child:const Text('Stop sharing')),
+                  )) : null,
+            body: state.remote && room.sharing!='stopped' ? ShareStage(key:ValueKey(room.id),room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
                 ? _player(room)
                 : AmbientBackground(
                     player: true,
@@ -529,6 +532,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   Widget _moreMenu(BuildContext context, Room room) {
     final p = context.palette;
+    final state = AppScope.of(context);
     return PopupMenuButton<String>(
       tooltip: 'More',
       offset: const Offset(0, 44),
@@ -540,6 +544,9 @@ class _RoomScreenState extends State<RoomScreen> {
       icon: Icon(Icons.more_horiz_rounded, color: p.textSecondary),
       onSelected: (v) {
         switch (v) {
+          case 'screen':
+            startScreen(context,state);
+            break;
           case 'appearance':
             showThemes(context);
             break;
@@ -557,12 +564,13 @@ class _RoomScreenState extends State<RoomScreen> {
             break;
         }
       },
-      itemBuilder: (context) => const [
-        PopupMenuItem(value: 'player', child: Text('Player settings')),
-        PopupMenuItem(value: 'room', child: Text('Room settings')),
-        PopupMenuItem(value: 'appearance', child: Text('My appearance')),
-        PopupMenuItem(value: 'search', child: Text('Search & play')),
-        PopupMenuItem(value: 'queue', child: Text('Queue')),
+      itemBuilder: (context) => [
+        if(state.canShareScreen)const PopupMenuItem(value:'screen',child:Text('Share screen')),
+        const PopupMenuItem(value: 'player', child: Text('Player settings')),
+        const PopupMenuItem(value: 'room', child: Text('Room settings')),
+        const PopupMenuItem(value: 'appearance', child: Text('My appearance')),
+        const PopupMenuItem(value: 'search', child: Text('Search & play')),
+        const PopupMenuItem(value: 'queue', child: Text('Queue')),
       ],
     );
   }
@@ -828,12 +836,12 @@ class _RoomScreenState extends State<RoomScreen> {
               _cBtn(
                 context,
                 host
-                    ? (room.playing
+                    ? (room.wantsPlay
                           ? Icons.pause_rounded
                           : Icons.play_arrow_rounded)
                     : Icons.lock_outline_rounded,
                 host
-                    ? (room.playing ? 'Pause' : 'Play')
+                    ? (room.wantsPlay ? 'Pause' : 'Play')
                     : 'Host controls playback',
                 () => _tryPlay(context, state),
                 big: true,
@@ -1122,6 +1130,7 @@ class _RoomScreenState extends State<RoomScreen> {
             size: WtSize.target,
             onPressed: () => showPlayerSettings(context),
           ),
+          _moreMenu(context, room),
         ],
       ),
     );
@@ -1192,6 +1201,7 @@ class _RoomScreenState extends State<RoomScreen> {
                       ),
                     ),
                     _queueButton(context, room),
+                    _moreMenu(context, room),
                   ],
                 ),
               if (!keyboardOpen) _mobileTabs(context, p, t),
@@ -1397,7 +1407,7 @@ class _RoomScreenState extends State<RoomScreen> {
         ListTile(leading:const Icon(Icons.link),title:const Text('Copy room link'),subtitle:Text(room.code),onTap:(){Navigator.pop(sheet);Clipboard.setData(ClipboardData(text:'https://watchto.app/r/${room.code}'));showWtToast(context,'Invite link copied');}),
         ListTile(leading:const Icon(Icons.people_alt_outlined),title:const Text('Friends & invites'),onTap:(){Navigator.pop(sheet);showFriends(context);}),
         ListTile(leading:const Icon(Icons.headset_mic),title:const Text('Group voice'),onTap:(){Navigator.pop(sheet);showRoomPanel(context,VoicePanel(room:room));}),
-        if(state.isHost)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
+        if(state.canShareScreen)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
       ])));
       return;
     }

@@ -19,7 +19,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -62,7 +62,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
     private var requireAudio = false
     private var manualDash = false
     private val highRateBuffer = HighRateBuffer()
-    private var decoderFallback: TrackSelectionOverride? = null
+    private var requestedEdge = 0
     private val timeout = Runnable { failLoad("MEDIA_TIMEOUT") }
     private val tick = Runnable { emit() }
 
@@ -79,10 +79,19 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         dataSource = DefaultDataSource.Factory(context, http)
         sourceFactory = DefaultMediaSourceFactory(dataSource)
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
-            .setPrioritizeTimeOverSizeThresholds(true)
+        val buffer = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(PlaybackBuffer.RESERVE_MS, PlaybackBuffer.MAX_MS,
+                PlaybackBuffer.START_MS, PlaybackBuffer.REBUFFER_MS)
+            .setTargetBufferBytes(PlaybackBuffer.memoryLimit(Runtime.getRuntime().maxMemory()))
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
+        val loadControl = object : LoadControl by buffer {
+            override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+                if (parameters.targetLiveOffsetUs != C.TIME_UNSET &&
+                    parameters.bufferedDurationUs >= PlaybackBuffer.LIVE_MAX_MS * 1000L) return false
+                return buffer.shouldContinueLoading(parameters)
+            }
+        }
         player = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setRenderersFactory(renderers)
@@ -94,6 +103,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         player.addAnalyticsListener(this)
         channel.setMethodCallHandler(this)
         events.setStreamHandler(this)
+        DashCache.acquire(context)
     }
 
     override fun getView(): View = root
@@ -113,18 +123,17 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     val maxHeight = (args["maxHeight"] as? Number)?.toInt() ?: 0
                     manualDash = maxHeight > 0 && !dash.isNullOrBlank()
                     highRateBuffer.pin(0, 0f)
-                    decoderFallback = null
-                    val limit = if (maxHeight > 0 && dash == null && audio == null) maxHeight else Int.MAX_VALUE
+                    requestedEdge = maxHeight
                     selector.parameters = selector.buildUponParameters()
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                         .clearViewportSizeConstraints()
-                        .setMaxVideoSize(Int.MAX_VALUE, limit)
+                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                         .setExceedVideoConstraintsIfNecessary(false)
                         .setExceedRendererCapabilitiesIfNecessary(false)
                         .build()
                     val source = if (!dash.isNullOrBlank()) {
                         val manifest = dash.byteInputStream().use { DashManifestParser().parse(Uri.EMPTY, it) }
-                        DashMediaSource.Factory(dataSource).createMediaSource(manifest)
+                        DashMediaSource.Factory(DashCache.vodFactory(dataSource)).createMediaSource(manifest)
                     } else {
                         val video = sourceFactory.createMediaSource(MediaItem.fromUri(requireNotNull(url)))
                         if (audio == null) video else MergingMediaSource(
@@ -162,7 +171,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         pending?.error("cancelled", "Load replaced", null)
         pending = null
         revision = -1
-        decoderFallback = null
+        requestedEdge = 0
         player.pause()
         player.stop()
         player.clearMediaItems()
@@ -183,7 +192,6 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         if (pending == null || !manualDash || tracks.groups.isEmpty()) return
         var best: TrackSelectionOverride? = null
         var bestEdge = 0
-        var fallbackEdge = 0
         for (group in tracks.groups) {
             if (group.type != C.TRACK_TYPE_VIDEO) continue
             for (index in 0 until group.length) {
@@ -193,18 +201,17 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     Log.d("WatchtoMedia3", "${edge}p ${format.codecs} support=${group.getTrackSupport(index)}")
                     continue
                 }
-                if (edge > bestEdge || (edge == bestEdge && group.isTrackSelected(index))) {
+                if (edge == requestedEdge && (best == null || group.isTrackSelected(index))) {
                     best = TrackSelectionOverride(group.mediaTrackGroup, index)
                     bestEdge = edge
-                }
-                if (edge > fallbackEdge && edge <= 1080) {
-                    decoderFallback = TrackSelectionOverride(group.mediaTrackGroup, index)
-                    fallbackEdge = edge
                 }
             }
         }
         manualDash = false
-        if (bestEdge <= 1080) decoderFallback = null
+        if (bestEdge < requestedEdge) {
+            failLoad("Selected resolution is unavailable on this device")
+            return
+        }
         if (best != null) {
             val selected = best.mediaTrackGroup.getFormat(best.trackIndices.first())
             highRateBuffer.pin(bestEdge, selected.frameRate)
@@ -222,18 +229,6 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                 Player.EVENT_VIDEO_SIZE_CHANGED, Player.EVENT_TIMELINE_CHANGED)) emit()
     }
     override fun onPlayerError(error: PlaybackException) {
-        val fallback = decoderFallback
-        val format = (error as? ExoPlaybackException)?.rendererFormat
-        if (fallback != null && format != null && minOf(format.width, format.height) > 1080 &&
-            (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)) {
-            decoderFallback = null
-            highRateBuffer.pin(0, 0f)
-            Log.w("WatchtoMedia3", "revision=$revision ${error.errorCodeName}; retrying supported video")
-            selector.parameters = selector.buildUponParameters().setOverrideForType(fallback).build()
-            player.prepare()
-            return
-        }
         val chain = generateSequence(error.cause) { it.cause }.take(5).toList()
         val response = chain.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         val causes = chain.joinToString(" <- ") {
@@ -273,13 +268,10 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             Log.d("WatchtoMedia3", "revision=$revision video=${video?.width}x${video?.height} ${video?.codecs} fps=${video?.frameRate} audio=${player.audioFormat?.codecs}")
         }
         if (sink == null || pending != null) return
-        if (error == null && player.playWhenReady &&
+        val suggestAuto = error == null && !player.isCurrentMediaItemLive && player.playWhenReady &&
             (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) &&
-            player.duration - player.currentPosition > 3000 &&
-            highRateBuffer.depleted(player.currentPosition, player.totalBufferedDuration)) {
-            Log.d("WatchtoMedia3", "revision=$revision 60fps buffer low; adapting within DASH cap")
-            selector.parameters = selector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
-        }
+            player.duration - player.currentPosition > PlaybackBuffer.LOW_MS * player.playbackParameters.speed &&
+            highRateBuffer.depleted(player.currentPosition, player.totalBufferedDuration, player.playbackParameters.speed)
         if (error == null && (player.isPlaying || player.playbackState == Player.STATE_BUFFERING)) {
             handler.postDelayed(tick, if (player.playbackParameters.speed > 1f) 500L else 1000L)
         }
@@ -290,12 +282,14 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             "bufferedMs" to player.bufferedPosition,
             "buffering" to (player.playbackState == Player.STATE_BUFFERING),
             "playing" to player.isPlaying,
+            "suggestAuto" to suggestAuto,
             "completed" to (player.playbackState == Player.STATE_ENDED),
             "width" to video?.width,
             "height" to video?.height,
             "fps" to video?.frameRate,
             "codec" to video?.codecs,
             "droppedFrames" to droppedFrames,
+            "renderedFrames" to (player.videoDecoderCounters?.renderedOutputBufferCount ?: 0),
             "httpStatus" to httpStatus,
             "error" to error
         ))
@@ -308,7 +302,11 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         channel.setMethodCallHandler(null)
         events.setStreamHandler(null)
         playerView.player = null
-        player.release()
+        try {
+            player.release()
+        } finally {
+            DashCache.release()
+        }
         root.removeAllViews()
     }
 }

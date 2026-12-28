@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'opening_planner.dart';
 
 class LocalHlsServer {
   static HttpServer? _server;
@@ -212,6 +215,11 @@ class LocalHlsServer {
     }
   }
 
+  static void prefetch(String url, Duration start, {OpeningPlanner? planner}) {
+    if (planner == null && !Platform.isWindows) return;
+    _relays[Uri.parse(url).resolve('.').path]?.prefetch(start, planner ?? NativeOpening.plan);
+  }
+
   static void release(String url) {
     final uri = Uri.parse(url);
     _documents.remove(uri.path);
@@ -226,11 +234,83 @@ class _VodRelay {
   final _client = HttpClient();
   final _resources = <String, Uri>{};
   final _playlists = <String, Future<String>>{};
+  final _opening = <String, Future<_Fragment?>>{};
+  static const _limit = 32 << 20;
+  int _reserved = 0;
+  Timer? _expiry;
+  bool _closed = false;
   static const _timeout = Duration(seconds: 10);
   static final _uriField = RegExp(r'URI="([^"]+)"');
   static final _knownExtension = RegExp(r'\.(m4s|mp4|aac|m4a|ts)$');
 
-  void close() => _client.close(force: true);
+  void close() {
+    _closed = true;
+    _expiry?.cancel();
+    _opening.clear();
+    _client.close(force: true);
+  }
+
+  void prefetch(Duration start, OpeningPlanner planner) {
+    if (_closed || _expiry != null) return;
+    _expiry = Timer(const Duration(minutes: 1), _opening.clear);
+    for (final name in _resources.keys.take(2).toList()) {
+      _warm(name, start, planner).ignore();
+    }
+  }
+
+  Future<void> _warm(String name, Duration start, OpeningPlanner planner) async {
+    final text = await _getPlaylist(name, _resources[name]!);
+    if (_closed || !_expiry!.isActive || text.contains('BYTERANGE')) return;
+    final names = <String>[];
+    final durations = <double>[];
+    double? duration;
+    for (final line in const LineSplitter().convert(text)) {
+      if (line.startsWith('#EXT-X-MAP:')) {
+        if (names.isNotEmpty) return;
+        names.add(Uri.parse(_uriField.firstMatch(line)![1]!).pathSegments.last);
+        durations.add(0);
+      } else if (line.startsWith('#EXTINF:')) {
+        duration = double.tryParse(line.substring(8).split(',').first);
+      } else if (line.startsWith(base)) {
+        if (duration == null || !duration.isFinite || duration <= 0) return;
+        names.add(line.substring(base.length));
+        durations.add(duration);
+        duration = null;
+      }
+    }
+    for (final index in planner(durations, start).take(5)) {
+      if (index < 0 || index >= names.length) continue;
+      final key = names[index];
+      _opening.putIfAbsent(key, () => _fetchOpening(_resources[key]!));
+    }
+  }
+
+  Future<_Fragment?> _fetchOpening(Uri uri) async {
+    var reserved = 0;
+    try {
+      final (_, response) = await _open(uri, 'GET', null);
+      final length = response.contentLength;
+      if (_closed || response.statusCode != 200 || length <= 0 || length > _limit - _reserved) {
+        await response.listen(null).cancel();
+        return null;
+      }
+      _reserved += length;
+      reserved = length;
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(_timeout)) {
+        if (_closed || bytes.length + chunk.length > length) return null;
+        bytes.add(chunk);
+      }
+      if (bytes.length != length) return null;
+      final fragment = _Fragment(bytes.takeBytes(), response.headers.contentType);
+      reserved = 0;
+      return fragment;
+    } catch (_) {
+      return null;
+    } finally {
+      _reserved -= reserved;
+    }
+  }
 
   static Uri _trusted(Uri uri) {
     if (uri.scheme != 'https' ||
@@ -334,6 +414,16 @@ class _VodRelay {
     return rewrite(text, origin, master: false);
   }
 
+  Future<String> _getPlaylist(String name, Uri uri) async {
+    final playlist = _playlists.putIfAbsent(name, () => _playlist(uri));
+    try {
+      return await playlist;
+    } catch (_) {
+      if (_playlists[name] == playlist) _playlists.remove(name);
+      rethrow;
+    }
+  }
+
   Future<void> serve(HttpRequest request) async {
     final name = request.uri.pathSegments.last;
     final uri = _resources[name];
@@ -343,18 +433,18 @@ class _VodRelay {
       return;
     }
     if (name.endsWith('.m3u8')) {
-      final playlist = _playlists.putIfAbsent(name, () => _playlist(uri));
-      try {
-        LocalHlsServer._playlist(response, await playlist);
-      } catch (_) {
-        if (_playlists[name] == playlist) _playlists.remove(name);
-        rethrow;
-      }
+      LocalHlsServer._playlist(response, await _getPlaylist(name, uri));
       return;
     }
     final range = request.headers.value('range');
     if (range != null && !RegExp(r'^bytes=\d+-\d*$').hasMatch(range)) {
       response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      return;
+    }
+    final fragment = await _opening[name];
+    if (_closed) return;
+    if (fragment != null) {
+      fragment.serve(request, range);
       return;
     }
     final (_, upstream) = await _open(uri, request.method, range);
@@ -369,5 +459,32 @@ class _VodRelay {
       if (value != null) response.headers.set(header, value);
     }
     await response.addStream(upstream.timeout(_timeout));
+  }
+}
+
+class _Fragment {
+  const _Fragment(this.bytes, this.type);
+  final Uint8List bytes;
+  final ContentType? type;
+
+  void serve(HttpRequest request, String? range) {
+    final response = request.response;
+    final parts = range?.substring(6).split('-');
+    final start = parts == null ? 0 : int.tryParse(parts.first) ?? -1;
+    final last = parts == null || parts.last.isEmpty
+        ? bytes.length - 1 : min(int.tryParse(parts.last) ?? -1, bytes.length - 1);
+    if (start < 0 || start > last) {
+      response.statusCode = 416;
+      response.headers.set('Content-Range', 'bytes */${bytes.length}');
+      return;
+    }
+    if (range != null) {
+      response.statusCode = 206;
+      response.headers.set('Content-Range', 'bytes $start-$last/${bytes.length}');
+    }
+    response.headers.set('Accept-Ranges', 'bytes');
+    response.headers.contentType = type;
+    response.contentLength = last - start + 1;
+    if (request.method == 'GET') response.add(Uint8List.sublistView(bytes, start, last + 1));
   }
 }

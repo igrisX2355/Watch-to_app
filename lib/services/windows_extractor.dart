@@ -46,6 +46,7 @@ class WindowsExtractor {
   }
 
   Future<dynamic> invoke(String method, Map<String, Object> args) async {
+    if (_pending.length >= 12) throw StateError('RUNTIME');
     final startup = _starting ??= _start();
     final Process process;
     try {
@@ -55,6 +56,7 @@ class WindowsExtractor {
       if (error is ProcessException) throw StateError('RUNTIME');
       rethrow;
     }
+    if (_pending.length >= 12) throw StateError('RUNTIME');
     final request = ++_sequence;
     final result = Completer<dynamic>();
     _pending[request] = result;

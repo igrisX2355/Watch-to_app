@@ -107,7 +107,8 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       await channel.invokeMethod<void>('stop');
       if (!_current(revision)) return;
       final room = widget.room;
-      final maxHeight = int.tryParse(room.quality.split('p').first) ?? 0;
+      final maxHeight = !room.video.fromYouTube || room.video.isLive
+          ? 0 : int.tryParse(room.quality.split('p').first) ?? 0;
       final source = await state.resolver!.resolve(
         room.video,
         quality: room.quality,
@@ -119,13 +120,13 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       _source = source;
       state.setAvailableQualities(source.qualities);
       stage = 'Media3';
-      final resumeSeek = resumeMs != null && _lastSeek == state.seekRevision
-          ? _lastSeek
-          : null;
+      final openingSeek = state.seekRevision;
+      final position = resumeMs != null && _lastSeek == openingSeek
+          ? resumeMs : room.positionMs;
       await channel
           .invokeMethod<void>('load', {
             'revision': revision,
-            if (resumeSeek != null) 'startMs': resumeMs,
+            if (!room.video.isLive && position > 0) 'startMs': position,
             'dash': source.dash,
             'url': source.nativeUrl,
             'audio': source.nativeAudioUrl,
@@ -133,7 +134,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
           })
           .timeout(const Duration(seconds: 32));
       if (!_current(revision)) return;
-      _lastSeek = resumeSeek ?? -1;
+      _lastSeek = openingSeek;
       _settings = null;
       _lastPlaying = null;
       _lastPosition = -1;
@@ -168,7 +169,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     try {
       final settings = (
         volume: room.volume,
-        rate: room.rate,
+        rate: room.effectiveRate,
         repeat: room.loopEnabled,
       );
       if (_settings?.volume != settings.volume) {
@@ -184,17 +185,22 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         if (!_current(revision)) return;
       }
       _settings = settings;
+      if (room.scheduled && _lastPlaying == true) {
+        await channel.invokeMethod<void>('pause');
+        if (!_current(revision)) return;
+        _lastPlaying = false;
+      }
       if (_lastSeek != state.seekRevision && !room.video.isLive) {
         final seek = state.seekRevision;
-        await channel.invokeMethod<void>('seek', room.positionSec * 1000);
+        await channel.invokeMethod<void>('seek', room.positionMs);
         if (!_current(revision)) return;
         _lastSeek = seek;
       } else if (room.video.isLive) {
         _lastSeek = state.seekRevision;
       }
-      if (initial || _lastPlaying != room.playing) {
-        _lastPlaying = room.playing;
-        await channel.invokeMethod<void>(room.playing ? 'play' : 'pause');
+      if (initial || _lastPlaying != room.shouldPlay) {
+        _lastPlaying = room.shouldPlay;
+        await channel.invokeMethod<void>(room.shouldPlay ? 'play' : 'pause');
       }
     } catch (_) {
       _fail(revision, 'Player controls did not respond');
@@ -216,6 +222,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       _fail(_revision, 'Media3: $eventError');
       return;
     }
+    if (value['suggestAuto'] == true) state.suggestAuto(widget.room, _revision);
     final width = value['width'];
     final height = value['height'];
     if (width is int && height is int && width > 0 && height > 0) {
@@ -223,6 +230,9 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         width: width,
         height: height,
         dropped: value['droppedFrames'] as int? ?? 0,
+        rendered: value['renderedFrames'] as int? ?? 0,
+        fps: (value['fps'] as num?)?.toDouble() ?? 0,
+        codec: value['codec'] as String?,
       );
     }
     _backgroundAudio(
@@ -242,7 +252,9 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         }
       }
       _lastPosition = position ~/ 1000;
-      state.reportPlayback(widget.room, position: _lastPosition);
+    }
+    if (_lastSeek == state.seekRevision) {
+      state.reportPosition(widget.room, position, advancing: value['playing'] == true);
     }
     if (duration > 0 && duration ~/ 1000 != widget.room.video.durationSec) {
       state.reportPlayback(widget.room, duration: duration ~/ 1000);
@@ -279,7 +291,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     final state = _state!;
     final resumeMs = positionMs != null && positionMs > 0
         ? positionMs
-        : room.positionSec * 1000;
+        : room.positionMs;
     state.reportBuffer(
       room,
       revision: revision,
@@ -360,7 +372,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
             color: const Color(0xc5080616),
             child: Center(
               child: Text(
-                state.isHost ? '$error · Tap to retry' : error,
+                '$error · Tap to retry',
                 style: const TextStyle(color: Colors.white, fontSize: 15),
                 textAlign: TextAlign.center,
               ),

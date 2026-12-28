@@ -84,6 +84,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         : const AlwaysStoppedAnimation<int>(0);
     final canSeek = state.isHost && duration > 0 && !room.video.isLive;
     final failed = state.playbackError != null;
+    final revision = state.sourceRevision;
     final accent = context.soulNight
         ? WatchtoPalette.night
         : WatchtoPalette.dark;
@@ -96,8 +97,8 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
-            if (failed && state.isHost) {
-              state.togglePlayback();
+            if (failed) {
+              state.retryPlayback(room);
             } else {
               setState(() => _visible = !_visible || !room.playing);
             }
@@ -271,8 +272,8 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                                 : 12,
                                           ),
                                           child: _Control(
-                                            room.playing ? 'Pause' : 'Play',
-                                            room.playing
+                                            room.wantsPlay ? 'Pause' : 'Play',
+                                            room.wantsPlay
                                                 ? Icons.pause_rounded
                                                 : Icons.play_arrow_rounded,
                                             state.togglePlayback,
@@ -371,6 +372,37 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                   ),
                 ),
               ),
+              if (state.showAuto && state.activeRoom == room)
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Material(
+                      color: const Color(0xf0202030),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Text(
+                              failed ? '${room.quality} failed' : 'Low buffer at ${room.quality}',
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => state.respondToAuto(room, revision, accept: false),
+                            child: const Text('Keep', style: TextStyle(color: Colors.white)),
+                          ),
+                          FilledButton(
+                            onPressed: () => state.respondToAuto(room, revision, accept: true),
+                            child: const Text('Use Auto'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               if (full && room.allowVoice && state.self != null)
                 Positioned(
                   right: 8,

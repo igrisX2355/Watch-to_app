@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'framework_client.dart';
 
 class PartyMedia {
-  PartyMedia(this.api,this.changed);
+  PartyMedia(this.api,this.changed,{this.nativeCommand, bool? androidCapture})
+      : _androidCapture = androidCapture ?? Platform.isAndroid;
+  final Map<String,dynamic> Function(String, Map<String,dynamic>)? nativeCommand;
+  final bool _androidCapture;
   final FrameworkClient api;
   final VoidCallback changed;
   static const channel=MethodChannel('watchto/media');
@@ -28,11 +31,25 @@ class PartyMedia {
   Map<String,double> levels={};
   int _voiceEpoch=0,_videoEpoch=0;
   bool _wanted=false,_speaking=false,_connecting=false;
+  bool get voiceJoined => _wanted;
+  bool _openingMic=false;
+  int _micRequest=0;
+  List<String> routes=const [];
+  String route='Auto';
   int _silence=0,_ticks=0;
   int _retries = 0;
-  List<int> _size=[1920,1080];
+  List<int>? _size;
+  static int _nextSession = 0;
+  int get screenSession => _videoEpoch;
+  bool screenStarting = false, screenPaused = false;
+  bool _announced = false, _viewerWanted = false;
+  int _screenRetries = 0, _silentSeconds = 0;
+  Timer? _screenHealth, _retryScreen;
+  String? screenError;
+  Future<void> _updates = Future.value();
 
   Map<String,dynamic> _call(String action,[Map<String,dynamic> fields=const {}]){
+    if(nativeCommand!=null)return nativeCommand!(action,fields);
     final text=jsonEncode({'action':action,...fields}).toNativeUtf8();
     try{
       final result=_command(text);
@@ -41,19 +58,45 @@ class PartyMedia {
   }
   Map<String,dynamic> devices()=>Platform.isWindows?_call('devices'):{};
   void attach(String id){
-    room=id;error=null;
-    if(Platform.isAndroid)channel.setMethodCallHandler((call)async{
+    if(room!=null)detach();
+    room=id;error=null;screenError=null;
+    if(_androidCapture)channel.setMethodCallHandler((call)async{
+      if(room!=id)return;
+      if(call.method=='voiceControl' && _wanted){
+        if(call.arguments=='leave'){
+          stopVoice();
+        }else{
+          if(call.arguments=='failed')error='Microphone stopped. Tap to retry.';
+          mute();
+        }
+        return;
+      }
+      if(call.method=='routes' && _wanted){
+        routes=List<String>.from(call.arguments['routes'] as List);
+        route=call.arguments['selected'] as String;
+        changed();
+        return;
+      }
       if(call.method!='projection' || room!=id || !publishing)return;
-      if(call.arguments==null){await stopVideo();return;}
-      _size=List<int>.from(call.arguments as List);
-      try{await sharing(false);}catch(_){await stopVideo();}
+      final event=call.arguments as Map;
+      if(event['session']!=_videoEpoch)return;
+      if(event['size']==null){await stopVideo();return;}
+      _size=List<int>.from(event['size'] as List);
+      if(_announced)await _publishState(id,_videoEpoch);
     });
+  }
+  Future<void> selectRoute(String value)async{
+    if(!_wanted || !routes.contains(value))return;
+    try{await channel.invokeMethod<void>('route',value);}
+    catch(_){error='Audio route unavailable.';changed();}
   }
   void _poll(){
     _timer??=Timer.periodic(const Duration(milliseconds:200),(_){
       final id=room;
       if(id==null)return;
       final state=_call('status');
+      final previous=(connected,status,rtt~/10,_speaking);
+      final oldLevels=levels;
       if(_wanted){
         connected=state['connected']==true;
         if (!_connecting && state['voiceDenied'] == true) {
@@ -63,17 +106,30 @@ class PartyMedia {
         }
         if(connected){
           _retries = 0;
-          status=_managedVoice?'MoQ voice':'QUIC voice';_ticks=0;
+          status = switch ((mic && state['inputMissing'] == true, speaker && state['outputMissing'] == true)) {
+            (true, true) => 'Reconnecting audio devices…',
+            (true, false) => 'Reconnecting microphone…',
+            (false, true) => 'Reconnecting speaker…',
+            _ => _managedVoice ? 'MoQ voice' : 'QUIC voice',
+          };
+          _ticks=0;
           rtt=state['rtt'];
           levels=(state['levels'] as Map).map((key,value)=>MapEntry(key as String,(value as num).toDouble()));
           if((levels[api.userId]??0)>.018){_silence=0;}else{_silence++;}
           final speaking=mic && _silence<3;
-          if(speaking!=_speaking){_speaking=speaking;unawaited(api.voice(id,!mic,speaking).catchError((_){mute();}));}
+          if(speaking!=_speaking){
+            _speaking=speaking;
+            final epoch=_voiceEpoch;
+            unawaited(api.voice(id,!mic,speaking).catchError((failure){
+              if(epoch==_voiceEpoch && failure is ApiException && [401,403,404].contains(failure.status))mute();
+            }));
+          }
         }else if(!_connecting && ++_ticks>=45){
           unawaited(_retryVoice());
         }else if(!_connecting){status='Connecting voice…';}
       }
-      changed();
+      if(previous!=(connected,status,rtt~/10,_speaking) || levels.length!=oldLevels.length ||
+          levels.entries.any((item)=>(item.value-(oldLevels[item.key]??0)).abs()>.025))changed();
     });
   }
   Future<void> _retryVoice() async {
@@ -124,7 +180,7 @@ class PartyMedia {
         }
         _scheduleScreenRenewal(id,epoch,publish);
       }catch(_){
-        if(epoch==_videoEpoch){await stopVideo();error='Screen authorization expired.';changed();}
+        if(epoch==_videoEpoch)await _screenFailure('Screen authorization expired.');
       }
     });
   }
@@ -145,7 +201,7 @@ class PartyMedia {
       if(_managedVoice && !_canPublish && mic)mute();
       _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'room':id,'user':api.userId,'input':input,'output':output});
       if(_managedVoice)_scheduleVoiceRenewal(id,epoch);
-      if(Platform.isAndroid)await channel.invokeMethod('speaker');
+      if(_androidCapture)await channel.invokeMethod('speaker');
       if(epoch!=_voiceEpoch)return;
       _controls();_poll();
     }catch(_){if(epoch==_voiceEpoch){stopVoice();error='Voice unavailable. Check relay configuration and network.';}}
@@ -159,90 +215,207 @@ class PartyMedia {
   }
   Future<void> toggleMic() async {
     final id=room;if(id==null)return;
-    if(mic){mute();return;}
-    if(!_wanted)await joinVoice();
-    if(!_wanted || room!=id)return;
-    final epoch=_voiceEpoch;
+    if(mic || _openingMic){mute();return;}
+    final request=++_micRequest;
+    _openingMic=true;
+    bool current()=>request==_micRequest && _wanted && room==id;
     try{
-      if(Platform.isAndroid && await channel.invokeMethod<bool>('mic',true)!=true)throw StateError('Permission denied');
-      if(epoch!=_voiceEpoch){if(Platform.isAndroid)await channel.invokeMethod('mic',false);return;}
+      if(!_wanted)await joinVoice();
+      if(!current())return;
+      if(_androidCapture && await channel.invokeMethod<bool>('mic',true)!=true)throw StateError('Permission denied');
+      if(!current())return;
       await api.voice(id,false,false);
-      if(epoch!=_voiceEpoch)return;
+      if(!current())return;
       if(_managedVoice && !_canPublish){
         await joinVoice();
-        if(room!=id || !_wanted || !_canPublish){mute();return;}
+        if(!current())return;
+        if(!_canPublish){mute();return;}
       }
       mic=true;error=null;_controls();changed();
-    }catch(_){mute();error='Microphone unavailable or muted by leader.';changed();}
+    }catch(_){if(current()){error='Microphone unavailable or muted by leader.';mute();}}
+    finally{if(request==_micRequest)_openingMic=false;}
   }
   void mute(){
+    _micRequest++;_openingMic=false;
     mic=false;_speaking=false;
-    if(_wanted){_controls();if(Platform.isAndroid)unawaited(channel.invokeMethod('mic',false));}
+    if(_wanted){_controls();if(_androidCapture)channel.invokeMethod<bool>('mic',false).ignore();}
     if(room!=null && _wanted)unawaited(api.voice(room!,true,false).catchError((_){}));
     changed();
   }
   void stopVoice(){
     if(!_wanted)return;
+    _micRequest++;_openingMic=false;routes=const [];route='Auto';
     _timer?.cancel();_timer=null;
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
     _retries = 0;
     _voiceEpoch++;_connecting=false;mic=false;_speaking=false;connected=false;_wanted=false;levels={};status='Voice off';
     try{_call('stopVoice');}catch(_){}
-    if(Platform.isAndroid)unawaited(channel.invokeMethod<void>('stopVoice').catchError((_ ){}));
+    if(_androidCapture)unawaited(channel.invokeMethod<void>('stopVoice').catchError((_ ){}));
     if(room!=null)unawaited(api.voice(room!,true,false).catchError((_ ){}));
     changed();
   }
+  void reconcileScreen({required bool host,required String status}) {
+    if(room==null)return;
+    final wantViewer=!host && status!='stopped';
+    if((publishing && !host) || (_viewerWanted && !wantViewer)){
+      unawaited(stopVideo(signal:false));
+    }
+    if(!wantViewer)return;
+    final paused=status=='paused';
+    if(viewing && paused!=screenPaused && !screenStarting){
+      _silentSeconds=0;
+      _call('pause',{'paused':paused});
+    }
+    screenPaused=paused;
+    if(!_viewerWanted){
+      _viewerWanted=true;
+      unawaited(video(false));
+    }
+  }
+
+  Future<void> retryScreen() async {
+    if(!_viewerWanted || viewing || publishing)return;
+    _screenRetries=0;
+    _retryScreen?.cancel();
+    await video(false);
+  }
+
   Future<void> video(bool publish)async{
     final id=room;if(id==null || viewing || publishing)return;
-    final epoch=++_videoEpoch;
-    error=null;
+    final epoch=_videoEpoch=++_nextSession;
+    publishing=publish;viewing=!publish;
+    _viewerWanted=!publish;
+    if(publish)screenPaused=false;
+    screenStarting=true;screenError=null;_size=null;
+    changed();
     try{
       final credentials=await api.screen(id);
-      if(epoch!=_videoEpoch || room!=id || credentials['publisher']!=publish)return;
-      _call('screen',credentials);
+      if(epoch!=_videoEpoch || room!=id)return;
+      if(credentials['publisher']!=publish){await stopVideo(signal:false);return;}
+      if(_call('screen',{...credentials,'session':epoch})['ok']!=true)throw StateError('Screen initialization failed');
       if(credentials['transport']=='moq')_scheduleScreenRenewal(id,epoch,publish);
-      publishing=publish;viewing=!publish;
-      if(publish){
-        if(Platform.isAndroid){
-          if(await channel.invokeMethod<bool>('share')!=true){await stopVideo();return;}
-        }else{await sharing(false);}
+      if(publish && _androidCapture){
+        final allowed=await channel.invokeMethod<bool>('share',epoch);
+        if(epoch!=_videoEpoch)return;
+        if(allowed!=true){await stopVideo();return;}
       }
       for(var attempt=0;attempt<60;attempt++){
         if(epoch!=_videoEpoch)return;
-        if(_call('status')['screen']==true){changed();return;}
+        final status=_call('status');
+        if(status['screenEnded']==true)throw StateError('Relay disconnected');
+        if(status['size']!=null)_size=List<int>.from(status['size']);
+        if(status['screen']==true && (!publish || _size!=null)){
+          if(publish){
+            _announced=true;
+            await _publishState(id,epoch);
+            if(epoch!=_videoEpoch)return;
+          }else if(screenPaused){
+            _call('pause',{'paused':true});
+          }
+          screenStarting=false;_silentSeconds=0;
+          _monitorScreen(id,epoch);
+          changed();return;
+        }
         await Future<void>.delayed(const Duration(milliseconds:200));
       }
       throw StateError('Relay timeout');
-    }catch(_){if(epoch==_videoEpoch){await stopVideo();error='Screen unavailable. Check MoQ relay and capture permission.';changed();}}
+    }catch(failure){
+      if(epoch==_videoEpoch)await _screenFailure(failure is ApiException && failure.status==404
+          ? 'Screen sharing is unavailable on this server.'
+          : 'Screen unavailable. Check the relay and capture permission.');
+    }
   }
+
+  void _monitorScreen(String id,int epoch){
+    var ticks=0;
+    _screenHealth=Timer.periodic(const Duration(seconds:1),(_){
+      if(epoch!=_videoEpoch)return;
+      final status=_call('status');
+      if(status['screen']!=true || status['screenEnded']==true ||
+          (viewing && !screenPaused && ++_silentSeconds>=8)){
+        unawaited(_screenFailure('Screen connection lost.'));
+        return;
+      }
+      ticks++;
+      if(publishing){
+        final size=status['size'];
+        if(size!=null && (size[0]!=_size?.first || size[1]!=_size?.last)){
+          _size=List<int>.from(size);
+          unawaited(_publishState(id,epoch));
+        }else if(ticks%12==0){
+          unawaited(_publishState(id,epoch));
+        }
+      }
+    });
+  }
+
+  Future<void> _screenFailure(String message)async{
+    final retry=_viewerWanted;
+    await stopVideo(failure:message,keepViewer:retry);
+    if(!retry || !_viewerWanted || viewing || _screenRetries>=2)return;
+    final epoch=_videoEpoch;
+    _retryScreen=Timer(Duration(seconds:1<<_screenRetries++),(){
+      if(epoch==_videoEpoch && _viewerWanted)unawaited(video(false));
+    });
+  }
+
+  Future<void> _publishState(String id,int epoch) async {
+    final size=_size!;
+    final paused=screenPaused;
+    final update=_updates.then((_)async{
+      if(epoch!=_videoEpoch || !publishing)return;
+      await api.setSharing(id,{'status':paused?'paused':'live','width':size.first,'height':size.last});
+    });
+    _updates=update.catchError((_){});
+    try{await update;}catch(_){
+      if(epoch==_videoEpoch)await _screenFailure('Could not update sharing. Capture stopped.');
+    }
+  }
+
   Future<void> sharing(bool pause)async{
-    if(room==null||!publishing)return;
-    _call('pause',{'paused':pause});
-    await api.setSharing(room!,{'status':pause?'paused':'live','width':_size.first,'height':_size.last});
+    final id=room,epoch=_videoEpoch;
+    if(id==null || !publishing || !_announced || pause==screenPaused)return;
+    screenPaused=pause;
+    try{
+      _call('pause',{'paused':pause});
+      if(_androidCapture)await channel.invokeMethod<void>('pauseScreen',pause);
+      if(epoch==_videoEpoch)await _publishState(id,epoch);
+    }catch(_){if(epoch==_videoEpoch)await _screenFailure('Capture stopped.');}
   }
-  Future<void> stopVideo({bool signal=true})async{
+
+  Future<void> stopVideo({bool signal=true,String? failure,bool keepViewer=false})async{
     _screenRenewal?.cancel();
-    final id=room;final host=publishing;
-    _videoEpoch++;publishing=false;viewing=false;
+    _screenHealth?.cancel();_retryScreen?.cancel();
+    final id=room,host=publishing,announce=_announced;
+    final epoch=_videoEpoch=++_nextSession;
+    publishing=false;viewing=false;screenStarting=false;_announced=false;
+    screenError=failure;
+    if(!keepViewer){_viewerWanted=false;screenPaused=false;_screenRetries=0;}
     try{_call('stopScreen');}catch(_){}
     if(_buffer!=null){malloc.free(_buffer!);_buffer=null;}
-    if(host && Platform.isAndroid)await channel.invokeMethod('stopScreen');
-    if(host && signal && id!=null){try{await api.setSharing(id,{'status':'stopped'});}catch(_){error='Could not update sharing state';}}
     changed();
+    if(host && _androidCapture)unawaited(channel.invokeMethod<void>('stopScreen').catchError((_ ){}));
+    if(signal && announce && id!=null){
+      _updates=_updates.then((_)=>api.setSharing(id,{'status':'stopped'})).catchError((_){
+        if(epoch==_videoEpoch){screenError='Capture stopped. Could not update the room.';changed();}
+      });
+      await _updates;
+    }
   }
   Uint8List? frame(){
-    if(!viewing)return null;
+    if(!viewing || screenStarting || screenPaused)return null;
     final buffer=_buffer??=malloc<Uint8>(2000000);
     final length=_read(buffer,2000000);
-    return length==0?null:Uint8List.fromList(buffer.asTypedList(length));
+    if(length==0)return null;
+    _screenRetries=0;_silentSeconds=0;
+    return Uint8List.fromList(buffer.asTypedList(length));
   }
   void detach(){
     _timer?.cancel();_timer=null;
     if(room==null)return;
     room=null;
-    if(Platform.isAndroid)channel.setMethodCallHandler(null);
-    stopVoice();if(publishing||viewing)unawaited(stopVideo(signal:false));
-    _videoEpoch++;
+    if(_androidCapture)channel.setMethodCallHandler(null);
+    stopVoice();if(publishing||viewing||_viewerWanted)unawaited(stopVideo(signal:false));
     try{_call('stop');}catch(_){}
   }
 }

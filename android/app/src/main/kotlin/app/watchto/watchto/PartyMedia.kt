@@ -10,9 +10,10 @@ import androidx.annotation.Keep
 object PartyMedia {
     @JvmStatic external fun capture(input:ShortArray)
     @JvmStatic external fun render(output:ShortArray)
-    @JvmStatic external fun picture(input:ByteArray)
+    @JvmStatic external fun picture(session:Long,input:ByteArray)
     @Volatile private var recording:AudioRecord?=null
     @Volatile private var playback:AudioTrack?=null
+    @Volatile var captureFailed:(()->Unit)?=null
 
     @android.annotation.SuppressLint("MissingPermission")
     fun talk(){
@@ -25,18 +26,29 @@ object PartyMedia {
         val session=recorder.audioSessionId
         val effects=listOfNotNull(runCatching{AcousticEchoCanceler.create(session)}.getOrNull(),runCatching{NoiseSuppressor.create(session)}.getOrNull(),runCatching{AutomaticGainControl.create(session)}.getOrNull())
         effects.forEach{runCatching{it.enabled=true}}
-        recorder.startRecording()
+        try {
+            recorder.startRecording()
+            check(recorder.recordingState==AudioRecord.RECORDSTATE_RECORDING)
+        } catch (error:Exception) {
+            effects.forEach{it.release()};recorder.release();throw error
+        }
         recording=recorder
         Thread {
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
                 val frame=ShortArray(960)
+                var filled=0
                 while(recording===recorder){
-                    if(recorder.read(frame,0,frame.size)!=frame.size)break
-                    if(recording===recorder)capture(frame)
+                    val count=recorder.read(frame,filled,frame.size-filled)
+                    if(count<=0)break
+                    filled+=count
+                    if(filled==frame.size){
+                        if(recording===recorder)capture(frame)
+                        filled=0
+                    }
                 }
             } finally {
-                if(recording===recorder)recording=null
+                if(recording===recorder){recording=null;captureFailed?.invoke()}
                 effects.forEach{it.release()};recorder.release()
             }
         }.start()
