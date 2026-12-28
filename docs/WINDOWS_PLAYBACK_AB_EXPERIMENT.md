@@ -81,6 +81,25 @@ use A; there is no automatic engine switch on failure.
   exercised the JS contract with a fake player, not a real WebView2 instance.
   `actionlint` v1.7.7 and `git diff --check` passed.
 
+## Windows CI evidence · 2026-12-28
+
+[Run #17](https://github.com/igrisX2355/Watch-to_app/actions/runs/52305649789)
+passed in 16m24s on `windows-2025` for `a90ec1066e79fd7b8d1fe875733636831780d90a`.
+The JavaScript contract, JVM build and tests, GStreamer install, Rust release
+build, 58 Flutter tests, media client build and Windows release build passed.
+Rust reported 3 passed and 1 ignored: the generated-media fixture ran on
+Termux, not on the Windows runner. The portable package check loaded exports,
+started the JVM worker and found the required plugins with the installed
+GStreamer bin directory removed from PATH.
+
+- [Watchto-Windows-x64-EXPERIMENT-AB-17](https://github.com/igrisX2355/Watch-to_app/actions/runs/52305649789/artifacts/18054343250):
+  168,802,712 bytes compressed, 377.7 MiB unpacked. Scheduled expiry: 2027-01-11.
+- SHA-256: `47db1b31fd994e98766ff5934dcd65b9265bd28181e4c0193a54c68757b16dc8`.
+  The downloaded ZIP matched this digest, passed `unzip -tq` and contained
+  both engines and a `BUILD.txt` matching the workflow commit.
+- CI did not play a YouTube video. The earlier verification failure remains
+  unconfirmed on both engines; neither is selected for production.
+
 ## Windows hardware gate
 
 Compare the same videos and network in A and B. Record startup to first
