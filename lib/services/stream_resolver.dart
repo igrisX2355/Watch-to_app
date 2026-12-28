@@ -14,6 +14,14 @@ enum StreamFailure implements Exception {
   ),
   unavailable('YouTube did not offer a playable stream'),
   restricted('YouTube requires sign-in or permission for this video.'),
+  verificationRequired(
+    'YouTube requires viewer verification. Open the video on YouTube.',
+  ),
+  unknownAvailability('YouTube did not confirm this video’s availability.'),
+  extractionFailed('The Windows media helper could not read this video.'),
+  certificateFailed('Could not verify the media server’s certificate.'),
+  protectedManifest('This playlist requires protected playback.'),
+  manifestGone('The requested video playlist is no longer available.'),
   unplayable('YouTube declined playback in this app (UNPLAYABLE).'),
   serviceUnavailable('YouTube marked this video unavailable.'),
   noFormats('No supported audio and video tracks were provided.'),
@@ -102,6 +110,14 @@ class StreamResolver {
       if (isWindowsDesktop) {
         final failure = switch (reason) {
           'LOGIN_REQUIRED' => StreamFailure.restricted,
+          'VERIFICATION_REQUIRED' => StreamFailure.verificationRequired,
+          'MISSING_AVAILABILITY' ||
+          'UNKNOWN_AVAILABILITY' => StreamFailure.unknownAvailability,
+          'EXTRACTOR_FAILED' => StreamFailure.extractionFailed,
+          'EXTRACTOR_OPTIONS' => StreamFailure.runtime,
+          'CERTIFICATE_FAILED' => StreamFailure.certificateFailed,
+          'PROTECTED_MANIFEST' => StreamFailure.protectedManifest,
+          'MANIFEST_GONE' => StreamFailure.manifestGone,
           'UNPLAYABLE' => StreamFailure.unplayable,
           'UNAVAILABLE' => StreamFailure.serviceUnavailable,
           'NO_FORMAT' => StreamFailure.noFormats,

@@ -23,6 +23,8 @@ fn failure(stderr: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if text.contains("http error 429") || text.contains("rate-limit") {
         "RATE_LIMITED"
+    } else if text.contains("not a bot") || text.contains("captcha challenge") {
+        "VERIFICATION_REQUIRED"
     } else if text.contains("sign in")
         || text.contains("private video")
         || text.contains("members-only")
@@ -30,6 +32,12 @@ fn failure(stderr: &[u8]) -> &'static str {
         "LOGIN_REQUIRED"
     } else if text.contains("http error 403") || text.contains("http error 401") {
         "UNPLAYABLE"
+    } else if text.contains("video unavailable") || text.contains("video is unavailable") {
+        "UNAVAILABLE"
+    } else if text.contains("certificate_verify_failed") {
+        "CERTIFICATE_FAILED"
+    } else if text.contains("no such option") || text.contains("unrecognized arguments") {
+        "EXTRACTOR_OPTIONS"
     } else if text.contains("timed out") {
         "TIMEOUT"
     } else if text.contains("unable to download") || text.contains("connection") {
@@ -37,8 +45,31 @@ fn failure(stderr: &[u8]) -> &'static str {
     } else if text.contains("no video formats") {
         "NO_FORMAT"
     } else {
-        "UNAVAILABLE"
+        "EXTRACTOR_FAILED"
     }
+}
+
+fn decode(success: bool, data: &[u8], errors: &[u8]) -> Result<Value> {
+    if !success {
+        return Err(failure(errors));
+    }
+    let response: Value = serde_json::from_slice(data).map_err(|_| "INVALID_RESPONSE")?;
+    let video = response["formats"].as_array().is_some_and(|formats| {
+        formats.iter().any(|item| {
+            item["vcodec"] != "none"
+                && matches!(
+                    item["protocol"].as_str(),
+                    Some("https" | "m3u8" | "m3u8_native")
+                )
+        })
+    });
+    if !video && !errors.is_empty() {
+        match failure(errors) {
+            "EXTRACTOR_FAILED" | "NO_FORMAT" => (),
+            reason => return Err(reason),
+        }
+    }
+    Ok(response)
 }
 
 async fn read(pipe: impl tokio::io::AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>> {
@@ -66,7 +97,6 @@ pub async fn lookup(id: &str) -> Result<Value> {
             "--no-playlist",
             "--simulate",
             "--no-update",
-            "--no-warnings",
             "--ignore-no-formats-error",
             "--extractor-retries",
             "0",
@@ -85,15 +115,38 @@ pub async fn lookup(id: &str) -> Result<Value> {
     let stdout = child.stdout.take().ok_or("RUNTIME")?;
     let stderr = child.stderr.take().ok_or("RUNTIME")?;
     let (data, errors) = tokio::try_join!(read(stdout, 8 << 20), read(stderr, 64 << 10))?;
-    if !child.wait().await.map_err(|_| "RUNTIME")?.success() {
-        return Err(failure(&errors));
-    }
-    serde_json::from_slice(&data).map_err(|_| "INVALID_RESPONSE")
+    let status = child.wait().await.map_err(|_| "RUNTIME")?;
+    decode(status.success(), &data, &errors)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_only_does_not_hide_the_reason_for_missing_video() {
+        let metadata = br#"{"formats":[{"protocol":"mhtml","vcodec":"none"}]}"#;
+        let warning =
+            b"WARNING: Sign in to confirm you're not a bot\nWARNING: No video formats found!";
+        assert_eq!(
+            decode(true, metadata, warning),
+            Err("VERIFICATION_REQUIRED")
+        );
+        assert_eq!(
+            decode(true, metadata, b"WARNING: HTTP Error 429"),
+            Err("RATE_LIMITED")
+        );
+        assert_eq!(
+            decode(false, b"", b"ERROR: unexpected https://private.local"),
+            Err("EXTRACTOR_FAILED")
+        );
+        assert_eq!(
+            decode(false, b"", b"ERROR: Video unavailable"),
+            Err("UNAVAILABLE")
+        );
+        let valid = br#"{"formats":[{"protocol":"https","vcodec":"vp9"}]}"#;
+        assert!(decode(true, valid, b"WARNING: connection failed for thumbnails").is_ok());
+    }
 
     #[tokio::test]
     async fn bounded_output_and_redacted_errors() {

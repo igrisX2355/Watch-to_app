@@ -274,7 +274,7 @@ fn playlist(text: &str, origin: &Url) -> Result<Vec<Format>> {
         .iter()
         .any(|line| line.starts_with("#EXT-X-SESSION-KEY:") || line.starts_with("#EXT-X-KEY:"))
     {
-        return Err("UNAVAILABLE");
+        return Err("PROTECTED_MANIFEST");
     }
     let mut groups = std::collections::HashMap::new();
     for line in &lines {
@@ -374,7 +374,11 @@ async fn manifest(url: &str) -> Result<Vec<Format>> {
             .map_err(network)?,
         2_000_000,
     )
-    .await?;
+    .await
+    .map_err(|reason| match reason {
+        "UNAVAILABLE" => "MANIFEST_GONE",
+        other => other,
+    })?;
     playlist(
         std::str::from_utf8(&bytes).map_err(|_| "INVALID_MANIFEST")?,
         &origin,
@@ -384,7 +388,9 @@ async fn manifest(url: &str) -> Result<Vec<Format>> {
 fn merge(mut direct: Vec<Format>, hls: Result<Vec<Format>>) -> Result<Vec<Format>> {
     match hls {
         Ok(variants) => direct.extend(variants),
-        Err(reason @ ("LOGIN_REQUIRED" | "UNAVAILABLE" | "RATE_LIMITED")) => return Err(reason),
+        Err(reason @ ("LOGIN_REQUIRED" | "PROTECTED_MANIFEST" | "RATE_LIMITED")) => {
+            return Err(reason)
+        }
         Err(reason) if direct.is_empty() => return Err(reason),
         Err(_) => (),
     }
@@ -400,7 +406,8 @@ async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
         Some("private" | "premium_only" | "subscriber_only" | "needs_auth") => {
             return Err("LOGIN_REQUIRED")
         }
-        _ => return Err("UNAVAILABLE"),
+        None if response["availability"].is_null() => return Err("MISSING_AVAILABILITY"),
+        _ => return Err("UNKNOWN_AVAILABILITY"),
     }
     let live = response["is_live"] == true;
     let now = SystemTime::now()
@@ -624,7 +631,7 @@ mod tests {
                 &origin
             )
             .err(),
-            Some("UNAVAILABLE")
+            Some("PROTECTED_MANIFEST")
         );
         assert!(playlist(&paired.replace("v.googlevideo.com", "localhost"), &origin).is_err());
     }
@@ -712,6 +719,15 @@ mod tests {
             "360p"
         );
         assert_eq!(merge(direct(), Err("TIMEOUT")).unwrap().len(), 1);
+        assert_eq!(merge(direct(), Err("MANIFEST_GONE")).unwrap().len(), 1);
+        assert_eq!(
+            merge(vec![], Err("MANIFEST_GONE")).err(),
+            Some("MANIFEST_GONE")
+        );
+        assert_eq!(
+            merge(direct(), Err("PROTECTED_MANIFEST")).err(),
+            Some("PROTECTED_MANIFEST")
+        );
         assert_eq!(
             merge(direct(), Err("LOGIN_REQUIRED")).err(),
             Some("LOGIN_REQUIRED")
@@ -789,7 +805,12 @@ mod tests {
         let rejected = json!({"id":"abcdefghijk","availability":"unknown"});
         assert_eq!(
             inventory(&rejected, "abcdefghijk").await.err(),
-            Some("UNAVAILABLE")
+            Some("UNKNOWN_AVAILABILITY")
+        );
+        let missing = json!({"id":"abcdefghijk","availability":null,"formats":[]});
+        assert_eq!(
+            inventory(&missing, "abcdefghijk").await.err(),
+            Some("MISSING_AVAILABILITY")
         );
         let mut response = json!({"id":"abcdefghijk","availability":"public","formats":[]});
         assert_eq!(
