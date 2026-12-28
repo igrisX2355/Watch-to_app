@@ -1,3 +1,16 @@
+String? parseRoomInvite(String input) {
+  final text = input.trim();
+  if (_roomInvitePattern.hasMatch(text)) return text.toUpperCase();
+  final url = Uri.tryParse(text.contains('://') ? text : 'https://$text');
+  if (url == null || url.scheme != 'https' || url.host != 'watchto.app' ||
+      url.userInfo.isNotEmpty || url.hasPort) return null;
+  final match = _roomInvitePath.firstMatch(url.path);
+  return match?.group(1)?.toUpperCase();
+}
+
+final _roomInvitePattern = RegExp(r'^[a-f0-9]{16}$', caseSensitive: false);
+final _roomInvitePath = RegExp(r'^/r/([a-fA-F0-9]{16})/?$');
+
 String formatDuration(int seconds) {
   if (seconds < 0) seconds = 0;
   final h = seconds ~/ 3600;

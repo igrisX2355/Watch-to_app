@@ -113,7 +113,7 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _player(Room room) => CinemaPlayer(
     room: room,
     fullscreen: _fullscreen,
-    barrage: !context.soulNight && _barrage,
+    barrage: _barrage,
     onFullscreen: _toggleFullscreen,
     onBarrage: () => setState(() => _barrage = !_barrage),
     surface: RoomVideoSurface(
@@ -702,7 +702,8 @@ class _RoomScreenState extends State<RoomScreen> {
                                   : _hostChip(context, room),
                             ),
                           ),
-                          _codeChip(context, room),
+                          if (state.remote && parseRoomInvite(room.code) != null)
+                            _codeChip(context, room),
                           IconButton(
                             tooltip: 'Fullscreen',
                             style: IconButton.styleFrom(
@@ -1402,17 +1403,37 @@ class _RoomScreenState extends State<RoomScreen> {
 
   void _invite(BuildContext context, Room room) {
     final state=AppScope.of(context);
-    if(state.remote){
-      showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(sheet)=>SafeArea(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        ListTile(leading:const Icon(Icons.link),title:const Text('Copy room link'),subtitle:Text(room.code),onTap:(){Navigator.pop(sheet);Clipboard.setData(ClipboardData(text:'https://watchto.app/r/${room.code}'));showWtToast(context,'Invite link copied');}),
+    final code = state.remote ? parseRoomInvite(room.code) : null;
+    if (code != null) {
+      showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(sheet)=>SafeArea(child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        ListTile(
+          leading: const Icon(Icons.copy_rounded),
+          title: const Text('Copy room code'),
+          subtitle: Text(code),
+          onTap: () {
+            Navigator.pop(sheet);
+            unawaited(copyRoomInvite(context, code));
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.link),
+          title: const Text('Copy room link'),
+          onTap: () {
+            Navigator.pop(sheet);
+            unawaited(copyRoomInvite(context, code, link: true));
+          },
+        ),
         ListTile(leading:const Icon(Icons.people_alt_outlined),title:const Text('Friends & invites'),onTap:(){Navigator.pop(sheet);showFriends(context);}),
         ListTile(leading:const Icon(Icons.headset_mic),title:const Text('Group voice'),onTap:(){Navigator.pop(sheet);showRoomPanel(context,VoicePanel(room:room));}),
         if(state.canShareScreen)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
-      ])));
+      ]))));
       return;
     }
-    Clipboard.setData(ClipboardData(text: 'watchto.app/r/${room.code}'));
-    showWtToast(context, 'Invite link copied · ${room.code}');
+    if (!state.backendReady && !state.solo) {
+      unawaited(copyRoomInvite(context, room.code));
+    } else {
+      showWtToast(context, 'Invites are only available in online rooms.');
+    }
   }
 }
 

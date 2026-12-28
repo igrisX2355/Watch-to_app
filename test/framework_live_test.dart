@@ -47,6 +47,10 @@ void main(){
     expect(room.playing, isTrue);
     host.togglePlayback();
     await until(()=>host.connection==ConnectionStatus.connected,'host socket');
+    expect(room.code, matches(RegExp(r'^[A-Fa-f0-9]{16}$')));
+    expect(await guest.resolveCode('NGM6AJ'), isNull);
+    expect(await guest.resolveCode('https://other.example/r/${room.code}'), isNull);
+    expect((await guest.resolveCode(room.code.toLowerCase()))?.id, room.id);
     final preview=await guest.resolveCode('https://watchto.app/r/${room.code}');
     expect((await host.api.roster(room.id))['members'],hasLength(1));
     final joined=await guest.confirmJoin(preview!);guest.openRoom(joined);

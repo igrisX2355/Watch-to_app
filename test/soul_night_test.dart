@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/app.dart';
+import 'package:watchto/models/models.dart';
 import 'package:watchto/screens/room_screen.dart';
 import 'package:watchto/services/mock_service.dart';
 import 'package:watchto/soul_night/appearance.dart';
@@ -17,6 +19,19 @@ import 'package:watchto/widgets/room_video_surface.dart';
 import 'package:watchto/widgets/share_stage.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    final path = Platform.isWindows
+        ? '${Platform.environment['WINDIR']}/Fonts/segoeui.ttf'
+        : '/system/fonts/Roboto-Regular.ttf';
+    final font = File(path);
+    if (font.existsSync()) {
+      await (FontLoader('Segoe UI')..addFont(
+            Future.value(ByteData.sublistView(font.readAsBytesSync())),
+          ))
+          .load();
+    }
+  });
   const capture = bool.fromEnvironment('WATCHTO_RENDER_SOUL');
   const frame = ValueKey('soul-review');
   final pip = find.byKey(const ValueKey('pip-flight'));
@@ -30,10 +45,10 @@ void main() {
     );
   }
 
-  Future<void> setup(WidgetTester tester) async {
+  Future<void> setup(WidgetTester tester, Size size) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
+    tester.view.physicalSize = size;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetViewInsets);
@@ -58,8 +73,12 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
-  Future<AppState> room(WidgetTester tester, {bool reduced = false}) async {
-    await setup(tester);
+  Future<AppState> room(
+    WidgetTester tester, {
+    bool reduced = false,
+    Size size = const Size(390, 844),
+  }) async {
+    await setup(tester, size);
     final state = AppState()..setDisplayName('Meera', avatar: 'orbit2');
     addTearDown(state.dispose);
     state.appearance.update(experience: UiExperience.soulNight);
@@ -104,7 +123,7 @@ void main() {
   testWidgets('welcome and profile switch experiences and remember settings', (
     tester,
   ) async {
-    await setup(tester);
+    await setup(tester, const Size(390, 844));
     await tester.pumpWidget(
       const RepaintBoundary(key: frame, child: WatchtoApp()),
     );
@@ -145,7 +164,7 @@ void main() {
     expect(find.byType(NightSky), findsNothing);
   });
 
-  testWidgets('celebrations stay in chat and fullscreen discards all effects', (
+  testWidgets('celebrations stay in chat while fullscreen allows barrage', (
     tester,
   ) async {
     final state = await room(tester);
@@ -170,7 +189,7 @@ void main() {
     expect(pip, findsNothing);
     expect(find.byType(NightSky), findsNothing);
     expect(find.byType(Momo), findsNothing);
-    expect(find.byTooltip('Show flying chat'), findsNothing);
+    expect(find.byTooltip('Hide flying chat'), findsOneWidget);
     state.sendMessage('💜');
     await settle(tester);
     await shot(tester, 'fullscreen');
@@ -181,6 +200,71 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(pip, findsNothing);
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('Soul Night barrage survives full history on $platform', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel('watchto/player');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final state = await room(
+        tester,
+        reduced: true,
+        size: platform == TargetPlatform.windows
+            ? const Size(1280, 720)
+            : const Size(390, 844),
+      );
+      final active = state.activeRoom!;
+      ChatMessage message(String id, String text, {bool enable = true}) =>
+          ChatMessage(
+            id: id,
+            authorId: 'peer',
+            authorName: 'Peer',
+            avatarSeed: 'orbit2',
+            text: text,
+            time: DateTime(2026),
+            showBarrage: enable,
+          );
+      active.messages
+        ..clear()
+        ..addAll(List.generate(130, (index) => message('old-$index', 'Old $index')));
+      await tester.tap(find.byTooltip('Fullscreen'));
+      await tester.pump();
+      expect(find.text('Peer  ·  Old 129'), findsNothing);
+      active.messages
+        ..removeAt(0)
+        ..add(message('pending-fresh', 'New message 🎉'));
+      state.notifyListeners();
+      await tester.pump();
+      expect(find.text('Peer  ·  New message 🎉'), findsOneWidget);
+      active.messages[129] = message('fresh', 'New message 🎉');
+      state.notifyListeners();
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Peer  ·  New message 🎉'), findsNothing);
+      active.messages.add(message('pending-failed', 'Failed message'));
+      state.notifyListeners();
+      await tester.pump();
+      expect(find.text('Peer  ·  Failed message'), findsOneWidget);
+      active.messages.removeLast();
+      active.messages.add(message('pending-peer', 'Incoming message'));
+      state.notifyListeners();
+      await tester.pump();
+      expect(find.text('Peer  ·  Failed message'), findsNothing);
+      expect(find.text('Peer  ·  Incoming message'), findsOneWidget);
+      await tester.tap(find.byTooltip('Hide flying chat'));
+      await tester.pump();
+      expect(find.byTooltip('Show flying chat'), findsOneWidget);
+      await tester.tap(find.byTooltip('Exit fullscreen'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Fullscreen'));
+      await tester.pump();
+      expect(find.byTooltip('Show flying chat'), findsOneWidget);
+    });
+  }
 
   testWidgets(
     'master toggle immediately stops Pip and Momo without disabling sky',
