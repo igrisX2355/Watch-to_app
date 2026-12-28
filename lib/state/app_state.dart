@@ -323,6 +323,7 @@ class AppState extends ChangeNotifier {
       if (_disposed) return false;
       _identity = guest;
       _client.userId = guest.id;
+      if (_solo) _activeRoom?.hostId = guest.id;
       _user = AppUser(
         id: guest.id,
         name: guest.displayName,

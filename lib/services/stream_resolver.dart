@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show PlatformException;
+
 import '../models/models.dart';
 import '../utils/utils.dart';
 import 'native_stub.dart' if (dart.library.ffi) 'native_core.dart';
@@ -17,10 +19,49 @@ enum StreamFailure implements Exception {
     'Windows playback runtime is incomplete. Extract the entire release and try again.',
   ),
   timeout('YouTube took too long to respond'),
+  verification('YouTube requested verification for this video'),
+  dns('Could not find YouTube on this network (DNS)'),
+  tls('Could not establish a secure connection to YouTube'),
+  restricted('This video is unavailable for playback'),
+  parsing('Could not parse the YouTube video response'),
+  extraction('Could not extract video streams from YouTube'),
+  http('YouTube returned an HTTP error during stream acquisition'),
+  acquisition('Stream acquisition failed (unclassified Android error)'),
   network('Could not reach YouTube');
 
   const StreamFailure(this.message);
   final String message;
+
+  static StreamFailure fromAndroid(PlatformException error) {
+    final details = error.details;
+    final type = details is String
+        ? details.split(':').first.split('.').last
+        : '';
+    return switch (type) {
+      'SignInConfirmNotBotException' || 'ReCaptchaException' => verification,
+      'UnknownHostException' => dns,
+      'SocketTimeoutException' || 'TimeoutException' => timeout,
+      'SSLHandshakeException' ||
+      'SSLException' ||
+      'SSLPeerUnverifiedException' => tls,
+      'ConnectException' ||
+      'SocketException' ||
+      'NoRouteToHostException' => network,
+      'ContentNotAvailableException' ||
+      'AgeRestrictedContentException' ||
+      'PrivateContentException' ||
+      'GeographicRestrictionException' ||
+      'PaidContentException' ||
+      'UnsupportedContentInCountryException' => restricted,
+      'ParsingException' => parsing,
+      'ExtractionException' => extraction,
+      'HttpResponseException' => http,
+      'IllegalStateException'
+          when error.message?.startsWith('No playable stream') == true =>
+        unavailable,
+      _ => acquisition,
+    };
+  }
 }
 
 class StreamResolver {
@@ -70,6 +111,9 @@ class StreamResolver {
         ).timeout(_timeout);
       }
       return await _stream(id, maxHeight: maxHeight).timeout(_timeout);
+    } on PlatformException catch (error) {
+      if (error.code != 'stream_error') rethrow;
+      throw StreamFailure.fromAndroid(error);
     } on StateError catch (error) {
       final reason = error.message;
       if (reason == 'LOGIN_REQUIRED') throw StreamFailure.anonymousUnavailable;
