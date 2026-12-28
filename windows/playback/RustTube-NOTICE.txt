@@ -1,6 +1,9 @@
 Adapted from RustTube src/player/proxy.rs, src/api/innertube.rs,
 src/api/streams.rs, src/player/controller.rs and src/player/mpv.rs,
 revision d9841c4f97218d54dbd1440ff38376faf59a54f1.
+The inventory parser, data types, classification and format helpers in
+rusttube/inventory.rs are from src/api/{streams,types,json}.rs at RustTube
+v1.4.2, revision 18163c93e80187c0eb9259b07671d8e47724db2b.
 Watchto uses its own network, Flutter bindings, session lifetime and UI.
 
 MIT License

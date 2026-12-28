@@ -1,6 +1,6 @@
-use crate::Result;
+use crate::{rusttube, Result};
 use serde_json::Value;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
 
 #[cfg(windows)]
@@ -29,15 +29,12 @@ fn failure(stderr: &[u8]) -> &'static str {
 
 fn classify(stderr: &[u8], public_video: bool) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if text.contains("not a bot")
-        || text.contains("captcha challenge")
-        || text.contains("confirm your age")
-        || text.contains("age_check_required")
+    if text.contains("captcha challenge")
+        || (rusttube::verification_requested(&text) && !text.contains("login_required"))
     {
         "VERIFICATION_REQUIRED"
-    } else if text.contains("sign in")
-        || text.contains("login_required")
-        || text.contains("age-restricted")
+    } else if rusttube::needs_sign_in(&text)
+        || text.contains("sign in")
         || text.contains("private video")
         || text.contains("video is private")
         || text.contains("members-only")
@@ -51,11 +48,7 @@ fn classify(stderr: &[u8], public_video: bool) -> &'static str {
         "RATE_LIMITED"
     } else if text.contains("http error 403") || text.contains("http error 401") {
         "UNPLAYABLE"
-    } else if text.contains("video unavailable")
-        || text.contains("video is unavailable")
-        || text.contains("video is not available")
-        || text.contains("has been removed")
-    {
+    } else if rusttube::is_unavailable(&text) {
         "UNAVAILABLE"
     } else if text.contains("certificate_verify_failed") {
         "CERTIFICATE_FAILED"
@@ -130,7 +123,7 @@ async fn read(pipe: impl tokio::io::AsyncRead + Unpin, limit: u64) -> Result<Vec
     Ok(data)
 }
 
-pub async fn lookup(id: &str) -> Result<Value> {
+pub async fn lookup(id: &str) -> Result<Output> {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let _slot = SLOTS.acquire().await.map_err(|_| "RUNTIME")?;
     let mut child = command()?
@@ -165,12 +158,25 @@ pub async fn lookup(id: &str) -> Result<Value> {
     if !status.success() && std::env::var_os("WATCHTO_TEST_PUBLIC_VIDEO").is_some() {
         eprintln!("Windows acquisition: helper=failed");
     }
-    decode(status.success(), &data, &errors)
+    Ok(Output {
+        status,
+        stdout: data,
+        stderr: errors,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_unavailability_is_distinct_from_verification() {
+        assert_eq!(failure(b"Player (UNPLAYABLE)"), "UNAVAILABLE");
+        assert_eq!(
+            failure(b"Player (UNPLAYABLE): Confirm your age"),
+            "VERIFICATION_REQUIRED"
+        );
+    }
 
     #[test]
     fn empty_inventory_with_verification_stops_before_selection() {

@@ -4,6 +4,7 @@ mod extractor;
 #[path = "../opening.rs"]
 mod opening;
 mod relay;
+mod rusttube;
 mod streams;
 
 use serde_json::{json, Value};

@@ -1,8 +1,9 @@
-use crate::{catalog, client, extractor, network, read, Result};
+use crate::{catalog, client, extractor, network, read, rusttube, Result};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
+    process::Output,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,17 +31,8 @@ pub(crate) fn media(value: &str, playlist: bool) -> Option<&str> {
     .then_some(value)
 }
 fn class(width: u64, height: u64) -> u64 {
-    let edge = if width == 0 {
-        height
-    } else {
-        width
-            .min(height)
-            .max(width.max(height).saturating_mul(9) / 16)
-    };
-    [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320]
-        .into_iter()
-        .min_by_key(|step| edge.abs_diff(*step))
-        .unwrap_or(edge)
+    let dimension = |value: u64| value.min(u64::from(u32::MAX / 9)) as u32;
+    rusttube::quality_class(dimension(width), dimension(height)).into()
 }
 #[derive(Clone)]
 struct Format {
@@ -55,19 +47,17 @@ struct Format {
 }
 
 fn video_profile(codecs: &str) -> (u8, bool) {
-    let mut rank = 0;
-    let mut hdr = false;
-    for codec in codecs.to_ascii_lowercase().split(',').map(str::trim) {
-        if codec.starts_with("vp9") || codec.starts_with("vp09") {
-            rank = 2;
-            hdr |= codec.starts_with("vp9.2") || codec.starts_with("vp09.02");
-        } else if codec.starts_with("av01") {
-            hdr |= codec.split('.').nth(3) == Some("10");
-        } else if codec.starts_with("avc1") || codec.starts_with("avc3") || codec == "h264" {
-            rank = rank.max(1);
-        }
-    }
-    (rank, hdr)
+    let vp9 = codecs
+        .to_ascii_lowercase()
+        .split(',')
+        .map(str::trim)
+        .any(|codec| codec.starts_with("vp9") || codec.starts_with("vp09"));
+    let rank = if vp9 {
+        2
+    } else {
+        u8::from(rusttube::is_avc(codecs))
+    };
+    (rank, rusttube::is_hdr_codecs(codecs))
 }
 
 fn select(formats: &[Format], height: u64, method: &str) -> Result<Value> {
@@ -181,46 +171,47 @@ fn listed_video(item: &Value, url: &str, codec: &str, hls: bool) -> Option<Forma
     })
 }
 
-fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
-    let direct = formats.iter().filter_map(|item| {
-        if !eligible(item) || item["protocol"] != "https" {
-            return None;
-        }
-        let url = media(item["url"].as_str()?, false)?;
-        if lifetime(url, now) == Some(0) {
-            return None;
-        }
-        Some((
-            item,
-            url,
-            item["vcodec"]
-                .as_str()
-                .filter(|codec| !codec.is_empty())
-                .unwrap_or("none"),
-            item["acodec"]
-                .as_str()
-                .filter(|codec| !codec.is_empty())
-                .unwrap_or("none"),
-        ))
-    });
-    let audio = direct
-        .clone()
-        .filter(|(_, _, video, audio)| *video == "none" && *audio != "none")
-        .max_by_key(|(item, _, _, codec)| {
-            (
-                item["language_preference"].as_i64().unwrap_or_default() >= 0,
-                codec.contains("opus"),
-                bitrate(item),
-            )
+fn direct_tracks(info: &rusttube::StreamInfo, formats: &[Value], now: u64) -> Vec<Format> {
+    let details: HashMap<_, _> = formats
+        .iter()
+        .filter_map(|item| {
+            if !eligible(item) || item["protocol"] != "https" {
+                return None;
+            }
+            let url = media(item["url"].as_str()?, false)?;
+            if lifetime(url, now) == Some(0) {
+                return None;
+            }
+            let height = item["height"].as_u64().unwrap_or_default() as u32;
+            let fps = item["fps"].as_f64().unwrap_or_default() as u32;
+            Some(((url, height, fps), item))
         })
-        .map(|(item, url, _, _)| (url, bitrate(item)));
-    direct
-        .filter_map(|(item, url, codec, sound)| {
-            let mut video = listed_video(item, url, codec, false)?;
-            if sound == "none" {
-                let (audio_url, rate) = audio?;
-                video.audio = Some(audio_url.to_owned());
-                video.bitrate = video.bitrate.saturating_add(rate);
+        .collect();
+    let audio = info
+        .audio
+        .iter()
+        .filter(|track| {
+            !track.codecs.is_empty()
+                && details.contains_key(&(track.url.as_str(), track.height, track.fps))
+        })
+        .max_by_key(|track| {
+            (
+                track.audio_default,
+                info.original_language.is_some() && track.audio_language == info.original_language,
+                track.codecs.contains("opus"),
+                track.bitrate,
+            )
+        });
+    info.video
+        .iter()
+        .chain(&info.muxed)
+        .filter_map(|track| {
+            let item = details.get(&(track.url.as_str(), track.height, track.fps))?;
+            let mut video = listed_video(item, &track.url, &track.codecs, false)?;
+            if !track.is_muxed || item["acodec"] == "" {
+                let sound = audio?;
+                video.audio = Some(sound.url.clone());
+                video.bitrate = video.bitrate.saturating_add(sound.bitrate);
             }
             Some(video)
         })
@@ -447,7 +438,12 @@ fn merge(mut direct: Vec<Format>, hls: Result<Vec<Format>>) -> Result<Vec<Format
     Ok(direct)
 }
 
-async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
+fn parse_listing(
+    output: &Output,
+    id: &str,
+    now: u64,
+) -> Result<(Vec<Value>, rusttube::StreamInfo)> {
+    let mut response = extractor::decode(output.status.success(), &output.stdout, &output.stderr)?;
     if response["id"] != id || response["entries"].is_array() {
         return Err("INVALID_RESPONSE");
     }
@@ -459,16 +455,40 @@ async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
         None if response["availability"].is_null() => return Err("MISSING_AVAILABILITY"),
         _ => return Err("UNKNOWN_AVAILABILITY"),
     }
-    let live = response["is_live"] == true;
+    let Value::Array(listed) = response["formats"].take() else {
+        return Err("INVALID_RESPONSE");
+    };
+    let info = match rusttube::parse(id, output) {
+        Ok(info) => info,
+        Err(_) if master_url(&listed, now).is_some() => rusttube::StreamInfo {
+            is_live: response["is_live"] == true,
+            title: response["title"].as_str().unwrap_or_default().to_owned(),
+            author: response["channel"]
+                .as_str()
+                .or_else(|| response["uploader"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            length_secs: response["duration"].as_f64().unwrap_or_default() as u64,
+            ..Default::default()
+        },
+        Err(_) if response["is_live"] == true => return Err("NO_LIVE_MANIFEST"),
+        Err(_) => return Err("NO_FORMAT"),
+    };
+    Ok((listed, info))
+}
+
+async fn from_helper(output: &Output, id: &str) -> Result<Inventory> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "RUNTIME")?
         .as_secs();
-    let listed = response["formats"].as_array().ok_or("INVALID_RESPONSE")?;
+    let (listed, info) = parse_listing(output, id, now)?;
+    let listed = listed.as_slice();
+    let live = info.is_live;
     let direct = if live {
         Vec::new()
     } else {
-        tracks(listed, now)
+        direct_tracks(&info, listed, now)
     };
     let master = master_url(listed, now);
     let deferred = master.is_some() && !direct.is_empty() && direct_covers_hls(&direct, listed);
@@ -522,9 +542,9 @@ async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
             90
         }));
     let metadata = json!({
-        "id": id, "title": response["title"].as_str().unwrap_or(id),
-        "channel": response["channel"].as_str().or_else(|| response["uploader"].as_str()).unwrap_or("YouTube"),
-        "durationSec": response["duration"].as_f64().unwrap_or_default() as u64,
+        "id": id, "title": if info.title.is_empty() { id } else { &info.title },
+        "channel": if info.author.is_empty() { "YouTube" } else { &info.author },
+        "durationSec": info.length_secs,
         "thumbnail": format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
         "isLive": live, "fromYoutube": true,
     });
@@ -537,8 +557,8 @@ async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
 }
 
 async fn acquire(id: &str) -> Result<Inventory> {
-    let response = extractor::lookup(id).await?;
-    inventory(&response, id).await
+    let output = extractor::lookup(id).await?;
+    from_helper(&output, id).await
 }
 
 type Slot = Arc<OnceCell<Result<Inventory>>>;
@@ -611,16 +631,25 @@ pub async fn resolve(args: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+fn helper_output(data: Vec<u8>) -> Output {
+    Output {
+        status: Default::default(),
+        stdout: data,
+        stderr: Vec::new(),
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn fixture_selection() -> Value {
-    let response = extractor::decode(true, br#"{
+    let output = helper_output(br#"{
         "id":"fixture2160", "availability":"public", "duration":2,
         "formats":[
             {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?low","vcodec":"avc1","acodec":"mp4a","height":360,"fps":30},
             {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?audio","vcodec":"none","acodec":"mp4a"},
             {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?video","vcodec":"vp9","acodec":"none","height":2160,"width":3840,"fps":60}
         ]
-    }"#, b"").unwrap();
-    let entry = inventory(&response, "fixture2160").await.unwrap();
+    }"#.to_vec());
+    let entry = from_helper(&output, "fixture2160").await.unwrap();
     let selected = select(&entry.formats, 2160, "resolve").unwrap();
     assert_eq!(selected["source"], "rust-tracks");
     assert_eq!(selected["quality"], "2160p");
@@ -631,6 +660,16 @@ pub(crate) async fn fixture_selection() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
+        from_helper(&helper_output(serde_json::to_vec(response).unwrap()), id).await
+    }
+
+    fn tracks(listed: &[Value], now: u64) -> Vec<Format> {
+        let output = helper_output(serde_json::to_vec(&json!({"formats":listed})).unwrap());
+        let info = rusttube::parse("fixture2160", &output).unwrap();
+        direct_tracks(&info, listed, now)
+    }
 
     #[tokio::test]
     async fn acquisition_preflight() {
@@ -660,6 +699,52 @@ mod tests {
             "Public acquisition passed: {} {} {} fps; decode not tested",
             selected["source"], selected["quality"], selected["fps"]
         );
+    }
+
+    #[tokio::test]
+    async fn empty_verification_response_is_rejected_by_both_paths() {
+        let mut output = helper_output(br#"{"formats":[]}"#.to_vec());
+        output.stderr = b"WARNING: Sign in to confirm you're not a bot".to_vec();
+        let reason = rusttube::parse("abcdefghijk", &output).unwrap_err();
+        assert!(rusttube::verification_requested(&reason.to_string()));
+        assert_eq!(
+            from_helper(&output, "abcdefghijk").await.err(),
+            Some("VERIFICATION_REQUIRED")
+        );
+    }
+
+    #[test]
+    fn master_without_variant_url_still_reaches_playlist_validation() {
+        let mut response = json!({
+            "id":"abcdefghijk", "availability":"public", "is_live":true,
+            "formats":[{"protocol":"m3u8_native", "vcodec":"vp9", "manifest_url":"https://v.googlevideo.com/master.m3u8"}]
+        });
+        let output = helper_output(serde_json::to_vec(&response).unwrap());
+        assert!(rusttube::parse("abcdefghijk", &output).is_err());
+        assert!(parse_listing(&output, "abcdefghijk", 100).is_ok());
+        response["formats"][0]["manifest_url"] = json!("https://localhost/master.m3u8");
+        let output = helper_output(serde_json::to_vec(&response).unwrap());
+        assert_eq!(
+            parse_listing(&output, "abcdefghijk", 100).err(),
+            Some("NO_LIVE_MANIFEST")
+        );
+    }
+
+    #[tokio::test]
+    async fn original_language_from_captions_breaks_equal_audio_preferences() {
+        let response = json!({
+            "id":"abcdefghijk", "availability":"public",
+            "automatic_captions":{"hi-orig":[{"ext":"vtt","url":"https://example.org/hi"}]},
+            "formats":[
+                {"protocol":"https","vcodec":"vp9","height":2160,"fps":59.94,"url":"https://v.googlevideo.com/videoplayback?video"},
+                {"protocol":"https","acodec":"opus","language":"hi","tbr":128,"url":"https://v.googlevideo.com/videoplayback?original"},
+                {"protocol":"https","acodec":"opus","language":"en","tbr":160,"url":"https://v.googlevideo.com/videoplayback?dub"}
+            ]
+        });
+        let entry = inventory(&response, "abcdefghijk").await.unwrap();
+        let selected = select(&entry.formats, 2160, "resolve").unwrap();
+        assert_eq!(selected["audioUrl"], response["formats"][1]["url"]);
+        assert_eq!(selected["fps"], 59.94);
     }
 
     #[tokio::test]
