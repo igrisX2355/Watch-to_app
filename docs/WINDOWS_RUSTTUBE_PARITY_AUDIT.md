@@ -2,6 +2,14 @@
 
 Baseline: Watchto `a731d57` (Windows run 12), RustTube MIT `d9841c4f97218d54dbd1440ff38376faf59a54f1`, framework `1b44d71`. Locations below refer to those revisions. Android is outside the change set.
 
+## Windows run 15 — December 28, 2026
+
+`52275221620`, executable source `8f98e4a`: **failed public playback qualification**. Windows compiled and bundled successfully. Native: 29 passed plus the separately executed controller/EDL test. Flutter package checks: 66 passed, two skipped. The separate public probe for `jNQXAC9IVRw` then failed at `lib/services/windows_playback.dart:79` with `VERIFICATION_REQUIRED` before relay preparation. The same clip played in Termux. This does not identify the reason for any particular PC's failure.
+
+The diagnostic artifact `Watchto-Windows-UNQUALIFIED-15` (ID `18041083716`, 103572245 bytes, expires January 4, 2027) is not a release. Extract the whole archive, confirm `BUILD.txt` starts with `8f98e4a`, test the same ID in Auto on the affected Windows network, and record the exact player message and whether the explicit browser action opens the video. Do not submit cookies, signed links or response bodies. No main, Android or server deployment.
+
+Additional Termux controller check: looped synthetic VP9 video and silent AAC into separate 70 s local tracks, opened EDL through the Rust ABI and sampled the first 15 s at 1×. 1440p60 and 2160p60 each reached at least 45.32 s forward reserve in every sample after 2 s; no buffering samples or reported drops. Null outputs, software decode and trivial content do not measure network throughput or Windows rendering performance.
+
 ## Follow-up: December 28, 2026 — runs 13 and 14
 
 **Not full RustTube parity.** Run 13 (`52260939392`, `15696d1`) reported `UNAVAILABLE`. Run 14 (`52266968388`, `8225cab`) preserved a warning from the helper and reported `VERIFICATION_REQUIRED` for `jNQXAC9IVRw` at `PlaybackJobs.request`. Both built Windows and passed local controller and adapter playback. Run 14 had 64 Flutter passes, one failure and one skip. Neither uploaded a release. The failing request returned no playable source to the relay; no decoder, GPU or buffering change can satisfy a viewer verification request. The affected PC has not been observed directly.
