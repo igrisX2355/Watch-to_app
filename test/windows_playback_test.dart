@@ -21,6 +21,9 @@ void main() {
   final path = Platform.environment['WATCHTO_TEST_PLANNER'];
   late final jobs = PlaybackJobs(DynamicLibrary.open(path!));
   final publicId = Platform.environment['WATCHTO_TEST_PUBLIC_VIDEO'];
+  final useController =
+      Platform.isWindows ||
+      Platform.environment.containsKey('WATCHTO_TEST_MPV');
   const base = 'https://example.googlevideo.com';
   Matcher fails(String message) => throwsA(
     isA<StateError>().having((error) => error.message, 'reason', message),
@@ -39,7 +42,11 @@ void main() {
     if (owner == null) fail('Bundled Windows controller could not start');
     final player = Player(platformPlayer: owner);
     addTearDown(() => PlaybackSource.dispose(player));
-    await owner.configure({'vo': 'null', 'ao': 'null'});
+    await owner.configure({
+      'vo': 'null',
+      'ao': 'null',
+      if (!Platform.isWindows) 'hwdec': 'no',
+    });
     return player;
   }
 
@@ -73,7 +80,7 @@ void main() {
           .firstWhere((time) => time.inMilliseconds >= 250)
           .timeout(const Duration(seconds: 10));
     },
-    skip: path == null || !Platform.isWindows,
+    skip: path == null || !useController,
     timeout: const Timeout(Duration(seconds: 50)),
   );
 
@@ -124,7 +131,7 @@ void main() {
         relay.urls.every((url) => Uri.parse(url).host == '127.0.0.1'),
         isTrue,
       );
-      if (Platform.isWindows) {
+      if (useController) {
         final player = await bundledPlayer();
         await source.open(
           player,

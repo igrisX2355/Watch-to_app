@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
@@ -11,6 +12,27 @@ import 'player_settings_sheet.dart';
 import 'reaction_picker.dart';
 import '../soul_night/appearance.dart';
 import 'sync_badge.dart';
+
+Future<void> openYouTubeVideo(BuildContext context, AppState state) async {
+  final id = state.youtubeHandoffId;
+  if (id == null) return;
+  try {
+    await const MethodChannel('watchto/player')
+        .invokeMethod<void>('openYouTube', id);
+  } on PlatformException {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Could not open YouTube in your browser.')),
+    );
+  } on MissingPluginException {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Update the Windows player to open YouTube.'),
+      ),
+    );
+  }
+}
 
 class CinemaPlayer extends StatefulWidget {
   const CinemaPlayer({
@@ -97,7 +119,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
-            if (failed) {
+            if (state.youtubeHandoffId != null) {
+              unawaited(openYouTubeVideo(context, state));
+            } else if (failed) {
               state.retryPlayback(room);
             } else {
               setState(() => _visible = !_visible || !room.playing);

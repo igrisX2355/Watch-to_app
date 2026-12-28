@@ -46,6 +46,10 @@ class AppState extends ChangeNotifier {
   int sourceRevision = 0;
   int seekRevision = 0;
   String? playbackError;
+  String? _youtubeHandoffId;
+  String? get youtubeHandoffId => _activeRoom?.video.id == _youtubeHandoffId
+      ? _youtubeHandoffId
+      : null;
   bool _resumeOnRetry = false;
   bool _autoOffered = false;
   bool _showAuto = false;
@@ -75,6 +79,7 @@ class AppState extends ChangeNotifier {
     sourceRevision++;
     videoStats = null;
     playbackError = null;
+    _youtubeHandoffId = null;
     _resetBuffer();
     _buffering = resolver != null;
   }
@@ -131,6 +136,7 @@ class AppState extends ChangeNotifier {
     int? duration,
     bool? playing,
     String? error,
+    StreamFailure? streamFailure,
   }) {
     if (room != _activeRoom) return;
     if (duration == null && playing == null && error == null) {
@@ -149,8 +155,18 @@ class AppState extends ChangeNotifier {
       videoStats = null;
       if (playbackError == null) _resumeOnRetry = room.playing;
       playbackError = error;
+      _youtubeHandoffId =
+          isWindowsDesktop &&
+              streamFailure?.requiresYouTube == true &&
+              room.video.fromYouTube &&
+              RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(room.video.id)
+              ? room.video.id
+              : null;
       if (!remote) room.playing = false;
-      if (room.video.fromYouTube && !room.video.isLive && room.quality != 'Auto') {
+      if (_youtubeHandoffId != null) {
+        _showAuto = false;
+      } else if (room.video.fromYouTube &&
+          !room.video.isLive && room.quality != 'Auto') {
         _showAuto = true;
       }
       _resetBuffer();
@@ -1216,7 +1232,9 @@ class AppState extends ChangeNotifier {
   }
 
   void retryPlayback(Room room) {
-    if (room != _activeRoom || playbackError == null) return;
+    if (room != _activeRoom || playbackError == null || youtubeHandoffId != null) {
+      return;
+    }
     if (!remote) room.playing = _resumeOnRetry;
     _beginSource();
     notifyListeners();

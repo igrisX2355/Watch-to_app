@@ -1,10 +1,12 @@
 #include "playback_bridge.h"
 
 #include <d3d11.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 using Microsoft::WRL::ComPtr;
 using Value = flutter::EncodableValue;
@@ -145,6 +147,23 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
   const auto plugin = engine->GetRegistrarForPlugin("WatchtoPlayback");
   channel_.SetMethodCallHandler([this, plugin](const auto& call, auto result) {
     const auto* args = call.arguments();
+    if (call.method_name() == "openYouTube") {
+      const auto* id = args ? std::get_if<std::string>(args) : nullptr;
+      if (!id || id->size() != 11 || id->find_first_not_of(
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+        result->Error("arguments");
+        return;
+      }
+      std::wstring url = L"https://www.youtube.com/watch?v=";
+      for (char character : *id) url += static_cast<wchar_t>(character);
+      const auto opened = ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if (reinterpret_cast<INT_PTR>(opened) <= 32) {
+        result->Error("browser");
+      } else {
+        result->Success();
+      }
+      return;
+    }
     if (call.method_name() == "fullscreen" && args && std::holds_alternative<bool>(*args)) {
       Fullscreen(std::get<bool>(*args));
       result->Success();

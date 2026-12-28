@@ -108,6 +108,10 @@ impl Drop for Controller {
 
 impl Controller {
     unsafe fn new() -> Option<Box<Self>> {
+        #[cfg(all(not(windows), debug_assertions))]
+        if let Some(path) = std::env::var_os("WATCHTO_TEST_MPV") {
+            return Self::open(path.into(), c"null");
+        }
         #[cfg(windows)]
         let path = crate::bundle_dir()?.join("libmpv-2.dll");
         #[cfg(not(windows))]
@@ -350,6 +354,8 @@ mod tests {
             }
         };
         assert!(player.send(&[json!("set"), json!("ao"), json!("null")]));
+        #[cfg(not(windows))]
+        assert!(player.send(&[json!("set"), json!("hwdec"), json!("no")]));
         for _ in 0..2 {
             assert!(player.send(&[
                 json!("loadfile"),
@@ -376,6 +382,33 @@ mod tests {
         assert!(player.send(&[json!("seek"), json!("1"), json!("absolute+exact")]));
         assert!(player.send(&[json!("stop")]));
         assert_eq!(player.snapshot(), json!({}));
+
+        let ([video, audio], stop) = crate::rt().unwrap().block_on(crate::relay::fixture_relay());
+        let edl = format!(
+            "edl://!no_clip;!no_chapters;%{}%{video};!new_stream;!no_clip;!no_chapters;%{}%{audio}",
+            video.len(),
+            audio.len()
+        );
+        assert!(player.send(&[
+            json!("loadfile"),
+            json!(edl),
+            json!("replace"),
+            json!("-1"),
+            json!("pause=yes")
+        ]));
+        wait_for(&mut player, |data| {
+            data["height"].as_f64() == Some(2160.0)
+                && data["fps"]
+                    .as_f64()
+                    .is_some_and(|fps| (fps - 60.0).abs() < 0.1)
+                && data["sampleRate"].as_f64() == Some(48000.0)
+        });
+        assert!(player.send(&[json!("set"), json!("pause"), json!("no")]));
+        wait_for(&mut player, |data| {
+            data["position"].as_f64().unwrap_or_default() >= 0.2
+        });
+        assert!(player.send(&[json!("stop")]));
+        stop.cancel();
     }
 
     #[test]

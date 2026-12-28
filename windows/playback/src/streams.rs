@@ -49,10 +49,27 @@ struct Format {
     hls: bool,
     edge: u64,
     fps: f64,
-    codec: String,
+    codec_rank: u8,
     bitrate: u64,
     sdr: bool,
 }
+
+fn video_profile(codecs: &str) -> (u8, bool) {
+    let mut rank = 0;
+    let mut hdr = false;
+    for codec in codecs.to_ascii_lowercase().split(',').map(str::trim) {
+        if codec.starts_with("vp9") || codec.starts_with("vp09") {
+            rank = 2;
+            hdr |= codec.starts_with("vp9.2") || codec.starts_with("vp09.02");
+        } else if codec.starts_with("av01") {
+            hdr |= codec.split('.').nth(3) == Some("10");
+        } else if codec.starts_with("avc1") || codec.starts_with("avc3") || codec == "h264" {
+            rank = rank.max(1);
+        }
+    }
+    (rank, hdr)
+}
+
 fn select(formats: &[Format], height: u64, method: &str) -> Result<Value> {
     let heights: BTreeSet<_> = formats
         .iter()
@@ -68,26 +85,14 @@ fn select(formats: &[Format], height: u64, method: &str) -> Result<Value> {
         .iter()
         .filter(|item| height == 0 || (1..=height).contains(&item.edge))
         .max_by_key(|item| {
-            let codec = &item.codec;
-            let rank = if codec.contains("vp9") || codec.contains("vp09") {
-                2
-            } else if codec.contains("avc") {
-                1
-            } else {
-                0
-            };
-            let sdr = item.sdr
-                && !codec.contains("vp9.2")
-                && !codec.contains("vp09.02")
-                && !(codec.contains("av01") && codec.contains(".10"));
             (
                 height != 0 && item.edge == height,
                 preferred == Some(item.hls),
                 item.edge,
-                sdr,
+                item.sdr,
                 (item.fps * 1000.).round() as u64,
                 !item.hls,
-                rank,
+                item.codec_rank,
                 item.bitrate,
             )
         })
@@ -153,8 +158,14 @@ fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
         Some((
             item,
             url,
-            item["vcodec"].as_str()?,
-            item["acodec"].as_str()?,
+            item["vcodec"]
+                .as_str()
+                .filter(|codec| !codec.is_empty())
+                .unwrap_or("none"),
+            item["acodec"]
+                .as_str()
+                .filter(|codec| !codec.is_empty())
+                .unwrap_or("none"),
         ))
     });
     let audio = direct
@@ -175,6 +186,7 @@ fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
                 return None;
             }
             let paired = if sound == "none" { Some(audio?) } else { None };
+            let (codec_rank, hdr) = video_profile(codec);
             Some(Format {
                 url: url.to_owned(),
                 audio: paired.map(|(url, _)| url.to_owned()),
@@ -194,9 +206,9 @@ fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
                     })
                     .filter(|fps| fps.is_finite() && *fps > 0.)
                     .unwrap_or_default(),
-                codec: codec.to_owned(),
+                codec_rank,
                 bitrate: bitrate(item).saturating_add(paired.map_or(0, |(_, rate)| rate)),
-                sdr: matches!(item["dynamic_range"].as_str(), None | Some("SDR")),
+                sdr: !hdr && matches!(item["dynamic_range"].as_str(), None | Some("SDR")),
             })
         })
         .take(256)
@@ -314,6 +326,7 @@ fn playlist(text: &str, origin: &Url) -> Result<Vec<Format>> {
                 Some(group) => Some(groups.get(group)?.1.clone()),
                 None => None,
             };
+            let (codec_rank, hdr) = video_profile(attr(line, "CODECS").unwrap_or_default());
             Some(Format {
                 url: resolve(pair[1])?,
                 audio,
@@ -323,12 +336,12 @@ fn playlist(text: &str, origin: &Url) -> Result<Vec<Format>> {
                     .and_then(|fps| fps.parse::<f64>().ok())
                     .filter(|fps| fps.is_finite() && *fps > 0.)
                     .unwrap_or_default(),
-                codec: attr(line, "CODECS").unwrap_or_default().to_owned(),
+                codec_rank,
                 bitrate: attr(line, "BANDWIDTH")
                     .or_else(|| attr(line, "AVERAGE-BANDWIDTH"))
                     .and_then(|value| value.parse().ok())
                     .unwrap_or_default(),
-                sdr: !matches!(attr(line, "VIDEO-RANGE"), Some("PQ" | "HLG")),
+                sdr: !hdr && !matches!(attr(line, "VIDEO-RANGE"), Some("PQ" | "HLG")),
             })
         })
         .take(256)
@@ -388,9 +401,12 @@ async fn manifest(url: &str) -> Result<Vec<Format>> {
 fn merge(mut direct: Vec<Format>, hls: Result<Vec<Format>>) -> Result<Vec<Format>> {
     match hls {
         Ok(variants) => direct.extend(variants),
-        Err(reason @ ("LOGIN_REQUIRED" | "PROTECTED_MANIFEST" | "RATE_LIMITED")) => {
-            return Err(reason)
-        }
+        Err(
+            reason @ ("LOGIN_REQUIRED"
+            | "VERIFICATION_REQUIRED"
+            | "PROTECTED_MANIFEST"
+            | "RATE_LIMITED"),
+        ) => return Err(reason),
         Err(reason) if direct.is_empty() => return Err(reason),
         Err(_) => (),
     }
@@ -554,6 +570,24 @@ pub async fn resolve(args: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+pub(crate) async fn fixture_selection() -> Value {
+    let response = extractor::decode(true, br#"{
+        "id":"fixture2160", "availability":"public", "duration":2,
+        "formats":[
+            {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?low","vcodec":"avc1","acodec":"mp4a","height":360,"fps":30},
+            {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?audio","vcodec":"none","acodec":"mp4a"},
+            {"protocol":"https","url":"https://test.googlevideo.com/videoplayback?video","vcodec":"vp9","acodec":"none","height":2160,"width":3840,"fps":60}
+        ]
+    }"#, b"").unwrap();
+    let entry = inventory(&response, "fixture2160").await.unwrap();
+    let selected = select(&entry.formats, 2160, "resolve").unwrap();
+    assert_eq!(selected["source"], "rust-tracks");
+    assert_eq!(selected["quality"], "2160p");
+    assert_eq!(selected["fps"], 60.0);
+    selected
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]
@@ -598,6 +632,42 @@ mod tests {
             Some("QUALITY_UNAVAILABLE")
         );
     }
+    #[test]
+    fn codec_lists_use_the_video_profile_and_bit_depth_for_ranking_and_deferral() {
+        let origin = Url::parse("https://v.googlevideo.com/master.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2, AV01.0.10M.08\",RESOLUTION=3840x2160,FRAME-RATE=60\nsdr.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,CODECS=\"vp09.02.51.10,opus\",RESOLUTION=3840x2160,FRAME-RATE=60\nhdr.m3u8";
+        let formats = playlist(text, &origin).unwrap();
+        assert!(formats[0].sdr);
+        assert!(!formats[1].sdr);
+        assert_eq!(
+            select(&formats, 2160, "resolve").unwrap()["streamUrl"],
+            "https://v.googlevideo.com/sdr.m3u8"
+        );
+        let direct = tracks(
+            &[
+                json!({"protocol":"https","url":"https://v.googlevideo.com/videoplayback","vcodec":"AV01.0.12M.10","acodec":"opus","height":2160,"fps":60}),
+            ],
+            0,
+        );
+        assert!(!direct_covers_hls(
+            &direct,
+            &[json!({"protocol":"m3u8_native","height":2160,"fps":60})]
+        ));
+    }
+
+    #[test]
+    fn missing_unused_codec_fields_still_pair_but_never_play_silent_video() {
+        let listed = [
+            json!({"protocol":"https","url":"https://v.googlevideo.com/videoplayback?video","vcodec":"VP09","height":2160,"fps":60}),
+            json!({"protocol":"https","url":"https://v.googlevideo.com/videoplayback?audio","acodec":"opus"}),
+        ];
+        assert!(tracks(&listed[..1], 0).is_empty());
+        let formats = tracks(&listed, 0);
+        let output = select(&formats, 2160, "resolve").unwrap();
+        assert_eq!(output["audioUrl"], listed[1]["url"]);
+        assert_eq!(output["fps"], 60.0);
+    }
+
     #[test]
     fn high_rate_and_default_audio() {
         let mut list = vec![

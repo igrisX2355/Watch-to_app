@@ -23,9 +23,15 @@ fn failure(stderr: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if text.contains("http error 429") || text.contains("rate-limit") {
         "RATE_LIMITED"
-    } else if text.contains("not a bot") || text.contains("captcha challenge") {
+    } else if text.contains("not a bot")
+        || text.contains("captcha challenge")
+        || text.contains("confirm your age")
+        || text.contains("age_check_required")
+    {
         "VERIFICATION_REQUIRED"
     } else if text.contains("sign in")
+        || text.contains("login_required")
+        || text.contains("age-restricted")
         || text.contains("private video")
         || text.contains("members-only")
     {
@@ -49,22 +55,29 @@ fn failure(stderr: &[u8]) -> &'static str {
     }
 }
 
-fn decode(success: bool, data: &[u8], errors: &[u8]) -> Result<Value> {
+pub(crate) fn decode(success: bool, data: &[u8], errors: &[u8]) -> Result<Value> {
     if !success {
         return Err(failure(errors));
     }
     let response: Value = serde_json::from_slice(data).map_err(|_| "INVALID_RESPONSE")?;
     let video = response["formats"].as_array().is_some_and(|formats| {
         formats.iter().any(|item| {
-            item["vcodec"] != "none"
+            item["vcodec"]
+                .as_str()
+                .is_some_and(|codec| !codec.is_empty() && codec != "none")
+                && item["has_drm"] != true
                 && matches!(
                     item["protocol"].as_str(),
                     Some("https" | "m3u8" | "m3u8_native")
                 )
         })
     });
-    if !video && !errors.is_empty() {
+    if !errors.is_empty() {
         match failure(errors) {
+            reason @ ("VERIFICATION_REQUIRED" | "LOGIN_REQUIRED" | "RATE_LIMITED") => {
+                return Err(reason)
+            }
+            _ if video => (),
             "EXTRACTOR_FAILED" | "NO_FORMAT" => (),
             reason => return Err(reason),
         }
@@ -146,6 +159,10 @@ mod tests {
         );
         let valid = br#"{"formats":[{"protocol":"https","vcodec":"vp9"}]}"#;
         assert!(decode(true, valid, b"WARNING: connection failed for thumbnails").is_ok());
+        assert_eq!(
+            decode(true, valid, b"AGE_CHECK_REQUIRED"),
+            Err("VERIFICATION_REQUIRED")
+        );
     }
 
     #[tokio::test]
@@ -161,5 +178,26 @@ mod tests {
             failure(b"HTTP Error 403: https://private.local"),
             "UNPLAYABLE"
         );
+    }
+
+    #[test]
+    fn structured_verification_survives_incomplete_inventory() {
+        let partial = br#"{"formats":[{"protocol":"https","acodec":"opus"}]}"#;
+        for message in [
+            "AGE_CHECK_REQUIRED",
+            "Sign in to confirm your age",
+            "Captcha challenge",
+        ] {
+            assert_eq!(
+                decode(true, partial, message.as_bytes()),
+                Err("VERIFICATION_REQUIRED")
+            );
+        }
+        for message in ["LOGIN_REQUIRED", "age-restricted video"] {
+            assert_eq!(
+                decode(true, partial, message.as_bytes()),
+                Err("LOGIN_REQUIRED")
+            );
+        }
     }
 }

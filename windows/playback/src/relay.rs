@@ -358,6 +358,67 @@ async fn track(
 }
 
 #[cfg(test)]
+pub(crate) async fn fixture_relay() -> ([String; 2], CancellationToken) {
+    let selected = crate::streams::fixture_selection().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let tracks = ["streamUrl", "audioUrl"].map(|key| {
+        let url = Url::parse(selected[key].as_str().unwrap()).unwrap();
+        Url::parse(&format!("{base}/origin/{}", url.query().unwrap())).unwrap()
+    });
+    let stop = CancellationToken::new();
+    let relay = Arc::new(Relay {
+        tracks: tracks.into(),
+        high_rate: true,
+        hls: None,
+        status: Arc::default(),
+        stop: stop.clone(),
+    });
+    let routes = Router::new()
+        .route("/relay/{name}", get(handle))
+        .route("/origin/{name}", get(fixture_range))
+        .with_state(relay);
+    let shutdown = stop.clone().cancelled_owned();
+    tokio::spawn(async move {
+        axum::serve(listener, routes)
+            .with_graceful_shutdown(shutdown)
+            .await
+            .unwrap();
+    });
+    ([format!("{base}/relay/0"), format!("{base}/relay/1")], stop)
+}
+
+#[cfg(test)]
+async fn fixture_range(Path(name): Path<String>, request: HeaderMap) -> Response {
+    let (mime, bytes): (_, &[u8]) = match name.as_str() {
+        "video" => (
+            "video/webm",
+            include_bytes!("../../../test/fixtures/blank-2160p.webm"),
+        ),
+        "audio" => (
+            "audio/mp4",
+            include_bytes!("../../../test/fixtures/silence.m4a"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let (start, limit) = range(request[header::RANGE].to_str().unwrap()).unwrap();
+    let total = bytes.len() as u64;
+    if start >= total {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    let end = limit.min(total - 1);
+    Response::builder()
+        .status(206)
+        .header(header::CONTENT_TYPE, mime)
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        )
+        .body(Body::from(&bytes[start as usize..=end as usize]))
+        .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
@@ -376,6 +437,28 @@ mod tests {
         }
         assert!(range("bytes=4-2").is_none());
         assert!(range("bytes=0-2,4-6").is_none());
+    }
+
+    #[tokio::test]
+    async fn selected_pair_round_trips_through_production_range_handler() {
+        let ([video, audio], stop) = fixture_relay().await;
+        for (url, expected) in [
+            (
+                video,
+                &include_bytes!("../../../test/fixtures/blank-2160p.webm")[..],
+            ),
+            (
+                audio,
+                &include_bytes!("../../../test/fixtures/silence.m4a")[..],
+            ),
+        ] {
+            let response = upstream(&Url::parse(&url).unwrap(), None).await.unwrap();
+            assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+            let (response, end, total) = block(&Url::parse(&url).unwrap(), 32, 63).await.unwrap();
+            assert_eq!((end, total), (63, expected.len() as u64));
+            assert_eq!(response.bytes().await.unwrap().as_ref(), &expected[32..64]);
+        }
+        stop.cancel();
     }
 
     #[tokio::test]

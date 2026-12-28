@@ -38,6 +38,7 @@ void main() {
     addTearDown(() => PlaybackSource.dispose(player));
     await PlaybackSource.initialize(player);
     await native.setProperty('ao', 'null');
+    if (!Platform.isWindows) await native.setProperty('hwdec', 'no');
     await native.setProperty('vid', 'auto');
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

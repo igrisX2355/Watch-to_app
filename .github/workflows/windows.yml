@@ -108,17 +108,29 @@ jobs:
           $env:PATH = "$(Split-Path $env:WATCHTO_TEST_MPV);$env:PATH"
           cargo test --locked --manifest-path windows/playback/Cargo.toml bundled_controller_playback -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($env:PUBLIC_VIDEO) {
-            if ($env:PUBLIC_VIDEO -notmatch '^[a-zA-Z0-9_-]{11}$') { throw 'Expected a public video ID, not a URL' }
-            $env:WATCHTO_TEST_PUBLIC_VIDEO = $env:PUBLIC_VIDEO
-            if ($env:PUBLIC_QUALITY -in '1440p60','2160p60') { $env:WATCHTO_TEST_HEIGHT = $env:PUBLIC_QUALITY.Split('p')[0] }
-          } elseif ($env:PUBLIC_QUALITY -in '1440p60','2160p60') {
-            throw 'Specify a public video for the high-frame-rate playback check'
-          }
           flutter test --no-pub test/windows_bundle_test.dart test/media_range_proxy_test.dart test/native_playback_test.dart test/windows_hls_test.dart test/windows_playback_test.dart test/windows_player_test.dart test/windows_parity_test.dart
+      - name: Qualify signed-out public playback through the packaged Rust player
+        id: public_playback
+        if: inputs.public_video != '' || inputs.public_quality == '1440p60' || inputs.public_quality == '2160p60'
         env:
-          PUBLIC_VIDEO: ${{ inputs.public_video }}
+          WATCHTO_TEST_PUBLIC_VIDEO: ${{ inputs.public_video }}
           PUBLIC_QUALITY: ${{ inputs.public_quality }}
+        run: |
+          if ($env:WATCHTO_TEST_PUBLIC_VIDEO -notmatch '^[a-zA-Z0-9_-]{11}$') { throw 'Expected a public video ID, not a URL' }
+          $env:WATCHTO_TEST_PLANNER = (Resolve-Path 'build/windows/x64/runner/Release/watchto_playback.dll').Path
+          $env:PATH = "$(Split-Path $env:WATCHTO_TEST_PLANNER);$env:PATH"
+          if ($env:PUBLIC_QUALITY -in '1440p60','2160p60') { $env:WATCHTO_TEST_HEIGHT = $env:PUBLIC_QUALITY.Split('p')[0] }
+          flutter test --no-pub test/windows_playback_test.dart --plain-name 'opt-in signed-out acquisition and playback through the Rust relay'
+          if ($LASTEXITCODE) { throw 'Public playback did not qualify. The diagnostic package is not a release.' }
+      - name: Preserve unqualified package for Windows network diagnostics
+        if: failure() && steps.public_playback.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Watchto-Windows-UNQUALIFIED-${{ github.run_number }}
+          compression-level: 9
+          path: build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Watchto-Windows-symbols-${{ github.run_number }}

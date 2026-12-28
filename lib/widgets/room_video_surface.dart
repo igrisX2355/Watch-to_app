@@ -416,7 +416,11 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
       _reportBuffer(player);
       await _applyControls(revision);
     } on StreamFailure catch (error) {
-      _fail(revision, originalFailure ?? error.message);
+      _fail(
+        revision,
+        error.duringRecovery(originalFailure),
+        streamFailure: error,
+      );
     } on PlaybackFailure catch (error) {
       if (_refreshDelivery(revision)) return;
       _fail(revision, error.message);
@@ -494,13 +498,17 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
     }
   }
 
-  void _fail(int revision, String message) {
+  void _fail(int revision, String message, {StreamFailure? streamFailure}) {
     if (!_current(revision)) return;
     _state.resolver?.invalidate(widget.room.video);
     _ready = false;
     _activeSource?.release();
     _activeSource = null;
-    _state.reportPlayback(widget.room, error: message);
+    _state.reportPlayback(
+      widget.room,
+      error: message,
+      streamFailure: streamFailure,
+    );
     unawaited(_player?.stop());
   }
 
@@ -569,7 +577,9 @@ class _MpvRoomState extends State<_MpvSurface> with WidgetsBindingObserver {
                 child: Semantics(
                   liveRegion: true,
                   child: Text(
-                    '$error · Tap to retry',
+                    _state.youtubeHandoffId != null
+                        ? '$error\nTap to open YouTube in your browser. Browser playback won’t sync with the room.'
+                        : '$error · Tap to retry',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 15,

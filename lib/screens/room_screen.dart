@@ -1375,7 +1375,9 @@ class _RoomScreenState extends State<RoomScreen> {
 
   // ----- shared -------------------------------------------------------------
   void _tryPlay(BuildContext context, AppState state) {
-    if (state.isHost) {
+    if (state.youtubeHandoffId != null) {
+      unawaited(openYouTubeVideo(context, state));
+    } else if (state.isHost) {
       state.togglePlayback();
     } else {
       _lockedToast(context);

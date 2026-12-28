@@ -14,9 +14,7 @@ enum StreamFailure implements Exception {
   ),
   unavailable('YouTube did not offer a playable stream'),
   restricted('YouTube requires sign-in or permission for this video.'),
-  verificationRequired(
-    'YouTube requires viewer verification. Open the video on YouTube.',
-  ),
+  verificationRequired('YouTube requires viewer verification.'),
   unknownAvailability('YouTube did not confirm this video’s availability.'),
   extractionFailed('The Windows media helper could not read this video.'),
   certificateFailed('Could not verify the media server’s certificate.'),
@@ -41,6 +39,14 @@ enum StreamFailure implements Exception {
 
   const StreamFailure(this.message);
   final String message;
+
+  bool get requiresYouTube =>
+      this == verificationRequired || this == restricted;
+
+  String duringRecovery(String? previous) =>
+      requiresYouTube || this == throttled || this == protectedManifest
+      ? message
+      : previous ?? message;
 }
 
 class StreamResolver {

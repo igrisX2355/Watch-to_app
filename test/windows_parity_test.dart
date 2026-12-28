@@ -7,11 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:watchto/app.dart';
+import 'package:watchto/models/models.dart';
 import 'package:watchto/services/playback_source.dart';
 import 'package:watchto/services/stream_resolver.dart';
 import 'package:watchto/soul_night/appearance.dart';
+import 'package:watchto/state/app_state.dart';
 import 'package:watchto/theme/app_theme.dart';
 import 'package:watchto/utils/utils.dart';
+import 'package:watchto/widgets/cinema_player.dart';
 import 'package:watchto/widgets/room_settings_sheet.dart';
 
 void main() {
@@ -148,6 +151,95 @@ void main() {
         await expectLater(resolver.parse('abcdefghijk'), throwsA(error.value));
       }
     },
+  );
+
+  test(
+    'verification during transport recovery supersedes the original timeout',
+    () {
+      for (final failure in [
+        StreamFailure.verificationRequired,
+        StreamFailure.restricted,
+        StreamFailure.throttled,
+        StreamFailure.protectedManifest,
+      ]) {
+        expect(failure.duringRecovery('old timeout'), failure.message);
+      }
+      expect(StreamFailure.network.duringRecovery('HTTP 503'), 'HTTP 503');
+    },
+  );
+
+  testWidgets(
+    'verification opens only the current video on user tap without a room retry',
+    (tester) async {
+      const channel = MethodChannel('watchto/player');
+      final calls = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (calls.length > 1) throw PlatformException(code: 'browser');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final state = AppState()..setDisplayName('Host');
+      addTearDown(state.dispose);
+      final room = Room(
+        id: 'room',
+        code: 'ROOM',
+        name: 'Room',
+        hostId: 'you',
+        video: VideoItem.fromMap({'id': 'abcdefghijk', 'durationSec': 120}),
+        playing: true,
+        positionSec: 37,
+      );
+      state.openRoom(room);
+      room.quality = '2160p';
+      const reason = StreamFailure.verificationRequired;
+      state.reportPlayback(room, error: reason.message, streamFailure: reason);
+      final revision = state.sourceRevision;
+      state.togglePlayback();
+      expect(state.showAuto, isFalse);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: AppTheme.soulNight(),
+            home: Scaffold(
+              body: CinemaPlayer(
+                room: room,
+                surface: const ColoredBox(color: Colors.black),
+                fullscreen: true,
+                barrage: false,
+                onFullscreen: () {},
+                onBarrage: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(calls, isEmpty);
+      await tester.tap(find.byType(CinemaPlayer));
+      await tester.pump();
+      expect(calls.single.method, 'openYouTube');
+      expect(calls.single.arguments, 'abcdefghijk');
+      expect(state.sourceRevision, revision);
+      expect(state.playbackError, reason.message);
+      expect(room.positionSec, 37);
+      expect(room.playing, isFalse);
+      await tester.tap(find.byType(CinemaPlayer));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Could not open YouTube in your browser.'),
+        findsOneWidget,
+      );
+      state.changeVideo(VideoItem.fromMap({'id': 'zabcdefghij'}));
+      expect(state.youtubeHandoffId, isNull);
+      expect(state.playbackError, isNull);
+      state.reportPlayback(room, error: 'timeout');
+      state.retryPlayback(room);
+      expect(state.playbackError, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: windows,
   );
 
   test(
