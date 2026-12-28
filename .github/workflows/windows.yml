@@ -1,18 +1,6 @@
-name: Windows release
+name: Windows playback comparison
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-    inputs:
-      public_video:
-        description: Optional public video ID for signed-out Rust relay and libmpv playback
-        type: string
-        required: false
-      public_quality:
-        description: Optional strict 60 fps test (requires a public 16:9 VOD over one minute)
-        type: choice
-        options: [auto, 1440p60, 2160p60]
-        default: auto
 
 permissions:
   contents: read
@@ -23,53 +11,71 @@ jobs:
     timeout-minutes: 45
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_TARGET_DIR: ${{ github.workspace }}\build\rust
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: 'true'
-      CARGO_TARGET_DIR: ${{ github.workspace }}\build\rust
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Cache Rust compilation
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-      - name: Stage pinned playback helper
+      - name: Test official player contract
+        run: node tool/check_iframe.cjs
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: '9.5.0'
+      - name: Build and test shared JVM extractor
         run: |
-          $version = '2026.12.12'
-          $archive = "$env:RUNNER_TEMP/yt-dlp_win.zip"
-          Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/download/$version/yt-dlp_win.zip" -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7') { throw 'Incorrect yt-dlp runtime' }
-          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/watchto-helper"
-          $installed = & "$env:RUNNER_TEMP/watchto-helper/yt-dlp.exe" --ignore-config --no-plugin-dirs --version
-          if ($LASTEXITCODE -or $installed -ne $version) { throw 'Cannot start bundled yt-dlp' }
-      - name: Check public acquisition before building Windows
-        if: inputs.public_video != '' || inputs.public_quality == '1440p60' || inputs.public_quality == '2160p60'
-        env:
-          WATCHTO_TEST_PUBLIC_VIDEO: ${{ inputs.public_video }}
-          PUBLIC_QUALITY: ${{ inputs.public_quality }}
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          gradle -p windows/extractor test installDist --no-daemon
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $modules = 'java.base,java.desktop,java.net.http,java.scripting,java.sql,jdk.dynalink,jdk.crypto.ec,jdk.charsets,jdk.unsupported'
+          & "$env:JAVA_HOME/bin/jlink.exe" --add-modules $modules --compress=zip-9 --strip-debug --no-header-files --no-man-pages --output runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem runtime/lib -Filter *.lib | Remove-Item
+      - name: Install verified MSVC GStreamer runtime and SDK
         run: |
-          if ($env:WATCHTO_TEST_PUBLIC_VIDEO -notmatch '^[a-zA-Z0-9_-]{11}$') { throw 'Expected a public video ID, not a URL' }
-          $env:WATCHTO_TEST_HELPER_DIR = (Resolve-Path "$env:RUNNER_TEMP/watchto-helper").Path
-          cargo test --locked --lib --manifest-path windows/playback/Cargo.toml -- --exact streams::tests::acquisition_preflight --nocapture | Tee-Object -Variable probe
-          if ($LASTEXITCODE -or !($probe -match 'Public acquisition passed:')) { throw 'Public acquisition failed before release compilation' }
+          $packages = [ordered]@{
+            'gstreamer-1.0' = '31cbc21fa0950b5c1e79c80959b2799805cb05a7a35953a13a9f790776137605'
+            'gstreamer-1.0-devel' = 'af0a0720692052aaf5fb0cf2847ef34a87016ef0f914328d516f049e6c86f587'
+          }
+          foreach ($key in $packages.Keys) {
+            $name = "$key-msvc-x86_64-1.26.11.msi"
+            $path = Join-Path $env:RUNNER_TEMP $name
+            curl.exe --http1.1 -fsSL --retry 4 --retry-all-errors "https://gstreamer.freedesktop.org/pkg/windows/1.26.11/msvc/$name" -o $path
+            if ($LASTEXITCODE -or (Get-FileHash $path).Hash -ne $packages[$key]) { throw "Invalid $name" }
+            $install = Start-Process msiexec.exe -ArgumentList @('/i', "`"$path`"", '/qn', '/norestart', 'INSTALLDIR=C:\gstreamer', 'ADDLOCAL=ALL') -Wait -PassThru
+            if ($install.ExitCode -notin 0,3010) { throw "MSI $name failed: $($install.ExitCode)" }
+          }
+          $gst = (Get-ChildItem C:\gstreamer -Recurse -Filter gst-inspect-1.0.exe | Select-Object -First 1).Directory.Parent.FullName
+          if (!$gst -or !(Test-Path "$gst/lib/gstd3d11-1.0.lib")) { throw 'Missing GStreamer SDK' }
+          "$gst\bin" >> $env:GITHUB_PATH
+          "GST_ROOT=$gst" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$gst\lib\pkgconfig" >> $env:GITHUB_ENV
+      - name: Compile Rust comparison controller and check playback plugins
+        run: |
+          pkg-config --modversion gstreamer-app-1.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path windows/comparison/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path windows/comparison/Cargo.toml
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
         with:
           channel: stable
           flutter-version: '3.50.3'
           cache: true
-      - name: Build Windows voice and screen sharing library
+      - name: Check engine switching, room controls and platform parity
+        run: |
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter test --no-pub test/desktop_comparison_test.dart test/windows_parity_test.dart test/native_playback_test.dart test/screen_share_test.dart
+      - name: Build unchanged voice and screen sharing client library
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_OPT_LEVEL: s
         run: cargo build --release --locked --manifest-path framework/media/Cargo.toml
-      - name: Resolve Flutter dependencies
-        run: flutter pub get --enforce-lockfile
-      - name: Test and compile native playback backend
-        run: |
-          cargo test --locked --manifest-path windows/playback/Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --release --locked --manifest-path windows/playback/Cargo.toml
-      - name: Build configured Windows release
+      - name: Build configured Windows comparison
         env:
           WATCHTO_API_URL: ${{ secrets.WATCHTO_API_URL }}
         run: |
@@ -85,74 +91,11 @@ jobs:
           } finally {
             Remove-Item -Force -ErrorAction SilentlyContinue $config
           }
-      - name: Bundle and verify Windows application
-        run: |
-          $out = Resolve-Path 'build/windows/x64/runner/Release'
-          Copy-Item "$env:CARGO_TARGET_DIR/release/watchto_media.dll" $out
-          Copy-Item "$env:CARGO_TARGET_DIR/release/watchto_playback.dll" $out
-          Copy-Item windows/playback/RustTube-NOTICE.txt $out
-          Move-Item -LiteralPath "$env:RUNNER_TEMP/watchto-helper" -Destination "$out/yt-dlp"
-          $planner = [Runtime.InteropServices.NativeLibrary]::Load("$out/watchto_playback.dll")
-          foreach ($symbol in 'watchto_opening_v1','watchto_start_v1','watchto_poll_v1','watchto_cancel_v1','watchto_free_v1','watchto_status_v1','watchto_player_create_v1','watchto_player_call_v1','watchto_player_destroy_v1') {
-            [void][Runtime.InteropServices.NativeLibrary]::GetExport($planner, $symbol)
-          }
-          [Runtime.InteropServices.NativeLibrary]::Free($planner)
-          if ((Test-Path "$out/runtime") -or (Test-Path "$out/extractor")) { throw 'Legacy Windows extractor in release' }
-          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
-          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
-          Copy-Item "$($crt.FullName)/*.dll" $out
-          foreach ($file in 'watchto.exe','watchto_media.dll','libmpv-2.dll','vulkan-1.dll','flutter_windows.dll','data/app.so','vcruntime140.dll','yt-dlp/yt-dlp.exe','yt-dlp/_internal/THIRD_PARTY_LICENSES.txt') {
-            if (!(Test-Path "$out/$file")) { throw "Missing $file" }
-          }
-          if ((Get-FileHash "$out/libmpv-2.dll").Hash -ne '88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b') { throw 'Incorrect libmpv runtime' }
-          Set-Content "$out/BUILD.txt" $env:GITHUB_SHA
-          $handle = [Runtime.InteropServices.NativeLibrary]::Load("$out/watchto_media.dll")
-          foreach ($symbol in 'watchto_command','watchto_free','watchto_frame') {
-            [void][Runtime.InteropServices.NativeLibrary]::GetExport($handle, $symbol)
-          }
-          [Runtime.InteropServices.NativeLibrary]::Free($handle)
-          $files = Get-ChildItem $out -File -Recurse
-          if ($files | Where-Object Extension -In '.pdb','.lib','.exp','.symbols','.obj') { throw 'Development files in release' }
-          Write-Host ('Unpacked Windows release: {0:N1} MiB' -f (($files | Measure-Object Length -Sum).Sum / 1MB))
-      - name: Test bundled libmpv and 2160p60 playback transport
-        run: |
-          $env:WATCHTO_TEST_MPV = (Resolve-Path 'build/windows/x64/runner/Release/libmpv-2.dll').Path
-          $env:WATCHTO_TEST_PLANNER = (Resolve-Path 'build/windows/x64/runner/Release/watchto_playback.dll').Path
-          $env:PATH = "$(Split-Path $env:WATCHTO_TEST_MPV);$env:PATH"
-          cargo test --locked --manifest-path windows/playback/Cargo.toml bundled_controller_playback -- --ignored
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          flutter test --no-pub test/windows_bundle_test.dart test/media_range_proxy_test.dart test/native_playback_test.dart test/windows_hls_test.dart test/windows_playback_test.dart test/windows_player_test.dart test/windows_parity_test.dart
-      - name: Qualify signed-out public playback through the packaged Rust player
-        id: public_playback
-        if: inputs.public_video != '' || inputs.public_quality == '1440p60' || inputs.public_quality == '2160p60'
-        env:
-          WATCHTO_TEST_PUBLIC_VIDEO: ${{ inputs.public_video }}
-          PUBLIC_QUALITY: ${{ inputs.public_quality }}
-        run: |
-          if ($env:WATCHTO_TEST_PUBLIC_VIDEO -notmatch '^[a-zA-Z0-9_-]{11}$') { throw 'Expected a public video ID, not a URL' }
-          $env:WATCHTO_TEST_PLANNER = (Resolve-Path 'build/windows/x64/runner/Release/watchto_playback.dll').Path
-          $env:PATH = "$(Split-Path $env:WATCHTO_TEST_PLANNER);$env:PATH"
-          if ($env:PUBLIC_QUALITY -in '1440p60','2160p60') { $env:WATCHTO_TEST_HEIGHT = $env:PUBLIC_QUALITY.Split('p')[0] }
-          flutter test --no-pub test/windows_playback_test.dart --plain-name 'opt-in signed-out acquisition and playback through the Rust relay'
-          if ($LASTEXITCODE) { throw 'Public playback did not qualify. The diagnostic package is not a release.' }
-      - name: Preserve unqualified package for Windows network diagnostics
-        if: failure() && steps.public_playback.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Watchto-Windows-UNQUALIFIED-${{ github.run_number }}
-          compression-level: 9
-          path: build/windows/x64/runner/Release/
-          if-no-files-found: error
-          retention-days: 7
+      - name: Verify portable package without system GStreamer
+        run: ./tool/package_comparison.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Watchto-Windows-symbols-${{ github.run_number }}
-          path: ${{ runner.temp }}/watchto-symbols/*.symbols
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Watchto-Windows-x64-${{ github.run_number }}
+          name: Watchto-Windows-x64-EXPERIMENT-AB-${{ github.run_number }}
           compression-level: 9
           path: build/windows/x64/runner/Release/
           if-no-files-found: error

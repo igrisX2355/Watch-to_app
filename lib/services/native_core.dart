@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'windows_playback.dart';
+import 'windows_extractor.dart';
 import 'windows_player.dart';
 import 'room_player.dart';
 
@@ -23,6 +24,7 @@ class NativeCore {
   }
   static const _streamChannel = MethodChannel('watchto/stream');
   static final _windows = WindowsPlayback.load();
+  static final _extractor = WindowsExtractor();
   static final _library = DynamicLibrary.open('libwatchto_core.so');
   static Future<WindowsRelay> prepareRelay(Map<String, Object> args) =>
       WindowsRelay.prepare(_windows.jobs!, args);
@@ -95,7 +97,7 @@ class NativeCore {
 
   static Future<dynamic> _invoke(String method, Map<String, Object> args) =>
       Platform.isWindows
-      ? _windows.invoke(method, args)
+      ? _extractor.invoke(method, args)
       : _streamChannel.invokeMethod<dynamic>(method, args);
 
   static Future<Map<String, dynamic>> search(

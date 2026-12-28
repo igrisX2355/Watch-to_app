@@ -42,8 +42,8 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
     final host = state.isHost;
     final engine = defaultTargetPlatform == TargetPlatform.android
         ? 'Media3 (ExoPlayer)'
-        : isWindowsDesktop && room.video.fromYouTube
-        ? 'Rust / libmpv'
+        : isWindowsDesktop
+        ? state.embeddedVideo ? 'YouTube / WebView2' : 'Rust / GStreamer'
         : 'libmpv (media_kit)';
 
     return AnimatedBuilder(
@@ -61,6 +61,11 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const ThemeEntry(room:true),
+              if (isWindowsDesktop && room.video.fromYouTube) ...[
+                _label(context, 'WINDOWS PLAYER EXPERIMENT'),
+                _chipWrap<bool>(context, items: const [(false, 'A · Native'), (true, 'B · YouTube')],
+                    selected: state.officialPlayer, onPick: state.setOfficialPlayer),
+              ],
               if(state.canShareScreen)ListTile(
                 leading:const Icon(Icons.screen_share_outlined),
                 title:const Text('Share screen'),
@@ -69,11 +74,11 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
               _label(context, 'PLAYBACK SPEED'),
               _chips(
                 context,
-                items: kPlaybackSpeeds
+                items: (state.embeddedVideo ? state.desktopRates : kPlaybackSpeeds)
                     .map((s) => (s, '${_fmtSpeed(s)}×'))
                     .toList(),
                 selected: room.rate,
-                enabled: host,
+                enabled: host && (!isWindowsDesktop || !room.video.isLive),
                 onPick: (s) => state.setPlaybackRate(s),
               ),
               if (!host)
@@ -83,6 +88,9 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 ),
               const SizedBox(height: Spacing.s5),
               _label(context, 'QUALITY'),
+              if (state.embeddedVideo)
+                _hint(context, 'Use the YouTube controls. YouTube manages quality and buffering.')
+              else
               _chipWrap(
                 context,
                 items:
@@ -123,6 +131,7 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 'Force fullscreen',
                 state.forceFullscreen,
                 state.setForceFullscreen,
+                enabled: !state.embeddedVideo,
               ),
               Text(
                 'Zoom to fill the screen. Edges may be cropped.',
@@ -134,6 +143,7 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 'Captions',
                 room.captionsOn,
                 (_) => state.toggleCaptions(),
+                enabled: !isWindowsDesktop,
               ),
               Divider(color: p.borderHairline, height: Spacing.s5),
               _toggleRow(

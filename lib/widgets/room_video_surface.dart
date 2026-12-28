@@ -15,6 +15,7 @@ import '../theme/tokens.dart';
 import 'fluid_switcher.dart';
 import 'misc.dart';
 import 'android_media3_surface.dart';
+import 'desktop_surface.dart';
 
 class RoomVideoSurface extends StatefulWidget {
   const RoomVideoSurface({
@@ -34,6 +35,8 @@ class _RoomVideoSurfaceState extends State<RoomVideoSurface> {
   Widget build(BuildContext context) =>
       defaultTargetPlatform == TargetPlatform.android
       ? AndroidMedia3Surface(room: widget.room, fit: widget.fit)
+      : defaultTargetPlatform == TargetPlatform.windows
+      ? DesktopSurface(room: widget.room, fit: widget.fit)
       : _MpvSurface(room: widget.room, fit: widget.fit);
 }
 

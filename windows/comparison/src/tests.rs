@@ -1,0 +1,160 @@
+use super::*;
+use std::time::{Duration, Instant};
+
+extern "C" fn show(_: usize, _: *mut std::ffi::c_void, _: u32, width: u32, height: u32) -> bool {
+    width > 0 && height > 0
+}
+
+extern "C" fn release(_: usize) {}
+
+#[test]
+fn invalid_source_cannot_create_a_session() {
+    let result = unsafe { comparison_open(c"{}".as_ptr(), 0, 0, show, release) };
+    assert!(result.is_null());
+}
+
+#[test]
+fn required_plugins_load() {
+    gst::init().unwrap();
+    for name in [
+        "playbin3",
+        "uridecodebin3",
+        "appsink",
+        "queue2",
+        "audioconvert",
+        "volume",
+    ] {
+        assert!(gst::ElementFactory::find(name).is_some(), "Missing {name}");
+    }
+    if cfg!(windows) {
+        for name in ["hlsdemux2", "dashdemux2", "autoaudiosink", "souphttpsrc"] {
+            assert!(gst::ElementFactory::find(name).is_some(), "Missing {name}");
+        }
+    }
+}
+
+#[test]
+#[cfg(not(windows))]
+fn decodes_real_2160p60_with_separate_audio() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test/fixtures")
+        .canonicalize()
+        .unwrap();
+    let control = Control {
+        playing: true,
+        rate: 1.,
+        volume: 0.,
+        seek: None,
+    };
+    let source = Source {
+        uri: format!("file://{}/blank-2160p.webm", root.display()),
+        audio: Some(format!("file://{}/silence.m4a", root.display())),
+        live: false,
+        bitrate: 40_000_000,
+        control,
+    };
+    let status = Status::default();
+    let snapshot = status.clone();
+    let (tx, rx) = mpsc::channel();
+    let target = Arc::new(Target {
+        context: 0,
+        present: show,
+        release,
+    });
+    let worker = std::thread::spawn(move || pipeline::run(source, 8 << 30, rx, &snapshot, target));
+    let start = Instant::now();
+    while !worker.is_finished() && !status.lock().unwrap().ended && start.elapsed().as_secs() < 12 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(tx);
+    worker.join().unwrap().unwrap();
+    let state = status.lock().unwrap();
+    assert_eq!((state.width, state.height, state.fps), (3840, 2160, 60.));
+    assert!(state.ended && state.position >= 1900 && state.rendered > 30);
+    println!(
+        "2160p60 sink callbacks: {}, elapsed: {:?}",
+        state.rendered,
+        start.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "requires WATCHTO_FIXTURE with generated local 59.94fps media"]
+fn real_muxed_and_split_playback() {
+    let base = std::env::var("WATCHTO_FIXTURE").unwrap();
+    let mut fixtures = vec![
+        (format!("{base}.webm"), None),
+        (
+            format!("{base}-video.webm"),
+            Some(format!("{base}-audio.webm")),
+        ),
+    ];
+    if let Ok(url) = std::env::var("WATCHTO_ADAPTIVE") {
+        fixtures.push((format!("{url}/stream.m3u8"), None));
+        fixtures.push((format!("{url}/stream.mpd"), None));
+    }
+    for (uri, audio) in fixtures {
+        println!("Fixture: {}", uri.rsplit('/').next().unwrap());
+        let control = Control {
+            playing: true,
+            rate: 1.,
+            volume: 0.25,
+            seek: None,
+        };
+        let source = Source {
+            uri,
+            audio,
+            live: false,
+            bitrate: 500_000,
+            control,
+        };
+        let status = Status::default();
+        let snapshot = status.clone();
+        let (tx, rx) = mpsc::channel();
+        let target = Arc::new(Target {
+            context: 0,
+            present: show,
+            release,
+        });
+        let worker =
+            std::thread::spawn(move || pipeline::run(source, 8 << 30, rx, &snapshot, target));
+        let start = Instant::now();
+        let mut phase = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(40));
+            let state = status.lock().unwrap();
+            if worker.is_finished() {
+                panic!("worker: {:?}", worker.join());
+            }
+            assert!(
+                start.elapsed().as_secs() < 10,
+                "phase {phase} position {} frames {} ready {}",
+                state.position,
+                state.rendered,
+                state.ready
+            );
+            if phase == 0 && state.position > 350 && state.rendered > 5 {
+                assert!((59.90..=60.0).contains(&state.fps));
+                tx.send(Control {
+                    playing: false,
+                    ..control
+                })
+                .unwrap();
+                phase = 1;
+            } else if phase == 1 && !state.playing {
+                tx.send(Control {
+                    rate: 1.25,
+                    seek: Some(2000),
+                    ..control
+                })
+                .unwrap();
+                phase = 2;
+            } else if phase == 2 && state.ended {
+                assert!(state.position >= 3900 && state.rendered > 30);
+                break;
+            }
+        }
+        drop(tx);
+        worker.join().unwrap().unwrap();
+    }
+}

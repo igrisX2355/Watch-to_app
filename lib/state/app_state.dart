@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +44,34 @@ class AppState extends ChangeNotifier {
   bool get backendReady => _client.configured;
   GuestIdentity? get identity => _identity;
   final resolver = nativePlayback ? StreamResolver() : null;
+  bool get officialPlayer => isWindowsDesktop && resolver?.officialPlayer == true;
+  bool get embeddedVideo => officialPlayer && _activeRoom?.video.fromYouTube == true;
+  List<double> desktopRates = const [1.0];
+  bool _waitingForGesture = false;
+
+  void setWaitingForGesture(bool value) {
+    if (embeddedVideo) _waitingForGesture = value;
+  }
+
+  void setOfficialPlayer(bool value) {
+    if (!isWindowsDesktop || resolver == null || officialPlayer == value) return;
+    resolver!.officialPlayer = value;
+    final room = _activeRoom;
+    if (room != null && room.video.fromYouTube) {
+      if (!remote && playbackError != null) room.playing = _resumeOnRetry;
+      room.availableQualities = const [];
+      _beginSource();
+    }
+    notifyListeners();
+    unawaited(SharedPreferences.getInstance().then((prefs) =>
+        prefs.setBool('windowsOfficialPlayer', officialPlayer)));
+  }
+
+  void setDesktopRates(List<double> rates) {
+    if (!embeddedVideo || rates.isEmpty || listEquals(desktopRates, rates)) return;
+    desktopRates = rates;
+    notifyListeners();
+  }
   int sourceRevision = 0;
   int seekRevision = 0;
   String? playbackError;
@@ -77,6 +106,8 @@ class AppState extends ChangeNotifier {
     _positionSample = null;
     _activeRoom?.correction = 1;
     sourceRevision++;
+    desktopRates = const [1.0];
+    _waitingForGesture = false;
     videoStats = null;
     playbackError = null;
     _youtubeHandoffId = null;
@@ -165,7 +196,7 @@ class AppState extends ChangeNotifier {
       if (!remote) room.playing = false;
       if (_youtubeHandoffId != null) {
         _showAuto = false;
-      } else if (room.video.fromYouTube &&
+      } else if (!embeddedVideo && room.video.fromYouTube &&
           !room.video.isLive && room.quality != 'Auto') {
         _showAuto = true;
       }
@@ -216,6 +247,7 @@ class AppState extends ChangeNotifier {
   bool get solo => _solo;
 
   void restoreProfile(SharedPreferences preferences) {
+    if (isWindowsDesktop) resolver?.officialPlayer = preferences.getBool('windowsOfficialPlayer') ?? false;
     appearance.restore(preferences);
     forceFullscreen = preferences.getBool('forceFullscreen') ?? false;
     final quality = preferences.getString('defaultQuality');
@@ -835,7 +867,7 @@ class AppState extends ChangeNotifier {
     _syncing = true;
     if (!_reporting) {
       _reporting = true;
-      final health = playbackError != null ? 'away' : (_buffering ? 'buffering' : 'ready');
+      final health = playbackError != null || _waitingForGesture ? 'away' : (_buffering ? 'buffering' : 'ready');
       unawaited(_client.reportHealth(room.id, health, room.mediaGeneration).catchError((_) {}).whenComplete(() {
         if (generation == _generation) _reporting = false;
       }));

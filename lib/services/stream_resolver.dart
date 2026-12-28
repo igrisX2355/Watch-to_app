@@ -72,13 +72,14 @@ class StreamResolver {
   Map<String, dynamic>? _preview;
   final _previewAge = Stopwatch();
   bool _warming = false;
+  bool officialPlayer = false;
 
   StreamResolver({
     Future<Map<String, dynamic>> Function(String, {int? maxHeight})? stream,
   }) : _stream = stream ?? NativeCore.stream;
 
   Future<void> warm(VideoItem video) async {
-    if (!isWindowsDesktop || !video.fromYouTube || video.isLive || _warming) {
+    if (!isWindowsDesktop || officialPlayer || !video.fromYouTube || video.isLive || _warming) {
       return;
     }
     _warming = true;
@@ -92,7 +93,7 @@ class StreamResolver {
   }
 
   void invalidate(VideoItem video) {
-    if (!video.fromYouTube) return;
+    if (!video.fromYouTube || officialPlayer) return;
     if (_preview?['id'] == video.id) _preview = null;
     NativeCore.invalidateStream(video.id);
   }
@@ -155,6 +156,16 @@ class StreamResolver {
     }
   }
 
+  Future<Map<String, dynamic>> desktopSource(VideoItem video, String quality) async {
+    if (!video.fromYouTube) return {'streamUrl': video.streamUrl};
+    final height = video.isLive ? null : int.tryParse(quality.split('p').first);
+    final source = await _request(video.id, maxHeight: height);
+    if (height != null && source['quality'] != quality && source['isLive'] != true) {
+      throw StreamFailure.qualityUnavailable;
+    }
+    return source;
+  }
+
   Future<VideoPage> search(String query, String? cursor) async {
     final page = await NativeCore.search(
       query.trim(),
@@ -189,6 +200,10 @@ class StreamResolver {
     }
     final id = youtubeVideoId(input);
     if (id == null) return null;
+    if (officialPlayer) {
+      return VideoItem(id: id, title: 'YouTube', channel: 'YouTube', durationSec: 0,
+          posterSeed: id, fromYouTube: true, thumbnail: 'https://i.ytimg.com/vi/$id/hqdefault.jpg');
+    }
     try {
       final data = await _request(id);
       final item = VideoItem.fromMap(data);
