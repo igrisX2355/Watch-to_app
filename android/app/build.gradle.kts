@@ -36,6 +36,7 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".playbackcheck"
             isMinifyEnabled = false
             isShrinkResources = false
             // TODO: Add your own signing config for the release build.

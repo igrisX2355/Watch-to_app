@@ -60,10 +60,16 @@ jobs:
           trap 'rm -f "$config"' EXIT
           printf '{"WATCHTO_API_URL":"%s"}\n' "$WATCHTO_API_URL" > "$config"
           flutter build apk --release --target-platform android-arm64 \
+            --target=lib/playback_check.dart \
             --split-debug-info="$RUNNER_TEMP/watchto-symbols" --tree-shake-icons \
             --build-number="${{ github.run_number }}" \
             --dart-define-from-file="$config"
-          unzip -q build/app/outputs/flutter-apk/app-release.apk 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk")
+          grep -F "package: name='app.watchto.watchto.playbackcheck'" <<< "$badging"
+          grep -F "application-label:'Soul Watch Check'" <<< "$badging"
+          grep -F "launchable-activity: name='app.watchto.watchto.MainActivity'" <<< "$badging"
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
           native="$RUNNER_TEMP/apk-check/lib/arm64-v8a/libwatchto_media.so"
           readelf -h "$native" | grep 'AArch64'
           exports=$(nm -D --defined-only "$native" | awk '{print $NF}')

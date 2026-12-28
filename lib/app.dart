@@ -6,20 +6,25 @@ import 'theme/tokens.dart';
 import 'widgets/ambient_background.dart';
 import 'widgets/wordmark.dart';
 import 'state/app_state.dart';
+import 'services/framework_client.dart';
 import 'services/yt_service.dart';
 import 'screens/welcome_screen.dart';
 import 'screens/app_shell.dart';
 import 'soul_night/appearance.dart';
 
 class WatchtoApp extends StatefulWidget {
-  const WatchtoApp({super.key, this.youtube});
+  const WatchtoApp({super.key, this.youtube, this.client});
   final YtService? youtube;
+  final FrameworkClient? client;
   @override
   State<WatchtoApp> createState() => _WatchtoAppState();
 }
 
 class _WatchtoAppState extends State<WatchtoApp> {
-  late final AppState _state = AppState(youtube: widget.youtube);
+  late final AppState _state = AppState(
+    youtube: widget.youtube,
+    client: widget.client,
+  );
   bool _loaded = false;
   late final AppLifecycleListener _lifecycle;
 
