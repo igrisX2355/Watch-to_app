@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart' hide PlaybackState;
 import '../services/framework_client.dart';
 import '../services/party_media.dart';
+import '../services/room_clock.dart';
 import '../services/mock_service.dart';
 import '../services/stream_resolver.dart';
 import '../services/yt_service.dart';
@@ -55,6 +56,8 @@ class AppState extends ChangeNotifier {
   }
 
   void _beginSource() {
+    _positionSample = null;
+    _activeRoom?.correction = 1;
     sourceRevision++;
     videoStats = null;
     playbackError = null;
@@ -78,17 +81,36 @@ class AppState extends ChangeNotifier {
         buffering && percentage.isFinite && percentage > 0 && percentage < 100
         ? percentage.round() / 100
         : null;
+    final recovered = _buffering && !buffering;
     final statusChanged =
         buffering != _buffering || progress != _bufferingProgress;
     if (end == bufferedUntilSec && !statusChanged) return;
     bufferedUntilSec = end;
     _buffering = buffering;
     _bufferingProgress = progress;
+    if (recovered && remote && room.pausedForPeer) unawaited(_sync(room));
     if (statusChanged) {
       notifyListeners();
     } else {
       _progress.value++;
     }
+  }
+
+  int? _positionSample;
+
+  void reportPosition(Room room, int milliseconds, {required bool advancing}) {
+    if (room != _activeRoom || milliseconds < 0) return;
+    final previous = room.positionSec;
+    _positionSample = advancing ? _clock.now : null;
+    room.positionMs = milliseconds;
+    if (previous != room.positionSec) _progress.value++;
+  }
+
+  int _estimatedPosition(Room room) {
+    final sample = _positionSample;
+    if (sample == null || !room.shouldPlay || _buffering) return room.positionMs;
+    final elapsed = (_clock.now - sample).clamp(0, 1200);
+    return room.positionMs + (elapsed * room.effectiveRate).round();
   }
 
   void reportPlayback(
@@ -114,7 +136,8 @@ class AppState extends ChangeNotifier {
     if (error != null) {
       videoStats = null;
       playbackError = error;
-      room.playing = false;
+      _positionSample = null;
+      if (!remote) room.playing = false;
       _resetBuffer();
     }
     notifyListeners();
@@ -455,6 +478,7 @@ class AppState extends ChangeNotifier {
         expectedRevision: 0,
       );
       room.playbackRevision = initial.revision;
+      room.mediaGeneration = initial.mediaGeneration;
       if (!allowVoice)
         await _client.moderate(room.id, room.hostId, 'end_voice');
       _rooms = [room, ..._rooms];
@@ -556,7 +580,7 @@ class AppState extends ChangeNotifier {
         party.rate = room.rate;
         party.captionsOn = room.captionsOn;
         party.loopEnabled = room.loopEnabled;
-        party.positionSec = room.positionSec;
+        party.positionMs = _estimatedPosition(room);
         party.playing = room.playing;
         party.queue.addAll(room.queue);
         openRoom(party, preservePlayback: true);
@@ -655,7 +679,10 @@ class AppState extends ChangeNotifier {
         posterSeed: playback.videoId ?? server.id,
         fromYouTube: true,
       ),
-      positionSec: playback.positionMs ~/ 1000,
+      positionMs: playback.positionMs,
+      rate: playback.rate ?? 1,
+      mediaGeneration: playback.mediaGeneration,
+      pausedForPeer: playback.pausedForPeer,
       playing: playback.playing,
       playbackRevision: playback.revision,
     );
@@ -663,7 +690,11 @@ class AppState extends ChangeNotifier {
 
   Timer? _heartbeat, _retry;
   int _attempts = 0, _generation = 0, _rosterRequest = 0;
-  int? _offset;
+  final _clock = RoomClock();
+  int? _pendingProbe;
+  PlaybackState? _timeline;
+  bool _reporting = false;
+  Timer? _scheduledStart;
   bool _away = false, _syncing = false;
   void lifecycle(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
@@ -677,7 +708,14 @@ class AppState extends ChangeNotifier {
     final room = _activeRoom;
     if (room != null && remote) {
       if (_away) {
-        unawaited(_client.reportHealth(room.id, 'away').catchError((_) {}));
+        _clock.reset();
+        _positionSample = null;
+        _pendingProbe = null;
+        unawaited(
+          _client
+              .reportHealth(room.id, 'away', generation: room.mediaGeneration)
+              .catchError((_) {}),
+        );
       } else {
         unawaited(_sync(room));
         _refreshRoster(room);
@@ -686,20 +724,33 @@ class AppState extends ChangeNotifier {
   }
 
   void _disconnect() {
+    _commandSession++;
+    _commands = Future.value();
+    _sending = 0;
+    _scheduledStart?.cancel();
+    _activeRoom?.scheduled = false;
+    _positionSample = null;
+    _timeline = null;
+    _pendingProbe = null;
+    _reporting = false;
     media.detach();
     _generation++;
     _rosterRequest++;
     _retry?.cancel();
     _heartbeat?.cancel();
+    _client.clearRoomStream();
     _events?.cancel();
     _events = null;
     _attempts = 0;
-    _offset = null;
+    _clock.reset();
     _syncing = false;
   }
 
   void _listen(Room room) {
     final generation = ++_generation;
+    _pendingProbe = null;
+    _syncing = false;
+    _reporting = false;
     void retry() {
       if (generation != _generation || _activeRoom != room || _disposed) return;
       _connection = ConnectionStatus.reconnecting;
@@ -742,37 +793,70 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _sync(Room room) async {
-    if (_syncing ||
+    if (room != _activeRoom ||
         _away ||
         _identity == null ||
-        _connection != ConnectionStatus.connected)
+        _connection != ConnectionStatus.connected) {
       return;
+    }
     final generation = _generation;
+    if (!_reporting) {
+      _reporting = true;
+      final health = playbackError != null
+          ? 'away'
+          : (_buffering ? 'buffering' : 'ready');
+      unawaited(
+        _client
+            .reportHealth(room.id, health, generation: room.mediaGeneration)
+            .catchError((_) {})
+            .whenComplete(() {
+              if (generation == _generation) _reporting = false;
+            }),
+      );
+    }
+    if (_syncing) return;
     _syncing = true;
     try {
-      final start = DateTime.now().millisecondsSinceEpoch;
-      final results = await Future.wait([
-        _client.playback(room.id),
-        _client.reportHealth(room.id, buffering ? 'buffering' : 'ready'),
-      ]);
+      final start = _clock.now;
+      if (_pendingProbe == null && _client.probe(room.id, start)) {
+        _pendingProbe = start;
+        return;
+      }
+      _pendingProbe = null;
+      final snapshot = await _client.playback(room.id);
       if (generation != _generation || _activeRoom != room || _away) return;
-      final snapshot = results.first as PlaybackState;
-      final end = DateTime.now().millisecondsSinceEpoch;
-      _offset = snapshot.serverTimeMs - ((end + start) ~/ 2);
+      _clock.sample(start, _clock.now, snapshot.serverTimeMs);
       _applyPlayback(room, snapshot);
     } catch (_) {
-      if (generation == _generation && _activeRoom == room) {
-        _events?.cancel();
-        _listen(room);
-      }
+      return;
     } finally {
-      _syncing = false;
+      if (generation == _generation) _syncing = false;
     }
+  }
+
+  int roomStartMs(Room room) {
+    final timeline = _timeline;
+    if (room != _activeRoom ||
+        _sending > 0 ||
+        timeline == null ||
+        timeline.videoId != room.video.id ||
+        timeline.revision != room.playbackRevision) {
+      return room.positionMs;
+    }
+    return timeline.positionAt(_clock.serverNow);
   }
 
   void _applyPlayback(Room room, PlaybackState snapshot) {
     if (snapshot.revision < room.playbackRevision || _away) return;
+    if (snapshot.mediaGeneration < room.mediaGeneration) return;
     final revised = snapshot.revision != room.playbackRevision;
+    final previous = _timeline;
+    if (previous != null &&
+        previous.revision == snapshot.revision &&
+        snapshot.serverTimeMs < previous.serverTimeMs) {
+      return;
+    }
+    _timeline = snapshot;
     room.playbackRevision = snapshot.revision;
     if (isHost && _sending > 0) return;
     final video = snapshot.videoId;
@@ -790,22 +874,52 @@ class AppState extends ChangeNotifier {
       room.availableQualities = const [];
       _beginSource();
     }
-    final elapsed = snapshot.playing && _offset != null
-        ? (DateTime.now().millisecondsSinceEpoch +
-                  _offset! -
-                  snapshot.serverTimeMs)
-              .clamp(0, 10000)
+    final now = _clock.serverNow ?? snapshot.serverTimeMs;
+    final delay =
+        snapshot.playing && snapshot.executeAtMs > snapshot.serverTimeMs
+        ? (snapshot.executeAtMs - now).clamp(0, 300)
         : 0;
-    final seconds = (snapshot.positionMs + elapsed) ~/ 1000;
+    final localPosition = _estimatedPosition(room);
+    final rate = snapshot.rate ?? room.rate;
+    final wasScheduled = room.scheduled;
+    _scheduledStart?.cancel();
+    room.scheduled = delay > 0 && !(isHost && room.shouldPlay);
+    if (room.scheduled) {
+      _scheduledStart = Timer(Duration(milliseconds: delay), () {
+        if (_activeRoom != room || _disposed || !room.scheduled) return;
+        room.scheduled = false;
+        _positionSample = null;
+        notifyListeners();
+      });
+    }
+    final target = snapshot.positionAt(now);
+    final delta = target - localPosition;
+    final adjust = driftCorrection(delta, playing: snapshot.playing);
     final seek =
-        changed ||
-        (seconds - room.positionSec).abs() >
-            (revised || !snapshot.playing ? 0 : 1);
+        !room.video.isLive &&
+        (changed ||
+            (!snapshot.pausedForPeer &&
+                ((revised && delta.abs() > 1200) ||
+                    (!_buffering && adjust.seek))));
+    final factor = seek || room.video.isLive || _buffering
+        ? 1.0
+        : adjust.factor;
+    final controlsChanged =
+        wasScheduled != room.scheduled ||
+        room.rate != rate ||
+        room.correction != factor ||
+        room.playing != snapshot.playing ||
+        room.pausedForPeer != snapshot.pausedForPeer;
+    room.mediaGeneration = snapshot.mediaGeneration;
+    room.rate = rate;
+    room.correction = factor;
+    room.pausedForPeer = snapshot.pausedForPeer;
     if (seek) {
-      room.positionSec = seconds;
+      room.positionMs = target;
+      _positionSample = null;
       seekRevision++;
     }
-    if (seek || room.playing != snapshot.playing) {
+    if (seek || changed || controlsChanged) {
       room.playing = snapshot.playing;
       notifyListeners();
     }
@@ -837,6 +951,10 @@ class AppState extends ChangeNotifier {
     final request = ++_rosterRequest;
     final snapshot = await _client.roster(room.id);
     if (request != _rosterRequest || _activeRoom != room) return;
+    _applyRoster(room, snapshot, announce: announce);
+  }
+
+  void _applyRoster(Room room, Map<String, dynamic> snapshot, {bool announce = false}) {
     final old = {
       for (final member in room.participants) member.id: member.name,
     };
@@ -891,9 +1009,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _refreshRoster(Room room, {bool announce = false}) => unawaited(
-    _roster(room, announce: announce).catchError((_) {
-      if (room == _activeRoom) _connection = ConnectionStatus.reconnecting;
-    }),
+    _roster(room, announce: announce).catchError((_) {}),
   );
 
   void _onRoomEvent(Room room, Map<String, dynamic> event) {
@@ -918,10 +1034,30 @@ class AppState extends ChangeNotifier {
       case 'resync_required':
         _attempts = 0;
         _connection = ConnectionStatus.connected;
-        unawaited(_loadChat(room));
-        _refreshRoster(room);
+        if (event['roster'] case final Map<String, dynamic> roster) {
+          _rosterRequest++;
+          _applyRoster(room, roster);
+        } else {
+          _refreshRoster(room);
+        }
+        if (event['chat'] case final List history) {
+          _restoreChat(room, history.cast<Map<String, dynamic>>().map(ServerChat.fromJson).toList());
+        } else {
+          unawaited(_loadChat(room));
+        }
+        if (event['playback'] case final Map<String, dynamic> playback) {
+          _applyPlayback(room, PlaybackState.fromJson(playback));
+        }
         unawaited(_sync(room));
         notifyListeners();
+        break;
+      case 'probe':
+        final sent = _pendingProbe;
+        if (sent == null || event['sent'] != sent || _away) return;
+        _pendingProbe = null;
+        final sample = PlaybackState.fromJson(data as Map<String, dynamic>);
+        _clock.sample(sent, _clock.now, sample.serverTimeMs);
+        _applyPlayback(room, sample);
         break;
       case 'participant_joined':
       case 'participant_left':
@@ -959,6 +1095,7 @@ class AppState extends ChangeNotifier {
           return;
         final index = room.messages.indexWhere((item) => item.id == target);
         if (index < 0 || room.messages[index].isSystem) return;
+        if (data['active'] == (room.messages[index].reactions[emoji]?.contains(actor) ?? false)) return;
         _toggleActor(room.messages[index], emoji, actor);
         notifyListeners();
         if(room.messages[index].reactions[emoji]?.contains(actor)==true) _express(room,actor,emoji);
@@ -1042,8 +1179,12 @@ class AppState extends ChangeNotifier {
   // ---- player controls ----------------------------------------------------
   void setPlaybackRate(double value) {
     final room = _activeRoom;
-    if (room == null || !isHost) return;
+    if (room == null || !isHost || room.rate == value) return;
+    room.positionMs = _estimatedPosition(room);
+    _positionSample = null;
+    room.correction = 1;
     room.rate = value;
+    unawaited(_pushPlayback(room));
     notifyListeners();
   }
 
@@ -1094,6 +1235,9 @@ class AppState extends ChangeNotifier {
 
   void _selectVideo(Room room, VideoItem video, {required bool play}) {
     _beginSource();
+    _scheduledStart?.cancel();
+    room.scheduled = false;
+    room.pausedForPeer = false;
     room.video = video;
     room.positionSec = 0;
     _fractionalPosition = 0;
@@ -1171,15 +1315,15 @@ class AppState extends ChangeNotifier {
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       final room = _activeRoom;
       if (room == null ||
-          !room.playing ||
+          !room.shouldPlay ||
           _connection != ConnectionStatus.connected)
         return;
       final duration = room.video.durationSec;
-      _fractionalPosition += room.rate;
+      _fractionalPosition += room.effectiveRate;
       final step = _fractionalPosition.floor();
       if (step == 0) return;
       _fractionalPosition -= step;
-      room.positionSec += step;
+      room.positionMs += step * 1000;
       if (duration > 0 && room.positionSec >= duration) {
         if (room.loopEnabled) {
           room.positionSec %= duration;
@@ -1192,6 +1336,18 @@ class AppState extends ChangeNotifier {
       }
       notifyListeners();
     });
+  }
+
+  void retryPlayback() {
+    final room = _activeRoom;
+    if (room == null || playbackError == null) return;
+    if (!remote) {
+      togglePlayback();
+      return;
+    }
+    _beginSource();
+    notifyListeners();
+    unawaited(_sync(room));
   }
 
   void togglePlayback() {
@@ -1207,8 +1363,14 @@ class AppState extends ChangeNotifier {
       room.positionSec = 0;
       _fractionalPosition = 0;
     }
-    room.playing = !room.playing;
-    unawaited(_pushPlayback(room));
+    room.positionMs = _estimatedPosition(room);
+    _positionSample = null;
+    room.playing = !room.wantsPlay;
+    room.pausedForPeer = false;
+    room.correction = 1;
+    _scheduledStart?.cancel();
+    room.scheduled = remote && room.playing && room.mediaGeneration > 0;
+    unawaited(_pushPlayback(room, seek: replay));
     notifyListeners();
   }
 
@@ -1216,10 +1378,14 @@ class AppState extends ChangeNotifier {
     final room = _activeRoom;
     if (room == null || !isHost) return;
     room.positionSec = seconds.clamp(0, room.video.durationSec);
+    _positionSample = null;
+    room.correction = 1;
     seekRevision++;
     _resetBuffer();
     _fractionalPosition = 0;
-    unawaited(_pushPlayback(room));
+    _scheduledStart?.cancel();
+    room.scheduled = remote && room.wantsPlay && room.mediaGeneration > 0;
+    unawaited(_pushPlayback(room, seek: true));
     notifyListeners();
   }
 
@@ -1298,66 +1464,99 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _commands = Future.value();
+  int _commandSession = 0;
   int _sending = 0;
-  Future<void> _pushPlayback(Room room) {
+  Future<void> _pushPlayback(Room room, {bool seek = false}) {
     if (!remote || !isHost || room.video.id.length != 11) return Future.value();
     final video = room.video.id;
-    final position = room.positionSec;
-    final playing = room.playing;
+    final position = _estimatedPosition(room);
+    final playing = room.wantsPlay;
+    final rate = room.rate;
+    final session = _commandSession;
     _sending++;
     return _commands = _commands.then((_) async {
+      PlaybackState? acknowledged;
       try {
-        if (room != _activeRoom || !isHost) return;
+        if (session != _commandSession || room != _activeRoom || !isHost)
+          return;
         final result = await _client.commandPlayback(
           room.id,
+          seek: seek,
           videoId: video,
-          positionMs: position * 1000,
+          positionMs: position,
+          rate: rate,
           playing: playing,
           expectedRevision: room.playbackRevision,
         );
-        if (result.revision >= room.playbackRevision)
+        if (session != _commandSession) return;
+        acknowledged = result;
+        if (result.revision >= room.playbackRevision) {
           room.playbackRevision = result.revision;
+        }
       } catch (_) {
-        if (room == _activeRoom)
+        if (session == _commandSession && room == _activeRoom) {
           _system(room, 'Playback change not confirmed. Resyncing…');
+        }
       } finally {
-        _sending--;
+        if (session == _commandSession) _sending--;
+        if (session == _commandSession &&
+            _sending == 0 &&
+            room == _activeRoom &&
+            isHost) {
+          final latest = _timeline;
+          if (acknowledged != null && !_away) {
+            final newer =
+                latest != null &&
+                (latest.revision > acknowledged.revision ||
+                    (latest.revision == acknowledged.revision &&
+                        latest.serverTimeMs > acknowledged.serverTimeMs));
+            _applyPlayback(room, newer ? latest : acknowledged);
+          } else {
+            unawaited(_sync(room));
+          }
+        }
       }
     });
   }
 
   Future<void> _loadChat(Room room) async {
+    final generation = _generation;
     try {
       final messages = await _client.chatHistory(room.id);
-      if (_activeRoom != room) return;
-      final current = {for (final item in room.messages) item.id: item};
-      final merged = <String, ChatMessage>{};
-      for (final message in messages) {
-        final restored = _chatFromServer(message, merged.values);
-        final existing = current.remove(message.id);
-        if (existing != null && _identity == null)
-          restored.reactions.addAll(existing.reactions);
-        current.remove('pending-${message.id}');
-        merged[message.id] = restored;
-      }
-      room.messages
-        ..clear()
-        ..addAll(merged.values)
-        ..addAll(
-          current.values.where(
-            (item) =>
-                item.isSystem ||
-                item.id.startsWith('pending-') ||
-                item.time.isAfter(
-                  messages.lastOrNull?.createdAt ??
-                      DateTime.fromMillisecondsSinceEpoch(0),
-                ),
-          ),
-        );
-      room.messages.sort((first, second) => first.time.compareTo(second.time));
-      _trim(room);
-      notifyListeners();
+      if (_activeRoom != room || generation != _generation) return;
+      _restoreChat(room, messages);
     } catch (_) {}
+  }
+
+  void _restoreChat(Room room, List<ServerChat> messages) {
+    final current = {for (final item in room.messages) item.id: item};
+    final merged = <String, ChatMessage>{};
+    for (final message in messages) {
+      final restored = _chatFromServer(message, merged.values);
+      final existing = current.remove(message.id);
+      if (existing != null && _identity == null) {
+        restored.reactions.addAll(existing.reactions);
+      }
+      current.remove('pending-${message.id}');
+      merged[message.id] = restored;
+    }
+    room.messages
+      ..clear()
+      ..addAll(merged.values)
+      ..addAll(
+        current.values.where(
+          (item) =>
+              item.isSystem ||
+              item.id.startsWith('pending-') ||
+              item.time.isAfter(
+                messages.lastOrNull?.createdAt ??
+                    DateTime.fromMillisecondsSinceEpoch(0),
+              ),
+        ),
+      );
+    room.messages.sort((first, second) => first.time.compareTo(second.time));
+    _trim(room);
+    notifyListeners();
   }
 
   ChatMessage _chatFromServer(

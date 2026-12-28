@@ -28,7 +28,26 @@ class PartyMedia {
   Map<String,double> levels={};
   int _voiceEpoch=0,_videoEpoch=0;
   bool _wanted=false,_speaking=false,_connecting=false;
-  int _silence=0,_ticks=0;
+  static const _quietTicks = 3;
+  int _silence = _quietTicks, _peerSilence = _quietTicks, _ticks = 0;
+  bool get duckVideo =>
+      connected &&
+      ((mic && _silence < _quietTicks) ||
+          (speaker && volume > 0 && _peerSilence < _quietTicks));
+
+  void updateVoiceLevels(Map<String, double> samples) {
+    levels = samples;
+    final local = api.userId;
+    _silence = mic && (samples[local] ?? 0) > .018 ? 0 : _silence + 1;
+    final audible =
+        speaker &&
+        volume > 0 &&
+        samples.entries.any(
+          (entry) => entry.key != local && entry.value > .018,
+        );
+    _peerSilence = audible ? 0 : _peerSilence + 1;
+  }
+
   int _retries = 0;
   List<int> _size=[1920,1080];
 
@@ -49,33 +68,62 @@ class PartyMedia {
       try{await sharing(false);}catch(_){await stopVideo();}
     });
   }
-  void _poll(){
-    _timer??=Timer.periodic(const Duration(milliseconds:200),(_){
-      final id=room;
-      if(id==null)return;
-      final state=_call('status');
-      if(_wanted){
-        connected=state['connected']==true;
+  void _poll() {
+    _timer ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+      final id = room;
+      if (id == null) return;
+      final state = _call('status');
+      final previous = (connected, status, rtt ~/ 10, duckVideo, _speaking);
+      final oldLevels = levels;
+      if (_wanted) {
+        connected = state['connected'] == true;
         if (!_connecting && state['voiceDenied'] == true) {
           error = 'Voice relay rejected access. Check the relay project and signing key.';
           stopVoice();
           return;
         }
-        if(connected){
+        if (connected) {
           _retries = 0;
-          status=_managedVoice?'MoQ voice':'QUIC voice';_ticks=0;
-          rtt=state['rtt'];
-          levels=(state['levels'] as Map).map((key,value)=>MapEntry(key as String,(value as num).toDouble()));
-          if((levels[api.userId]??0)>.018){_silence=0;}else{_silence++;}
-          final speaking=mic && _silence<3;
-          if(speaking!=_speaking){_speaking=speaking;unawaited(api.voice(id,!mic,speaking).catchError((_){mute();}));}
-        }else if(!_connecting && ++_ticks>=45){
+          status = _managedVoice ? 'MoQ voice' : 'QUIC voice';
+          _ticks = 0;
+          rtt = state['rtt'];
+          updateVoiceLevels(
+            (state['levels'] as Map).map(
+              (key, value) =>
+                  MapEntry(key as String, (value as num).toDouble()),
+            ),
+          );
+          final speaking = mic && _silence < _quietTicks;
+          if (speaking != _speaking) {
+            _speaking = speaking;
+            final epoch = _voiceEpoch;
+            unawaited(
+              api.voice(id, !mic, speaking).catchError((failure) {
+                if (epoch == _voiceEpoch &&
+                    failure is ApiException &&
+                    [401, 403, 404].contains(failure.status)) {
+                  mute();
+                }
+              }),
+            );
+          }
+        } else if (!_connecting && ++_ticks >= 45) {
           unawaited(_retryVoice());
-        }else if(!_connecting){status='Connecting voice…';}
+        } else if (!_connecting) {
+          status = 'Connecting voice…';
+        }
       }
-      changed();
+      if (previous != (connected, status, rtt ~/ 10, duckVideo, _speaking) ||
+          levels.length != oldLevels.length ||
+          levels.entries.any(
+            (sample) =>
+                (sample.value - (oldLevels[sample.key] ?? 0)).abs() > .025,
+          )) {
+        changed();
+      }
     });
   }
+
   Future<void> _retryVoice() async {
     if (!_wanted || _connecting) return;
     if (_retries >= 2) {
@@ -176,6 +224,7 @@ class PartyMedia {
     }catch(_){mute();error='Microphone unavailable or muted by leader.';changed();}
   }
   void mute(){
+    _silence = _quietTicks;
     mic=false;_speaking=false;
     if(_wanted){_controls();if(Platform.isAndroid)unawaited(channel.invokeMethod('mic',false));}
     if(room!=null && _wanted)unawaited(api.voice(room!,true,false).catchError((_){}));
@@ -183,6 +232,7 @@ class PartyMedia {
   }
   void stopVoice(){
     if(!_wanted)return;
+    _silence = _peerSilence = _quietTicks;
     _timer?.cancel();_timer=null;
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
     _retries = 0;

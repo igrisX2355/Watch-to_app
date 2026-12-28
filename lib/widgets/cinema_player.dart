@@ -96,8 +96,8 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
-            if (failed && state.isHost) {
-              state.togglePlayback();
+            if (failed) {
+              state.retryPlayback();
             } else {
               setState(() => _visible = !_visible || !room.playing);
             }
@@ -211,6 +211,8 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                                               ConnectionStatus
                                                                   .connected
                                                       ? SyncState.buffering
+                                                      : room.pausedForPeer || room.scheduled || room.correction != 1
+                                                      ? SyncState.drift
                                                       : SyncState.inSync,
                                                   dense: true,
                                                   bufferingPercent:
@@ -271,8 +273,8 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                                                 : 12,
                                           ),
                                           child: _Control(
-                                            room.playing ? 'Pause' : 'Play',
-                                            room.playing
+                                            room.wantsPlay ? 'Pause' : 'Play',
+                                            room.wantsPlay
                                                 ? Icons.pause_rounded
                                                 : Icons.play_arrow_rounded,
                                             state.togglePlayback,

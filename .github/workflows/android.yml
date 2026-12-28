@@ -63,6 +63,13 @@ jobs:
             --split-debug-info="$RUNNER_TEMP/watchto-symbols" --tree-shake-icons \
             --build-number="${{ github.run_number }}" \
             --dart-define-from-file="$config"
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging build/app/outputs/flutter-apk/app-release.apk)
+          grep -F "package: name='app.watchto.watchto'" <<< "$badging"
+          grep -Fx "application-label:'Soul Watch'" <<< "$badging"
+          if grep -q 'application-debuggable' <<< "$badging"; then
+            echo 'Unexpected debuggable APK' >&2
+            exit 1
+          fi
           unzip -q build/app/outputs/flutter-apk/app-release.apk 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
           native="$RUNNER_TEMP/apk-check/lib/arm64-v8a/libwatchto_media.so"
           readelf -h "$native" | grep 'AArch64'

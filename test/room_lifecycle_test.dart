@@ -37,6 +37,92 @@ void main() {
     posterSeed: id,
   );
 
+  testWidgets('v2 schedules playback and protects a filling buffer', (
+    tester,
+  ) async {
+    final client = _ChatFixture();
+    addTearDown(client.events.close);
+    final state = AppState(client: client);
+    addTearDown(state.dispose);
+    final room = Room(
+      id: 'room',
+      code: 'DEMO',
+      name: 'Room',
+      hostId: 'host',
+      video: vid('abcdefghijk'),
+    );
+    state.openRoom(room);
+    Future<void> snapshot(
+      int revision,
+      int position, {
+      int generation = 2,
+      bool hold = false,
+      int delay = 0,
+      int time = 5000,
+    }) async {
+      client.events.add({
+        'type': 'playback',
+        'data': {
+          'video_id': room.video.id,
+          'position_ms': position,
+          'playing': !hold,
+          'paused_for_peer': hold,
+          'revision': revision,
+          'media_generation': generation,
+          'server_time_ms': time,
+          'execute_at_ms': time + delay,
+          'rate': 1.5,
+        },
+      });
+      await tester.pump();
+    }
+
+    await snapshot(5, 12550, delay: 300);
+    expect(room.positionMs, 12550);
+    expect(room.shouldPlay, isFalse);
+    await tester.pump(const Duration(milliseconds: 299));
+    expect(room.shouldPlay, isFalse);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(room.shouldPlay, isTrue);
+    final seeks = state.seekRevision;
+    await snapshot(4, 0);
+    await snapshot(6, 0, generation: 1);
+    await snapshot(5, 0, time: 4999);
+    await snapshot(5, 13150);
+    expect(room.effectiveRate, closeTo(1.575, .001));
+    expect(room.positionMs, 12550);
+    await snapshot(6, 13150, hold: true);
+    expect(room.shouldPlay, isFalse);
+    expect(room.wantsPlay, isTrue);
+    expect(state.seekRevision, seeks);
+    state.reportBuffer(
+      room,
+      revision: state.sourceRevision,
+      buffered: Duration.zero,
+      buffering: true,
+      percentage: 0,
+    );
+    await snapshot(7, 13150, delay: 300);
+    await snapshot(7, 17000);
+    await snapshot(7, 20000);
+    expect(state.seekRevision, seeks);
+    expect(state.roomStartMs(room), 20000);
+    await snapshot(8, 60000, delay: 300);
+    expect(state.seekRevision, seeks + 1);
+    expect(room.positionMs, 60000);
+    await snapshot(9, 60000, hold: true);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(room.shouldPlay, isFalse);
+    final source = state.sourceRevision;
+    state.reportPlayback(room, error: 'Unavailable');
+    state.retryPlayback();
+    expect(state.sourceRevision, source + 1);
+    expect(state.playbackError, isNull);
+    expect(room.shouldPlay, isFalse);
+    expect(room.wantsPlay, isTrue);
+    expect(room.playbackRevision, 9);
+  });
+
   testWidgets('chat restores quotes and ignores local reaction echoes', (
     tester,
   ) async {

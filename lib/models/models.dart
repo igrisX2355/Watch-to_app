@@ -212,7 +212,10 @@ class Room {
     this.locked = false,
     this.allowVoice = true,
     this.playing = false,
-    this.positionSec = 0,
+    int positionSec = 0,
+    int? positionMs,
+    this.mediaGeneration = 0,
+    this.pausedForPeer = false,
     this.playbackRevision = 0,
     this.rate = 1.0,
     this.quality = 'Auto',
@@ -223,7 +226,8 @@ class Room {
     this.emptySince,
     List<Participant>? participants,
     List<ChatMessage>? messages,
-  }) : participants = participants ?? [],
+  }) : positionMs = positionMs ?? positionSec * 1000,
+       participants = participants ?? [],
        messages = messages ?? [];
 
   /// How long a room with nobody inside stays listed on the server before it
@@ -244,7 +248,16 @@ class Room {
 
   // ---- playback -----------------------------------------------------------
   bool playing;
-  int positionSec;
+  int positionMs;
+  int get positionSec => positionMs ~/ 1000;
+  set positionSec(int value) => positionMs = value * 1000;
+  int mediaGeneration;
+  bool pausedForPeer;
+  bool scheduled = false;
+  bool get shouldPlay => playing && !scheduled;
+  bool get wantsPlay => playing || pausedForPeer;
+  double correction = 1;
+  double get effectiveRate => rate * correction;
   int playbackRevision;
   double rate;
   String quality;

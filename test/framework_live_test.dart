@@ -64,6 +64,7 @@ void main(){
     expect(original.showBarrage, isTrue);
     await guest.toggleReaction(original,'🔥');
     expect(guest.reactionFailed, isFalse);
+    await until(() => room.messages.any((item) => item.id == original.id), 'chat acknowledgement');
     final sent = room.messages.firstWhere((item) => item.id == original.id);
     await until(() => sent.reactions.containsKey('🔥'), 'reaction after joining');
     await guest.toggleReaction(original, '🔥');
@@ -73,6 +74,27 @@ void main(){
     expect(room.messages.where((item)=>item.id==original.id),hasLength(1));
     host.togglePlayback();await until(()=>joined.playing,'play');
     host.seekTo(65);await until(()=>joined.positionSec>=65,'seek');
+    if (joined.mediaGeneration > 0) {
+      await until(() => joined.shouldPlay && room.shouldPlay, 'scheduled play');
+      host.setPlaybackRate(1.5);
+      await until(() => joined.rate == 1.5, 'shared speed');
+      host.setPlaybackRate(1);
+      await until(() => joined.rate == 1, 'normal speed');
+      void buffering(bool value) => guest.reportBuffer(
+        joined,
+        revision: guest.sourceRevision,
+        buffered: Duration.zero,
+        buffering: value,
+        percentage: 0,
+      );
+      buffering(true);
+      await until(() => room.pausedForPeer && joined.pausedForPeer, 'stall grace');
+      expect(room.wantsPlay, isTrue);
+      expect(room.shouldPlay, isFalse);
+      buffering(false);
+      await until(() => room.shouldPlay && joined.shouldPlay, 'stall recovery');
+      expect(guest.connection, ConnectionStatus.connected);
+    }
     host.changeVideo(const VideoItem(id:'zzzzzzzzzzz',title:'Two',channel:'Video',durationSec:100,posterSeed:'moon'));
     await until(()=>joined.video.id=='zzzzzzzzzzz','change video');
     await host.moderate(guest.identity!.id,'promote');

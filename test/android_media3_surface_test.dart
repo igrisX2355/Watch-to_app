@@ -95,6 +95,7 @@ void main() {
       final requests = <String>[];
       late String events;
       final controls = <String>[];
+      final volumes = <double>[];
       final seeks = <int>[];
       final resizeModes = <bool>[];
       final hybridFallbacks = <bool>[];
@@ -144,6 +145,7 @@ void main() {
             loads.add(load);
             await load.future;
           } else {
+            if (call.method == 'volume') volumes.add(call.arguments as double);
             if (call.method == 'seek') seeks.add(call.arguments as int);
             controls.add(call.method);
           }
@@ -197,6 +199,40 @@ void main() {
       state.setPlayerVolume(0.17);
       await tester.pump();
       expect(controls, ['volume']);
+      controls.clear();
+      state.api.userId = 'you';
+      state.media
+        ..room = room.id
+        ..connected = true
+        ..mic = true;
+      Future<void> speech(Map<String, double> levels) async {
+        state.media.updateVoiceLevels(levels);
+        state.media.changed();
+        await tester.pump();
+      }
+
+      await speech({'you': .1});
+      expect(volumes.last, closeTo(.17 * .35, .00001));
+      expect(room.volume, .17);
+      await speech({});
+      await speech({});
+      expect(controls, ['volume']);
+      await speech({});
+      expect(volumes.last, .17);
+      state.media.mic = false;
+      await speech({'you': .2});
+      expect(volumes.last, .17);
+      await speech({'guest': .2});
+      expect(volumes.last, closeTo(.17 * .35, .00001));
+      state.media.speaker = false;
+      await speech({'guest': .2});
+      expect(volumes.last, .17);
+      expect(controls, List.filled(4, 'volume'));
+      expect(room.playing, isTrue);
+      expect(loads, hasLength(2));
+      state.media
+        ..room = null
+        ..connected = false;
       controls.clear();
       state.setPlaybackRate(1.5);
       state.toggleLoop();
