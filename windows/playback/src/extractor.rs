@@ -20,10 +20,12 @@ fn command() -> Result<Command> {
 }
 
 fn failure(stderr: &[u8]) -> &'static str {
+    classify(stderr, false)
+}
+
+fn classify(stderr: &[u8], public_video: bool) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if text.contains("http error 429") || text.contains("rate-limit") {
-        "RATE_LIMITED"
-    } else if text.contains("not a bot")
+    if text.contains("not a bot")
         || text.contains("captcha challenge")
         || text.contains("confirm your age")
         || text.contains("age_check_required")
@@ -33,12 +35,23 @@ fn failure(stderr: &[u8]) -> &'static str {
         || text.contains("login_required")
         || text.contains("age-restricted")
         || text.contains("private video")
+        || text.contains("video is private")
         || text.contains("members-only")
+        || text.contains("available to this channel's members")
     {
         "LOGIN_REQUIRED"
+    } else if text.lines().any(|line| {
+        (line.contains("http error 429") || line.contains("rate-limit"))
+            && !(public_video && line.starts_with("warning: unable to download subtitles:"))
+    }) {
+        "RATE_LIMITED"
     } else if text.contains("http error 403") || text.contains("http error 401") {
         "UNPLAYABLE"
-    } else if text.contains("video unavailable") || text.contains("video is unavailable") {
+    } else if text.contains("video unavailable")
+        || text.contains("video is unavailable")
+        || text.contains("video is not available")
+        || text.contains("has been removed")
+    {
         "UNAVAILABLE"
     } else if text.contains("certificate_verify_failed") {
         "CERTIFICATE_FAILED"
@@ -60,24 +73,40 @@ pub(crate) fn decode(success: bool, data: &[u8], errors: &[u8]) -> Result<Value>
         return Err(failure(errors));
     }
     let response: Value = serde_json::from_slice(data).map_err(|_| "INVALID_RESPONSE")?;
-    let video = response["formats"].as_array().is_some_and(|formats| {
-        formats.iter().any(|item| {
+    let formats = response["formats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let video = formats
+        .iter()
+        .filter(|item| {
             item["vcodec"]
                 .as_str()
                 .is_some_and(|codec| !codec.is_empty() && codec != "none")
                 && item["has_drm"] != true
+                && (item["url"].is_string() || item["manifest_url"].is_string())
                 && matches!(
                     item["protocol"].as_str(),
                     Some("https" | "m3u8" | "m3u8_native")
                 )
         })
-    });
+        .count();
+    let public = matches!(
+        response["availability"].as_str(),
+        Some("public" | "unlisted")
+    );
+    if std::env::var_os("WATCHTO_TEST_PUBLIC_VIDEO").is_some() {
+        eprintln!(
+            "Windows acquisition: helper=ok public={public} listed={} video_candidates={video}",
+            formats.len()
+        );
+    }
     if !errors.is_empty() {
-        match failure(errors) {
+        match classify(errors, public && video != 0) {
             reason @ ("VERIFICATION_REQUIRED" | "LOGIN_REQUIRED" | "RATE_LIMITED") => {
                 return Err(reason)
             }
-            _ if video => (),
+            _ if video != 0 => (),
             "EXTRACTOR_FAILED" | "NO_FORMAT" => (),
             reason => return Err(reason),
         }
@@ -129,6 +158,9 @@ pub async fn lookup(id: &str) -> Result<Value> {
     let stderr = child.stderr.take().ok_or("RUNTIME")?;
     let (data, errors) = tokio::try_join!(read(stdout, 8 << 20), read(stderr, 64 << 10))?;
     let status = child.wait().await.map_err(|_| "RUNTIME")?;
+    if !status.success() && std::env::var_os("WATCHTO_TEST_PUBLIC_VIDEO").is_some() {
+        eprintln!("Windows acquisition: helper=failed");
+    }
     decode(status.success(), &data, &errors)
 }
 
@@ -157,7 +189,7 @@ mod tests {
             decode(false, b"", b"ERROR: Video unavailable"),
             Err("UNAVAILABLE")
         );
-        let valid = br#"{"formats":[{"protocol":"https","vcodec":"vp9"}]}"#;
+        let valid = br#"{"formats":[{"protocol":"https","vcodec":"vp9","url":"https://v.googlevideo.com/videoplayback"}]}"#;
         assert!(decode(true, valid, b"WARNING: connection failed for thumbnails").is_ok());
         assert_eq!(
             decode(true, valid, b"AGE_CHECK_REQUIRED"),
@@ -178,6 +210,24 @@ mod tests {
             failure(b"HTTP Error 403: https://private.local"),
             "UNPLAYABLE"
         );
+    }
+
+    #[test]
+    fn separate_subtitle_warning_does_not_reject_public_media() {
+        let data = br#"{"availability":"public","formats":[{"protocol":"https","vcodec":"vp9","acodec":"opus","height":2160,"url":"https://v.googlevideo.com/videoplayback"}]}"#;
+        let subtitles = b"WARNING: Unable to download subtitles: HTTP Error 429";
+        assert!(decode(true, data, subtitles).is_ok());
+        assert_eq!(decode(false, data, subtitles), Err("RATE_LIMITED"));
+        assert_eq!(
+            decode(true, data, b"WARNING: HTTP Error 429"),
+            Err("RATE_LIMITED")
+        );
+        assert_eq!(
+            decode(true, data, b"WARNING: Unable to download subtitles: HTTP Error 429\nWARNING: Sign in to confirm you're not a bot"),
+            Err("VERIFICATION_REQUIRED")
+        );
+        assert_eq!(failure(b"This video has been removed"), "UNAVAILABLE");
+        assert_eq!(failure(b"This video is private"), "LOGIN_REQUIRED");
     }
 
     #[test]

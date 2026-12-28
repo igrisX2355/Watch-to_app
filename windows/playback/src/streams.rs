@@ -146,6 +146,41 @@ fn bitrate(item: &Value) -> u64 {
     (item["tbr"].as_f64().unwrap_or_default() * 1000.) as u64
 }
 
+fn listed_video(item: &Value, url: &str, codec: &str, hls: bool) -> Option<Format> {
+    let height = item["height"].as_u64().unwrap_or_default();
+    if codec == "none" || codec.is_empty() || (!hls && height == 0) {
+        return None;
+    }
+    let (codec_rank, hdr) = video_profile(codec);
+    Some(Format {
+        url: url.to_owned(),
+        audio: None,
+        hls,
+        edge: if height == 0 {
+            0
+        } else {
+            class(item["width"].as_u64().unwrap_or_default(), height)
+        },
+        fps: item["fps"]
+            .as_f64()
+            .or_else(|| {
+                item["format_note"]
+                    .as_str()?
+                    .split_once('p')?
+                    .1
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .filter(|fps| fps.is_finite() && *fps > 0.)
+            .unwrap_or_default(),
+        codec_rank,
+        bitrate: bitrate(item),
+        sdr: !hdr && matches!(item["dynamic_range"].as_str(), None | Some("SDR")),
+    })
+}
+
 fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
     let direct = formats.iter().filter_map(|item| {
         if !eligible(item) || item["protocol"] != "https" {
@@ -181,35 +216,34 @@ fn tracks(formats: &[Value], now: u64) -> Vec<Format> {
         .map(|(item, url, _, _)| (url, bitrate(item)));
     direct
         .filter_map(|(item, url, codec, sound)| {
-            let resolution = item["height"].as_u64()?;
-            if codec == "none" || resolution == 0 {
+            let mut video = listed_video(item, url, codec, false)?;
+            if sound == "none" {
+                let (audio_url, rate) = audio?;
+                video.audio = Some(audio_url.to_owned());
+                video.bitrate = video.bitrate.saturating_add(rate);
+            }
+            Some(video)
+        })
+        .take(256)
+        .collect()
+}
+
+fn standalone_hls(formats: &[Value], now: u64) -> Vec<Format> {
+    formats
+        .iter()
+        .filter_map(|item| {
+            if !eligible(item)
+                || !matches!(item["protocol"].as_str(), Some("m3u8" | "m3u8_native"))
+                || !item["manifest_url"].is_null()
+                || matches!(item["acodec"].as_str(), None | Some("" | "none"))
+            {
                 return None;
             }
-            let paired = if sound == "none" { Some(audio?) } else { None };
-            let (codec_rank, hdr) = video_profile(codec);
-            Some(Format {
-                url: url.to_owned(),
-                audio: paired.map(|(url, _)| url.to_owned()),
-                hls: false,
-                edge: class(item["width"].as_u64().unwrap_or_default(), resolution),
-                fps: item["fps"]
-                    .as_f64()
-                    .or_else(|| {
-                        item["format_note"]
-                            .as_str()?
-                            .split_once('p')?
-                            .1
-                            .split_whitespace()
-                            .next()?
-                            .parse()
-                            .ok()
-                    })
-                    .filter(|fps| fps.is_finite() && *fps > 0.)
-                    .unwrap_or_default(),
-                codec_rank,
-                bitrate: bitrate(item).saturating_add(paired.map_or(0, |(_, rate)| rate)),
-                sdr: !hdr && matches!(item["dynamic_range"].as_str(), None | Some("SDR")),
-            })
+            let url = media(item["url"].as_str()?, true)?;
+            if lifetime(url, now) == Some(0) {
+                return None;
+            }
+            listed_video(item, url, item["vcodec"].as_str()?, true)
         })
         .take(256)
         .collect()
@@ -448,10 +482,17 @@ async fn inventory(response: &Value, id: &str) -> Result<Inventory> {
                 .await
                 .unwrap_or(Err("TIMEOUT"))
         }
-    } else if live {
-        Err("NO_LIVE_MANIFEST")
     } else {
-        Err("NO_FORMAT")
+        let playlists = standalone_hls(listed, now);
+        if playlists.is_empty() {
+            Err(if live {
+                "NO_LIVE_MANIFEST"
+            } else {
+                "NO_FORMAT"
+            })
+        } else {
+            Ok(playlists)
+        }
     };
     let partial = matches!(variants, Err("TIMEOUT" | "NETWORK"));
     let mut formats = merge(direct, variants)?;
@@ -863,6 +904,37 @@ mod tests {
         assert_eq!(output["fps"], 60.0);
         assert_eq!(output["bitrate"], 54000000);
         assert_eq!(output["qualities"], json!(["Auto", "1440p"]));
+    }
+
+    #[tokio::test]
+    async fn standalone_hls_needs_fresh_muxed_media_and_preserves_quality() {
+        let base = json!({"protocol":"m3u8_native","vcodec":"vp9","acodec":"opus","fps":59.94,"height":2160,"url":"https://v.googlevideo.com/v.m3u8"});
+        let mut response = json!({"id":"abcdefghijk","availability":"public","formats":[base]});
+        for live in [false, true] {
+            response["is_live"] = json!(live);
+            let entry = inventory(&response, "abcdefghijk").await.unwrap();
+            let selected = select(&entry.formats, 2160, "resolve").unwrap();
+            assert_eq!(selected["source"], "rust-hls");
+            assert_eq!(selected["streamUrl"], base["url"]);
+            assert_eq!(selected["quality"], "2160p");
+            assert_eq!(selected["fps"], 59.94);
+        }
+        response["is_live"] = json!(false);
+        for (key, value) in [
+            ("acodec", json!("none")),
+            ("vcodec", Value::Null),
+            ("has_drm", json!(true)),
+            ("url", json!("https://localhost/video.m3u8")),
+            ("url", json!("https://v.googlevideo.com/v.m3u8?expire=1")),
+            ("manifest_url", json!("https://localhost/master.m3u8")),
+        ] {
+            response["formats"][0] = base.clone();
+            response["formats"][0][key] = value;
+            assert_eq!(
+                inventory(&response, "abcdefghijk").await.err(),
+                Some("NO_FORMAT")
+            );
+        }
     }
 
     #[tokio::test]

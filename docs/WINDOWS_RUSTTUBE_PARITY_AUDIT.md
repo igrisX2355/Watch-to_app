@@ -2,6 +2,19 @@
 
 Baseline: Watchto `a731d57` (Windows run 12), RustTube MIT `d9841c4f97218d54dbd1440ff38376faf59a54f1`, framework `1b44d71`. Locations below refer to those revisions. Android is outside the change set.
 
+## RustTube v1.4.2 comparison after run 15 — December 28, 2026
+
+Compared `18163c93e80187c0eb9259b07671d8e47724db2b` with the original pin. `src/api/streams.rs:1329` (`ytdlp_inventory`) is unchanged from `d9841c4:1296`. This is the signed-out helper path, not RustTube's full Auto dispatcher or account handling. The upstream default is still Auto (`src/store.rs:290`).
+
+Ran the isolated upstream parser and Watchto against the same five inputs. Both accepted public direct tracks and rejected verification-only metadata and removed videos. Two mismatches reproduced as failing Watchto tests before the fixes:
+
+- A subtitle-only 429 warning rejected a successful public video inventory. Ignore that specific warning only when public or unlisted video candidates exist. Verification, login and media rate limits remain terminal.
+- A muxed HLS playlist without `manifest_url` was lost. Accept a fresh, allowed HTTPS media playlist with audio and video when no master is given. Preserve FPS and quality; reject DRM, missing audio, expired URLs and invalid explicit masters.
+
+All five outcomes now agree on acceptance or rejection. Both parsers accepted the same real public inventory. The opt-in probe now logs helper status, public flag and format counts without signed URLs or response bodies. Run 15 did not log counts; neither mismatch proves the cause of its `VERIFICATION_REQUIRED` result.
+
+Termux: 32 native tests including libmpv, 38 framework tests and 128 Flutter tests passed; one optional visual capture skipped. Analyzer: 94 infos, no warnings or errors. Public `jNQXAC9IVRw` returned 24 entries and 12 video candidates. Direct Auto acquisition / A/V probe: 4578 / 1436 ms; forced HLS: 5357 / 1873 ms. Both were 240p15, not Windows GPU, live, standalone-playlist network or 60 fps qualification.
+
 ## Windows run 15 — December 28, 2026
 
 `52275221620`, executable source `8f98e4a`: **failed public playback qualification**. Windows compiled and bundled successfully. Native: 29 passed plus the separately executed controller/EDL test. Flutter package checks: 66 passed, two skipped. The separate public probe for `jNQXAC9IVRw` then failed at `lib/services/windows_playback.dart:79` with `VERIFICATION_REQUIRED` before relay preparation. The same clip played in Termux. This does not identify the reason for any particular PC's failure.
