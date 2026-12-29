@@ -1,0 +1,30 @@
+{
+  "baselines": {
+    "android": "230ef6b5dc5ac56c5f92a2b94d87c443353d6caf",
+    "windows": "0f6571cfa2800e6db9a098b28e5153fafdf0bcf7"
+  },
+  "design": [
+    "docs/SCOPE_LOCK.md", "docs/VOICE_SOUL_UPGRADE.md",
+    "tools/scope_guard.py", "tools/scope_policy.json", "tools/scope_guard_test.py",
+    ".github/workflows/scope.yml",
+    "lib/widgets/chat_panel.dart", "lib/soul_night/chat_atmosphere.dart",
+    "lib/soul_night/cinema.dart", "test/chat_design_test.dart"
+  ],
+  "voice": [
+    "lib/services/party_media.dart", "lib/services/voice_session.dart",
+    "android/app/src/main/kotlin/app/watchto/watchto/PartyMedia.kt",
+    "framework/media/src/managed.rs", "framework/media/src/voice_frames.rs",
+    "test/voice_session_test.dart"
+  ],
+  "reactions": [
+    "lib/state/app_state.dart", "test/reaction_delivery_test.dart"
+  ],
+  "regions": {
+    "lib/soul_night/cinema.dart": {
+      "design": [["class _SocialDock extends", "class _Timeline extends"]]
+    },
+    "lib/state/app_state.dart": {
+      "reactions": [["  void _toggleActor(", "  void sendMessage("], ["      case 'reaction':", "      case 'playback':"]]
+    }
+  }
+}

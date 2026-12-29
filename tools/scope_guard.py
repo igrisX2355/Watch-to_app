@@ -1,0 +1,75 @@
+import argparse
+import fnmatch
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+
+def git(*arguments):
+    return subprocess.check_output(['git', *arguments])
+
+
+def mask_regions(content, regions):
+    text = content.decode('utf-8')
+    for begin, end in regions:
+        if text.count(begin) != 1 or text.count(end) != 1:
+            raise ValueError('Missing or ambiguous approved region')
+        start = text.index(begin)
+        stop = text.index(end, start)
+        text = text[:start] + begin + '\n<approved-region>\n' + text[stop:]
+    return text
+
+
+def validate(filename, before, after, policy, phase):
+    permissions = policy['design'] + (policy['voice'] if phase in ('voice', 'all') else [])
+    permissions += policy['reactions'] if phase in ('reactions', 'all') else []
+    if not any(fnmatch.fnmatchcase(filename, pattern) for pattern in permissions):
+        return 'File is outside the approved scope'
+    regions = policy.get('regions', {}).get(filename)
+    if regions is not None:
+        active = regions.get('design', [])
+        if phase in ('reactions', 'all'):
+            active += regions.get('reactions', [])
+        if phase in ('voice', 'all'):
+            active += regions.get('voice', [])
+        try:
+            if mask_regions(before, active) != mask_regions(after, active):
+                return 'A protected declaration changed'
+        except (UnicodeDecodeError, ValueError) as error:
+            return str(error)
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--platform', choices=['android', 'windows'], required=True)
+    parser.add_argument('--phase', choices=['design', 'voice', 'reactions', 'all'], default='design')
+    parser.add_argument('--policy-ref')
+    arguments = parser.parse_args()
+    policy_path = 'tools/scope_policy.json'
+    policy = json.loads(git('show', f'{arguments.policy_ref}:{policy_path}') if arguments.policy_ref else Path(policy_path).read_bytes())
+    baseline = policy['baselines'][arguments.platform]
+    subprocess.run(['git', 'merge-base', '--is-ancestor', baseline, 'HEAD'], check=True)
+    changed = set(git('diff', '--name-only', '-z', baseline).decode().split('\0'))
+    changed.update(git('ls-files', '--others', '--exclude-standard', '-z').decode().split('\0'))
+    failed = []
+    for filename in sorted(changed - {''}):
+        original = subprocess.run(['git', 'show', f'{baseline}:{filename}'], capture_output=True)
+        current = Path(filename)
+        if current.is_symlink():
+            failed.append((filename, 'Symlinks are not allowed'))
+            continue
+        error = validate(filename, original.stdout, current.read_bytes() if current.is_file() else b'', policy, arguments.phase)
+        if error:
+            failed.append((filename, error))
+    for filename, error in failed:
+        print(f'BLOCKED: {filename}: {error}', file=sys.stderr)
+    if failed:
+        return 1
+    print(f'Scope verified: {arguments.platform}, {arguments.phase}, baseline {baseline[:7]}, {len(changed - {""})} files')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
