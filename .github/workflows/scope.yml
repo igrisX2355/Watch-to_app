@@ -1,0 +1,34 @@
+name: Playback scope protection
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['improve/android-soul-voice', 'improve/windows-soul-voice']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check against immutable scope policy
+        env:
+          TRUSTED_POLICY: ffe22ac4e5facee69a313098148cfedd3889f566
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        shell: bash
+        run: |
+          case "$SOURCE_BRANCH" in
+            improve/android-soul-voice) platform=android ;;
+            improve/windows-soul-voice) platform=windows ;;
+            *) echo 'This check is restricted to the two approved upgrade branches'; exit 0 ;;
+          esac
+          git cat-file -e "$TRUSTED_POLICY^{commit}" || git fetch origin "$TRUSTED_POLICY"
+          git show "$TRUSTED_POLICY:tools/scope_guard.py" > "$RUNNER_TEMP/scope_guard.py"
+          python "$RUNNER_TEMP/scope_guard.py" --platform "$platform" --phase all --policy-ref "$TRUSTED_POLICY"
+          python tools/scope_guard_test.py

@@ -21,6 +21,9 @@
 
 ## Evidence and progress
 
+- Scope setup complete. Design implementation timebox started at
+  `2026-12-29T09:50:00Z`; feature additions stop by `10:20:00Z`.
+
 - Previous Android checkpoint: 101 tests passed, plus legacy framework integration
   and 33 room screenshot comparisons. Android CI #16 succeeded.
 - Hardware microphones, Bluetooth and Windows rendering cannot be certified in

@@ -28,7 +28,7 @@ def validate(filename, before, after, policy, phase):
         return 'File is outside the approved scope'
     regions = policy.get('regions', {}).get(filename)
     if regions is not None:
-        active = regions.get('design', [])
+        active = list(regions.get('design', []))
         if phase in ('reactions', 'all'):
             active += regions.get('reactions', [])
         if phase in ('voice', 'all'):
