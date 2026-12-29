@@ -1080,6 +1080,11 @@ class AppState extends ChangeNotifier {
       case 'reaction':
         if (data is! Map) return;
         final actor = data['identity_id'];
+        final command = data['command_id'];
+        if (actor is String && command is String) {
+          if (!_recentReactions.add((room.id, actor, command))) return;
+          if (_recentReactions.length > 512) _recentReactions.remove(_recentReactions.first);
+        }
         final emoji = data['emoji'];
         final target = data['message_id'];
         if (target == null && emoji is String && actor != _identity?.id) {
@@ -1095,8 +1100,12 @@ class AppState extends ChangeNotifier {
           return;
         final index = room.messages.indexWhere((item) => item.id == target);
         if (index < 0 || room.messages[index].isSystem) return;
-        if (data['active'] == (room.messages[index].reactions[emoji]?.contains(actor) ?? false)) return;
-        _toggleActor(room.messages[index], emoji, actor);
+        if (data.containsKey('active')) {
+          if (data['active'] is! bool) return;
+          if (!_setActor(room.messages[index], emoji, actor, data['active'] as bool)) return;
+        } else {
+          _toggleActor(room.messages[index], emoji, actor);
+        }
         notifyListeners();
         if(room.messages[index].reactions[emoji]?.contains(actor)==true) _express(room,actor,emoji);
         break;
@@ -1396,11 +1405,19 @@ class AppState extends ChangeNotifier {
   }
 
   void _toggleActor(ChatMessage message, String emoji, String author) {
-    final users = message.reactions.putIfAbsent(emoji, () => <String>{});
-    if (!users.add(author)) users.remove(author);
-    if (users.isEmpty) message.reactions.remove(emoji);
+    _setActor(message, emoji, author, message.reactions[emoji]?.contains(author) != true);
   }
 
+  bool _setActor(ChatMessage message, String emoji, String author, bool active) {
+    final users = message.reactions.putIfAbsent(emoji, () => <String>{});
+    final changed = active ? users.add(author) : users.remove(author);
+    if (users.isEmpty) message.reactions.remove(emoji);
+    return changed;
+  }
+
+  final _pendingReactions = <(Room, String, String), ({bool confirmed, bool desired, int revision})>{};
+  final _reactionSends = <(Room, String, String), Future<void>>{};
+  final _recentReactions = <(String, String, String)>{};
   Timer? _reactionNotice;
   bool reactionFailed = false;
 
@@ -1408,32 +1425,98 @@ class AppState extends ChangeNotifier {
     final room = _activeRoom;
     if (room == null || message.isSystem || !room.messages.contains(message))
       return;
-    final author = self?.id ?? 'you';
-    _toggleActor(message, emoji, author);
-    final added = message.reactions[emoji]?.contains(author)==true;
-    notifyListeners();
-    try {
-      if (_client.configured) {
-        await _client.react(
-          room.id,
-          messageId: message.id,
-          emoji: emoji,
-          active: added,
-        );
-      }
-      if(added && message.reactions[emoji]?.contains(author)==true) _express(room,author,emoji);
-    } catch (_) {
-      if (_activeRoom != room) return;
-      final index = room.messages.indexWhere((item) => item.id == message.id);
-      if (index < 0) return;
-      _toggleActor(room.messages[index], emoji, author);
-      reactionFailed = true;
-      _reactionNotice?.cancel();
-      _reactionNotice = Timer(const Duration(seconds: 3), () {
-        reactionFailed = false;
-        notifyListeners();
-      });
+    if (emoji == '❤') emoji = '❤️';
+    final author = _identity?.id ?? self?.id ?? 'you';
+    if (!remote) {
+      _toggleActor(message, emoji, author);
       notifyListeners();
+      if (message.reactions[emoji]?.contains(author) == true) _express(room, author, emoji);
+      return;
+    }
+    final messageId = message.id.startsWith('pending-') ? message.id.substring(8) : message.id;
+    final key = (room, messageId, emoji);
+    final previous = _pendingReactions[key];
+    final confirmed = previous?.confirmed ?? message.reactions[emoji]?.contains(author) == true;
+    final desired = !(previous?.desired ?? confirmed);
+    _pendingReactions[key] = (confirmed: confirmed, desired: desired, revision: (previous?.revision ?? 0) + 1);
+    _setActor(message, emoji, author, desired);
+    reactionFailed = false;
+    _reactionNotice?.cancel();
+    notifyListeners();
+    await (_reactionSends[key] ??= _sendReaction(room, key, author));
+  }
+
+  Future<ChatMessage?> _confirmedReactionMessage(Room room, String messageId, bool Function() wanted) async {
+    for (var attempt = 0; attempt < 100 && wanted(); attempt++) {
+      for (final message in room.messages) {
+        if (message.id == messageId) return message;
+      }
+      if (!room.messages.any((message) => message.id == 'pending-$messageId')) return null;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return null;
+  }
+
+  void _reactionFailure() {
+    reactionFailed = true;
+    _reactionNotice?.cancel();
+    _reactionNotice = Timer(const Duration(seconds: 3), () {
+      if (_disposed) return;
+      reactionFailed = false;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  Future<void> _sendReaction(Room room, (Room, String, String) key, String author) async {
+    final (_, messageId, emoji) = key;
+    bool current() => !_disposed && _activeRoom == room && _pendingReactions.containsKey(key);
+    try {
+      while (current()) {
+        var intent = _pendingReactions[key]!;
+        if (intent.desired == intent.confirmed) break;
+        ChatMessage? target;
+        for (final message in room.messages) {
+          if (message.id == messageId) target = message;
+        }
+        target ??= await _confirmedReactionMessage(room, messageId, () => current() &&
+            _pendingReactions[key]!.desired != _pendingReactions[key]!.confirmed);
+        if (!current()) return;
+        if (target == null) {
+          for (final pending in room.messages.where((message) => message.id == 'pending-$messageId')) {
+            final latest = _pendingReactions[key]!;
+            _setActor(pending, emoji, author, latest.confirmed);
+            if (latest.desired != latest.confirmed) _reactionFailure();
+          }
+          return;
+        }
+        intent = _pendingReactions[key]!;
+        if (intent.desired == intent.confirmed) break;
+        final active = intent.desired;
+        if (_setActor(target, emoji, author, active)) notifyListeners();
+        try {
+          await _client.react(room.id, messageId: messageId, emoji: emoji, active: active);
+        } catch (_) {
+          if (!current()) return;
+          final latest = _pendingReactions[key]!;
+          if (latest.revision != intent.revision) continue;
+          final currentMessage = room.messages.where((message) => message.id == messageId).firstOrNull;
+          if (currentMessage != null) _setActor(currentMessage, emoji, author, latest.confirmed);
+          _reactionFailure();
+          return;
+        }
+        if (!current()) return;
+        final latest = _pendingReactions[key]!;
+        _pendingReactions[key] = (confirmed: active, desired: latest.desired, revision: latest.revision);
+        final currentMessage = room.messages.where((message) => message.id == messageId).firstOrNull;
+        if (currentMessage == null) return;
+        _setActor(currentMessage, emoji, author, latest.desired);
+        if (active && latest.desired && !intent.confirmed) _express(room, author, emoji);
+        notifyListeners();
+      }
+    } finally {
+      _pendingReactions.remove(key);
+      _reactionSends.remove(key);
     }
   }
 
