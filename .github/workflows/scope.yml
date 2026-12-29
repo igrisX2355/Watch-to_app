@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Check against immutable scope policy
         env:
-          TRUSTED_POLICY: a69552bcc6e36e26ac22df59de6e7be9e726a885
+          TRUSTED_POLICY: 7f637d5613e73559a1bda3ca76c6c4c1d428d5ef
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
         shell: bash
         run: |
