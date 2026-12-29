@@ -32,6 +32,7 @@ class PartyMedia {
   int _voiceEpoch=0,_videoEpoch=0;
   bool _wanted=false,_speaking=false,_connecting=false;
   Future<void>? _voiceJoin;
+  Future<bool>? _micPermission;
   Future<void> _voiceUpdates = Future.value();
   bool _openingMic = false;
   int _micRequest = 0;
@@ -234,6 +235,17 @@ class PartyMedia {
     if(!_wanted){speaker=true;await joinVoice();return;}
     speaker=!speaker;_controls();changed();
   }
+  Future<bool> _requestMicrophone() {
+    final pending = _micPermission;
+    if (pending != null) return pending;
+    late final Future<bool> permission;
+    permission = channel.invokeMethod<bool>('mic', true)
+        .then((allowed) => allowed == true).whenComplete(() {
+      if (identical(_micPermission, permission)) _micPermission = null;
+    });
+    _micPermission = permission;
+    return permission;
+  }
   Future<void> toggleMic() async {
     final id=room;if(id==null)return;
     if(mic || _openingMic){mute();return;}
@@ -243,7 +255,7 @@ class PartyMedia {
     try{
       if(!_wanted || _connecting)await joinVoice();
       if(!current())return;
-      if(_androidCapture && await channel.invokeMethod<bool>('mic',true)!=true)throw StateError('Permission denied');
+      if(_androidCapture && !await _requestMicrophone())throw StateError('Permission denied');
       if(!current()){
         if(_androidCapture && !mic && !_openingMic)await channel.invokeMethod('mic',false);
         return;
