@@ -1,6 +1,8 @@
 import argparse
+import difflib
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +28,13 @@ def validate(filename, before, after, policy, phase):
     permissions += policy['reactions'] if phase in ('reactions', 'all') else []
     if not any(fnmatch.fnmatchcase(filename, pattern) for pattern in permissions):
         return 'File is outside the approved scope'
+    if filename in ['lib/widgets/chat_panel.dart', 'lib/soul_night/cinema.dart',
+                    'lib/soul_night/chat_atmosphere.dart']:
+        added = '\n'.join(line[1:] for line in difflib.unified_diff(
+            before.decode().splitlines(), after.decode().splitlines())
+            if line.startswith('+') and not line.startswith('+++'))
+        if re.search(r'\.(togglePlayback|seekTo|changeVideo|setQuality|setPlaybackRate|reportPlayback|commandPlayback|reportPosition|reportBuffer|resolve)\s*\(|\.(playing|positionMs|positionSec|rate|quality)\s*=(?!=)|media_kit|media3_surface|stream_resolver', added):
+            return 'Presentation changes cannot control or replace playback'
     regions = policy.get('regions', {}).get(filename)
     if regions is not None:
         active = list(regions.get('design', []))
