@@ -183,7 +183,8 @@ class _SocialDock extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: colors.borderHairline),
+            border: Border.all(color: colors.borderStrong),
+            gradient: colors.sheen(colors.glassThin),
           ),
           child: ChatLight(
             room: room,
@@ -253,39 +254,15 @@ class _SocialDock extends StatelessWidget {
                           Expanded(
                             child: Semantics(
                               selected: tab == index,
-                              child: InkWell(
+                              child: _DockTab(
+                                label: index == 0 && room.unread > 0 && tab != 0
+                                    ? 'Chat · ${room.unread}' : label,
+                                icon: const [Icons.chat_bubble_outline_rounded,
+                                  Icons.people_outline_rounded,
+                                  Icons.graphic_eq_rounded,
+                                  Icons.playlist_play_rounded][index],
+                                selected: index == tab,
                                 onTap: () => select(index),
-                                child: AnimatedContainer(
-                                  duration: context.motion(WtMotion.panel),
-                                  height: 48,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    border: Border(
-                                      bottom: BorderSide(
-                                        width: 2,
-                                        color: index == tab
-                                            ? colors.signalInfo
-                                            : colors.borderHairline,
-                                      ),
-                                    ),
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                  ),
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      index == 0 && room.unread > 0 && tab != 0
-                                          ? 'Chat · ${room.unread}'
-                                          : label,
-                                      style: context.type.label.copyWith(
-                                        color: index == tab
-                                            ? colors.signalInfo
-                                            : colors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
                               ),
                             ),
                           ),
@@ -305,6 +282,68 @@ class _SocialDock extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _DockTab extends StatefulWidget {
+  const _DockTab({required this.label, required this.icon,
+    required this.selected, required this.onTap});
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+  @override
+  State<_DockTab> createState() => _DockTabState();
+}
+
+class _DockTabState extends State<_DockTab> {
+  bool _pressed = false;
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.palette;
+    final accent = widget.selected ? colors.accentStrong : colors.textSecondary;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
+      child: AnimatedScale(
+        scale: _pressed ? .95 : 1,
+        duration: context.motion(const Duration(milliseconds: 120)),
+        child: AnimatedContainer(
+          duration: context.motion(const Duration(milliseconds: 180)),
+          height: 40,
+          decoration: BoxDecoration(
+            color: widget.selected ? colors.accentSoft
+                : _hovered ? colors.glassThin : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: widget.selected
+                ? colors.accentBase.withValues(alpha: .4) : Colors.transparent),
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: widget.onTap,
+              onHighlightChanged: (value) => setState(() => _pressed = value),
+              onHover: (value) => setState(() => _hovered = value),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(widget.icon, color: accent, size: 16),
+                    const SizedBox(width: 5),
+                    Flexible(child: FittedBox(fit: BoxFit.scaleDown,
+                      child: Text(widget.label,
+                        style: context.type.label.copyWith(color: accent)))),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

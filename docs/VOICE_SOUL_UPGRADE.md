@@ -28,3 +28,33 @@
   and 33 room screenshot comparisons. Android CI #16 succeeded.
 - Hardware microphones, Bluetooth and Windows rendering cannot be certified in
   Termux without real endpoints. Never report these checks as passed by unit tests.
+
+### Soul presentation checkpoint
+
+- Added vector edge stars, restrained violet/cyan lighting and readable glass
+  bubbles to Soul chat; shared the existing ambient clock instead of introducing
+  another permanent animation controller. Decoration ignores input and semantics.
+- Room social tabs now have selection, press, hover and focus feedback. Player,
+  timeline, action callbacks and classic styling remain outside this change.
+- Composer blur is bounded to its own surface and disabled for reduced motion;
+  message arrival and reaction counts use short, reduced-motion-aware feedback.
+- Design features completed inside the timebox; validation is recorded separately.
+- Android: 13 focused design/Soul tests passed; complete suite 104 passed, 3 skipped.
+  Full suite used the existing newer local framework executable. Analyzer reported
+  only 4 material-import deprecation infos, no warnings/errors in changed files.
+- Reviewed narrow chat and 1440px desktop screenshots under `build/soul-after.NmEW4h`.
+  Screenshots are local evidence, not shipping assets or performance measurements.
+
+### Voice investigation (not yet hardware-verified)
+
+- Listener grants are intentionally not publisher grants. The server enables
+  publishing only after the authenticated member unmutes; never bypass this rule.
+- App joins currently return immediately when another join is pending. A microphone
+  request can therefore race a listener-only grant and be muted by its completion.
+  Add a deterministic delayed-grant regression before changing this lifecycle.
+- Exact installed moq-net 0.22.6 source confirms `track.write_frame` creates one
+  finished group per frame. Reading one frame per group is not, by itself, evidence
+  of a current delivery bug. Do not claim that speculative diagnosis as a fix.
+- Android capture assumes every read returns a complete 960-sample packet and
+  output discards partial writes. Check framing, cancellation and native lifecycle
+  independently from grant handling. No player audio-focus changes are approved.
