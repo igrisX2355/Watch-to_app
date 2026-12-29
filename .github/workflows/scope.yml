@@ -1,7 +1,7 @@
 name: Playback scope protection
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'improve/android-soul-voice', 'improve/windows-soul-voice']
   push:
     branches: ['improve/android-soul-voice', 'improve/windows-soul-voice']
   workflow_dispatch:
@@ -20,7 +20,7 @@ jobs:
       - name: Check against immutable scope policy
         env:
           TRUSTED_POLICY: 7f637d5613e73559a1bda3ca76c6c4c1d428d5ef
-          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          SOURCE_BRANCH: ${{ github.base_ref != 'main' && github.base_ref || github.head_ref || github.ref_name }}
         shell: bash
         run: |
           case "$SOURCE_BRANCH" in
