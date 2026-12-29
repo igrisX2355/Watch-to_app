@@ -208,4 +208,36 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(media.mic, isFalse);
   });
+
+  testWidgets('off-on during permission shares the pending native request', (tester) async {
+    setup();
+    await media.joinVoice();
+    final permission = Completer<Object?>();
+    handler = (call) async => call.method == 'mic' && call.arguments == true
+        ? await permission.future : true;
+    final first = media.toggleMic();
+    await tester.pump();
+    await media.toggleMic();
+    final latest = media.toggleMic();
+    await tester.pump();
+    expect(native.where((call) => call.method == 'mic' && call.arguments == true), hasLength(1));
+    permission.complete(true);
+    await tester.pump();
+    await Future.wait([first, latest]);
+    expect(media.mic, isTrue);
+    expect(api.muted, isFalse);
+  });
+
+  testWidgets('late grant from stopped join cannot replace a newer voice session', (tester) async {
+    setup();
+    final stale = Completer<Map<String, dynamic>>();
+    api.grant = (number) async => number == 1 ? await stale.future
+        : {'transport': 'moq', 'publisher': false, 'ticket': 'new'};
+    final first = media.joinVoice();
+    media.stopVoice();
+    await media.joinVoice();
+    stale.complete({'transport': 'moq', 'publisher': false, 'ticket': 'old'});
+    await first;
+    expect(commands.where((entry) => entry.$1 == 'voice').map((entry) => entry.$2['ticket']), ['new']);
+  });
 }
