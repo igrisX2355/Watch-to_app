@@ -58,3 +58,20 @@
 - Android capture assumes every read returns a complete 960-sample packet and
   output discards partial writes. Check framing, cancellation and native lifecycle
   independently from grant handling. No player audio-focus changes are approved.
+
+### Voice lifecycle implementation
+
+- Delayed-grant regression reproduced the premature unmute; cancellation regression
+  reproduced the microphone being enabled after mute. Both now pass with shared
+  join completion, request cancellation and ordered server voice-state updates.
+- A publisher grant is still required before enabling Rust microphone controls.
+  Native command rejection now fails immediately instead of waiting for polling.
+- Eleven app-level voice tests pass, including listener-to-publisher upgrade,
+  permission denial/late approval, simultaneous joins, cancellation during unmute,
+  speaker-only mode, independent Windows controls, transient telemetry failure and
+  actual authorization failure. These use injected commands, not microphone hardware.
+- Android's exact 960-sample contract now accumulates partial reads and completes
+  partial writes; lifecycle cleanup no longer retains a failed output track.
+  Four standalone Kotlin/JUnit framing tests pass using cached compiler/SDK files;
+  `sh tools/test_voice_frames.sh` compiles no APK and changes no dependency locks.
+- Playback decoding, focus, buffering and source/native video libraries are unchanged.

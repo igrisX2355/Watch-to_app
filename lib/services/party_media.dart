@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'framework_client.dart';
 
 class PartyMedia {
-  PartyMedia(this.api,this.changed);
+  PartyMedia(this.api,this.changed,{this.nativeCommand, bool? androidCapture})
+      : _androidCapture = androidCapture ?? Platform.isAndroid;
+  final Map<String,dynamic> Function(String, Map<String,dynamic>)? nativeCommand;
+  final bool _androidCapture;
   final FrameworkClient api;
   final VoidCallback changed;
   static const channel=MethodChannel('watchto/media');
@@ -28,6 +31,10 @@ class PartyMedia {
   Map<String,double> levels={};
   int _voiceEpoch=0,_videoEpoch=0;
   bool _wanted=false,_speaking=false,_connecting=false;
+  Future<void>? _voiceJoin;
+  Future<void> _voiceUpdates = Future.value();
+  bool _openingMic = false;
+  int _micRequest = 0;
   static const _quietTicks = 3;
   int _silence = _quietTicks, _peerSilence = _quietTicks, _ticks = 0;
   bool get duckVideo =>
@@ -52,6 +59,9 @@ class PartyMedia {
   List<int> _size=[1920,1080];
 
   Map<String,dynamic> _call(String action,[Map<String,dynamic> fields=const {}]){
+    if (nativeCommand != null) {
+      return nativeCommand!(action, fields);
+    }
     final text=jsonEncode({'action':action,...fields}).toNativeUtf8();
     try{
       final result=_command(text);
@@ -98,7 +108,7 @@ class PartyMedia {
             _speaking = speaking;
             final epoch = _voiceEpoch;
             unawaited(
-              api.voice(id, !mic, speaking).catchError((failure) {
+              _signalVoice(id, !mic, speaking).catchError((failure) {
                 if (epoch == _voiceEpoch &&
                     failure is ApiException &&
                     [401, 403, 404].contains(failure.status)) {
@@ -176,7 +186,25 @@ class PartyMedia {
       }
     });
   }
-  Future<void> joinVoice() async {
+  Future<void> _signalVoice(String id, bool muted, bool speaking) {
+    final update = _voiceUpdates.then((_) async {
+      if (speaking && (room != id || !mic)) return;
+      await api.voice(id, muted, speaking);
+    });
+    _voiceUpdates = update.catchError((_) {});
+    return update;
+  }
+  Future<void> joinVoice() {
+    final pending = _voiceJoin;
+    if (pending != null) return pending;
+    late final Future<void> joining;
+    joining = _joinVoice().whenComplete(() {
+      if (identical(_voiceJoin, joining)) _voiceJoin = null;
+    });
+    _voiceJoin = joining;
+    return joining;
+  }
+  Future<void> _joinVoice() async {
     final id=room;if(id==null || _connecting)return;
     final epoch=++_voiceEpoch;
     _ticks = 0;
@@ -191,9 +219,10 @@ class PartyMedia {
       _managedVoice=relay['transport']=='moq';
       _canPublish=relay['publisher']==true;
       if(_managedVoice && !_canPublish && mic)mute();
-      _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'room':id,'user':api.userId,'input':input,'output':output});
+      final result = _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'room':id,'user':api.userId,'input':input,'output':output});
+      if (result['ok'] == false) throw StateError('Voice engine rejected session');
       if(_managedVoice)_scheduleVoiceRenewal(id,epoch);
-      if(Platform.isAndroid)await channel.invokeMethod('speaker');
+      if(_androidCapture)await channel.invokeMethod('speaker');
       if(epoch!=_voiceEpoch)return;
       _controls();_poll();
     }catch(_){if(epoch==_voiceEpoch){stopVoice();error='Voice unavailable. Check relay configuration and network.';}}
@@ -207,39 +236,48 @@ class PartyMedia {
   }
   Future<void> toggleMic() async {
     final id=room;if(id==null)return;
-    if(mic){mute();return;}
-    if(!_wanted)await joinVoice();
-    if(!_wanted || room!=id)return;
-    final epoch=_voiceEpoch;
+    if(mic || _openingMic){mute();return;}
+    final request = ++_micRequest;
+    _openingMic = true;
+    bool current() => request == _micRequest && _wanted && room == id;
     try{
-      if(Platform.isAndroid && await channel.invokeMethod<bool>('mic',true)!=true)throw StateError('Permission denied');
-      if(epoch!=_voiceEpoch){if(Platform.isAndroid)await channel.invokeMethod('mic',false);return;}
-      await api.voice(id,false,false);
-      if(epoch!=_voiceEpoch)return;
+      if(!_wanted || _connecting)await joinVoice();
+      if(!current())return;
+      if(_androidCapture && await channel.invokeMethod<bool>('mic',true)!=true)throw StateError('Permission denied');
+      if(!current()){
+        if(_androidCapture && !mic && !_openingMic)await channel.invokeMethod('mic',false);
+        return;
+      }
+      await _signalVoice(id,false,false);
+      if(!current())return;
       if(_managedVoice && !_canPublish){
         await joinVoice();
-        if(room!=id || !_wanted || !_canPublish){mute();return;}
+        if(!current())return;
+        if(!_canPublish){mute();return;}
       }
       mic=true;error=null;_controls();changed();
-    }catch(_){mute();error='Microphone unavailable or muted by leader.';changed();}
+    }catch(_){if(current()){mute();error='Microphone unavailable or muted by leader.';changed();}}
+    finally{if(request==_micRequest)_openingMic=false;}
   }
   void mute(){
+    _micRequest++;_openingMic=false;
     _silence = _quietTicks;
     mic=false;_speaking=false;
-    if(_wanted){_controls();if(Platform.isAndroid)unawaited(channel.invokeMethod('mic',false));}
-    if(room!=null && _wanted)unawaited(api.voice(room!,true,false).catchError((_){}));
+    if(_wanted){_controls();if(_androidCapture)channel.invokeMethod<bool>('mic',false).ignore();}
+    if(room!=null && _wanted)unawaited(_signalVoice(room!,true,false).catchError((_){}));
     changed();
   }
   void stopVoice(){
     if(!_wanted)return;
+    _micRequest++;_openingMic=false;_voiceJoin=null;
     _silence = _peerSilence = _quietTicks;
     _timer?.cancel();_timer=null;
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
     _retries = 0;
     _voiceEpoch++;_connecting=false;mic=false;_speaking=false;connected=false;_wanted=false;levels={};status='Voice off';
     try{_call('stopVoice');}catch(_){}
-    if(Platform.isAndroid)unawaited(channel.invokeMethod<void>('stopVoice').catchError((_ ){}));
-    if(room!=null)unawaited(api.voice(room!,true,false).catchError((_ ){}));
+    if(_androidCapture)unawaited(channel.invokeMethod<void>('stopVoice').catchError((_ ){}));
+    if(room!=null)unawaited(_signalVoice(room!,true,false).catchError((_ ){}));
     changed();
   }
   Future<void> video(bool publish)async{
