@@ -10,6 +10,7 @@ import 'reaction_picker.dart';
 import '../soul_night/appearance.dart';
 import '../soul_night/celebrations.dart';
 import '../soul_night/souls.dart';
+import '../soul_night/chat_atmosphere.dart';
 
 export 'reaction_picker.dart' show showReactions;
 
@@ -146,7 +147,7 @@ class _ChatPanelState extends State<ChatPanel> {
       );
     }
 
-    return Column(
+    final conversation = Column(
       children: [
         if (!widget.embedded)
           Padding(
@@ -311,6 +312,7 @@ class _ChatPanelState extends State<ChatPanel> {
                     ),
                     child: GlassSurface(
                       tier: GlassTier.liquid,
+                      blur: night && !context.soulStill ? 6 : 0,
                       radius: BorderRadius.circular(Radii.composer),
                       shadow: WtElevation.e1(p.isDark),
                       child: TextField(
@@ -354,6 +356,7 @@ class _ChatPanelState extends State<ChatPanel> {
         ),
       ],
     );
+    return night ? SoulChatBackdrop(child: conversation) : conversation;
   }
 }
 
@@ -711,12 +714,13 @@ class _MessageRow extends StatelessWidget {
     if (!latest || context.reduceMotion) return row;
     return TweenAnimationBuilder<double>(
       key: ValueKey(message.id),
-      duration: WtMotion.arrival,
+      duration: context.soulNight
+          ? const Duration(milliseconds: 220) : WtMotion.arrival,
       tween: Tween(begin: arriving ? 0 : 1, end: 1),
       curve: WtMotion.standard,
       child: row,
       builder: (context, progress, child) => Transform.translate(
-        offset: Offset(0, (1 - progress) * 4),
+        offset: Offset(0, (1 - progress) * (context.soulNight ? 10 : 4)),
         child: Opacity(opacity: .7 + .3 * progress, child: child),
       ),
     );
@@ -734,22 +738,33 @@ class _MessageText extends StatelessWidget {
       message.text,
       style: context.soulNight
           ? context.type.body.copyWith(
+              height: 1.48,
+              letterSpacing: .1,
               fontFamilyFallback: const ['NotoColorEmoji', 'Segoe UI Emoji'],
             )
           : context.type.body,
     );
-    if (!message.isOwn) return body;
+    final night = context.soulNight;
+    if (!message.isOwn && !night) return body;
+    final mine = message.isOwn;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: EdgeInsets.symmetric(horizontal: night ? 14 : 12, vertical: night ? 10 : 8),
       decoration: BoxDecoration(
-        gradient: palette.sheen(palette.accentSoft),
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(18),
-          topRight: Radius.circular(18),
-          bottomLeft: Radius.circular(18),
-          bottomRight: Radius.circular(7),
+        gradient: palette.sheen(mine ? palette.accentSoft : palette.glassThin),
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(night && !mine ? 6 : 18),
+          topRight: const Radius.circular(18),
+          bottomLeft: const Radius.circular(18),
+          bottomRight: Radius.circular(mine ? 7 : 18),
         ),
-        border: Border(top: BorderSide(color: palette.borderStrong)),
+        border: night ? Border.all(color: mine
+            ? palette.accentBase.withValues(alpha: .35)
+            : palette.borderHairline) : Border(top: BorderSide(color: palette.borderStrong)),
+        boxShadow: night && mine ? [BoxShadow(
+          color: palette.accentBase.withValues(alpha: .06),
+          blurRadius: 14,
+          offset: const Offset(0, 4),
+        )] : null,
       ),
       child: body,
     );
@@ -772,6 +787,13 @@ class _ReactionCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final label = Text(
+      '$count',
+      key: ValueKey(count),
+      style: context.type.count.copyWith(
+        color: selected ? palette.accentStrong : palette.textSecondary,
+      ),
+    );
     return MergeSemantics(
       child: Semantics(
         selected: selected,
@@ -819,14 +841,12 @@ class _ReactionCapsule extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Flexible(
-                child: Text(
-                  '$count',
-                  style: context.type.count.copyWith(
-                    color: selected
-                        ? palette.accentStrong
-                        : palette.textSecondary,
-                  ),
-                ),
+                child: context.soulNight
+                    ? AnimatedSwitcher(
+                        duration: context.motion(const Duration(milliseconds: 160)),
+                        child: label,
+                      )
+                    : label,
               ),
             ],
           ),
