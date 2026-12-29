@@ -20,6 +20,11 @@ class ScopeGuardTest(unittest.TestCase):
         for filename in ['lib/services/party_media.dart', 'lib/state/app_state.dart']:
             self.assertIsNotNone(validate(filename, b'old', b'new', self.policy, 'design'))
 
+    def test_allowed_chat_file_cannot_issue_player_commands(self):
+        for added in [b'app.togglePlayback();', b'room.playing = false;',
+                      b'import "stream_resolver.dart";']:
+            self.assertIsNotNone(validate('lib/widgets/chat_panel.dart', b'', added, self.policy, 'design'))
+
     def test_dock_edits_cannot_modify_player(self):
         before = b'player\nclass _SocialDock extends old\nclass _Timeline extends queue'
         after = before.replace(b'extends old', b'extends new')
