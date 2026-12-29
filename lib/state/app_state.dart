@@ -1105,8 +1105,8 @@ class AppState extends ChangeNotifier {
       case 'reaction':
         if (data is! Map) return;
         final command = data['command_id'];
-        if (command is String) {
-          if (!_recentReactions.add((data['identity_id'], command))) return;
+        if (command is String && data['identity_id'] is String) {
+          if (!_recentReactions.add((room.id, data['identity_id'] as String, command))) return;
           if (_recentReactions.length > 512) _recentReactions.remove(_recentReactions.first);
         }
         final actor = data['identity_id'];
@@ -1462,7 +1462,9 @@ class AppState extends ChangeNotifier {
   }
 
   final _pendingReactions = <(String, String), _ReactionIntent>{};
-  final _recentReactions = <(Object?, String)>{};
+  final _reactionVersions = <(String, String), int>{};
+  final _reactionRooms = <(String, String), Room>{};
+  final _recentReactions = <(String, String, String)>{};
 
   bool _setActor(ChatMessage message, String emoji, String author, bool active) {
     final users = message.reactions.putIfAbsent(emoji, () => <String>{});
@@ -1480,13 +1482,51 @@ class AppState extends ChangeNotifier {
       return;
     emoji = canonicalReaction(emoji);
     final author = _identity?.id ?? self?.id ?? 'you';
-    final key = (message.id, emoji);
+    if (!remote) {
+      final active = message.reactions[emoji]?.contains(author) != true;
+      _setActor(message, emoji, author, active);
+      notifyListeners();
+      if (active) _express(room, author, emoji);
+      return;
+    }
+    final messageId = message.id.startsWith('pending-') ? message.id.substring(8) : message.id;
+    final key = (messageId, emoji);
+    if (_reactionRooms[key] != room) {
+      _pendingReactions.remove(key);
+      _reactionVersions.remove(key);
+      _reactionRooms[key] = room;
+    }
     final intent = _pendingReactions.putIfAbsent(key,
         () => _ReactionIntent(message.reactions[emoji]?.contains(author) == true));
     intent.desired = !intent.desired;
+    _reactionVersions[key] = (_reactionVersions[key] ?? 0) + 1;
     _setActor(message, emoji, author, intent.desired);
+    reactionFailed = false;
+    _reactionNotice?.cancel();
     notifyListeners();
     await (intent.sending ??= _sendReaction(room, key, author, intent));
+  }
+
+  Future<ChatMessage?> _confirmedReactionMessage(Room room, String messageId, bool Function() wanted) async {
+    for (var attempt = 0; attempt < 100 && wanted(); attempt++) {
+      for (final message in room.messages) {
+        if (message.id == messageId) return message;
+      }
+      if (!room.messages.any((message) => message.id == 'pending-$messageId')) return null;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return null;
+  }
+
+  void _reactionFailure() {
+    reactionFailed = true;
+    _reactionNotice?.cancel();
+    _reactionNotice = Timer(const Duration(seconds: 3), () {
+      if (_disposed) return;
+      reactionFailed = false;
+      notifyListeners();
+    });
+    notifyListeners();
   }
 
   Future<void> _sendReaction(Room room, (String, String) key, String author, _ReactionIntent intent) async {
@@ -1494,26 +1534,49 @@ class AppState extends ChangeNotifier {
     bool current() => !_disposed && room == _activeRoom && _pendingReactions[key] == intent;
     try {
       while (current() && intent.desired != intent.confirmed) {
+        ChatMessage? target;
+        for (final message in room.messages) {
+          if (message.id == messageId) target = message;
+        }
+        target ??= await _confirmedReactionMessage(room, messageId, () => current() && intent.desired != intent.confirmed);
+        if (!current()) return;
+        if (target == null) {
+          for (final pending in room.messages.where((message) => message.id == 'pending-$messageId')) {
+            _setActor(pending, emoji, author, intent.confirmed);
+            if (intent.desired != intent.confirmed) _reactionFailure();
+          }
+          return;
+        }
+        if (intent.desired == intent.confirmed) break;
         final active = intent.desired;
-        if (remote) await _client.react(room.id, messageId: messageId, emoji: emoji, active: active);
+        final revision = _reactionVersions[key];
+        if (_setActor(target, emoji, author, active)) notifyListeners();
+        try {
+          await _client.react(room.id, messageId: messageId, emoji: emoji, active: active);
+        } catch (_) {
+          if (!current()) return;
+          if (_reactionVersions[key] != revision) continue;
+          final currentMessage = room.messages.where((message) => message.id == messageId).firstOrNull;
+          if (currentMessage != null) _setActor(currentMessage, emoji, author, intent.confirmed);
+          _reactionFailure();
+          return;
+        }
+        if (!current()) return;
+        final added = active && !intent.confirmed;
         intent.confirmed = active;
-        if (current() && active && intent.desired) _express(room, author, emoji);
-      }
-    } catch (_) {
-      if (!current()) return;
-      final index = room.messages.indexWhere((item) => item.id == messageId);
-      if (index < 0) return;
-      _setActor(room.messages[index], emoji, author, intent.confirmed);
-      reactionFailed = true;
-      _reactionNotice?.cancel();
-      _reactionNotice = Timer(const Duration(seconds: 3), () {
-        reactionFailed = false;
+        final currentMessage = room.messages.where((message) => message.id == messageId).firstOrNull;
+        if (currentMessage == null) return;
+        _setActor(currentMessage, emoji, author, intent.desired);
+        if (added && intent.desired) _express(room, author, emoji);
         notifyListeners();
-      });
-      notifyListeners();
-      if (_identity != null) unawaited(_loadChat(room));
+      }
     } finally {
-      if (current()) _pendingReactions.remove(key);
+      if (_pendingReactions[key] == intent ||
+          (!_pendingReactions.containsKey(key) && _reactionRooms[key] == room)) {
+        _pendingReactions.remove(key);
+        _reactionVersions.remove(key);
+        _reactionRooms.remove(key);
+      }
     }
   }
 
