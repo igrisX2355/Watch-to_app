@@ -13,12 +13,21 @@
   "voice": [
     "lib/services/party_media.dart", "lib/services/voice_session.dart",
     "android/app/src/main/kotlin/app/watchto/watchto/PartyMedia.kt",
+    "android/app/src/test/kotlin/app/watchto/watchto/VoiceFramesTest.kt",
+    "tools/test_voice_frames.sh",
     "framework/media/src/managed.rs", "framework/media/src/voice_frames.rs",
     "test/voice_session_test.dart"
   ],
   "reactions": [
     "lib/state/app_state.dart", "test/reaction_delivery_test.dart"
   ],
+  "platform_regions": {
+    "windows": {
+      "lib/state/app_state.dart": {
+        "reactions": [["  final _pendingReactions =", "  void sendMessage("], ["      case 'reaction':", "      case 'playback':"]]
+      }
+    }
+  },
   "regions": {
     "lib/soul_night/cinema.dart": {
       "design": [["class _SocialDock extends", "class _Timeline extends"]]

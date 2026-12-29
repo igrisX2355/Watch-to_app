@@ -21,3 +21,9 @@ from the proposed change. Require the `scope` check on upgrade branches where
 repository permissions support branch protection. This prevents accidental
 changes; it cannot prevent an administrator bypassing repository controls or
 guarantee runtime perfection.
+
+Voice-only test clarification: the allowlist includes the Kotlin audio-frame
+fixture and its standalone compiler runner. No native video/Gradle/dependency
+files are added. Windows reaction boundaries use its existing pending-intent
+declaration, not the older Android helper; both end before `sendMessage` and
+exclude all playback handling. Guard tests cover both platform boundaries.

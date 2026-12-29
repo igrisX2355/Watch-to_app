@@ -23,7 +23,7 @@ def mask_regions(content, regions):
     return text
 
 
-def validate(filename, before, after, policy, phase):
+def validate(filename, before, after, policy, phase, platform='android'):
     permissions = policy['design'] + (policy['voice'] if phase in ('voice', 'all') else [])
     permissions += policy['reactions'] if phase in ('reactions', 'all') else []
     if not any(fnmatch.fnmatchcase(filename, pattern) for pattern in permissions):
@@ -36,6 +36,7 @@ def validate(filename, before, after, policy, phase):
         if re.search(r'\.(togglePlayback|seekTo|changeVideo|setQuality|setPlaybackRate|reportPlayback|commandPlayback|reportPosition|reportBuffer|resolve)\s*\(|\.(playing|positionMs|positionSec|rate|quality)\s*=(?!=)|media_kit|media3_surface|stream_resolver', added):
             return 'Presentation changes cannot control or replace playback'
     regions = policy.get('regions', {}).get(filename)
+    regions = policy.get('platform_regions', {}).get(platform, {}).get(filename, regions)
     if regions is not None:
         active = list(regions.get('design', []))
         if phase in ('reactions', 'all'):
@@ -69,7 +70,7 @@ def main():
         if current.is_symlink():
             failed.append((filename, 'Symlinks are not allowed'))
             continue
-        error = validate(filename, original.stdout, current.read_bytes() if current.is_file() else b'', policy, arguments.phase)
+        error = validate(filename, original.stdout, current.read_bytes() if current.is_file() else b'', policy, arguments.phase, arguments.platform)
         if error:
             failed.append((filename, error))
     for filename, error in failed:
