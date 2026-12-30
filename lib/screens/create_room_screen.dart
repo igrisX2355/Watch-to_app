@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
 
 import '../theme/tokens.dart';
 import '../soul_night/appearance.dart';
@@ -121,14 +123,14 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           runSpacing: 8,
           children: [
-            WtButton(
+            LivingControl(enabled:!_parsing,child: WtButton(
               label: 'Detect video',
               icon: Icons.search_rounded,
               size: WtButtonSize.sm,
               variant: WtButtonVariant.secondary,
               loading: _parsing,
               onPressed: _parse,
-            ),
+            )),
             if (_error != null) ...[
               const SizedBox(width: Spacing.s3),
               Text(_error!, style: t.caption.copyWith(color: p.signalDanger)),
@@ -137,7 +139,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
         ),
         if (_video != null) ...[
           const SizedBox(height: Spacing.s4),
-          _detectedCard(context, _video!, p, t),
+          LivingCard(child: _detectedCard(context, _video!, p, t)),
         ],
       ]),
       const SizedBox(height: Spacing.s5),
@@ -182,7 +184,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: AmbientBackground(
+      body: AmbientBackground(living:true,
         child: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -244,11 +246,11 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
       ),
       child: Row(
         children: [
-          WtIconButton(
+          LivingControl(child: WtIconButton(
             icon: Icons.arrow_back_rounded,
             tooltip: 'Back',
             onPressed: () => Navigator.of(context).pop(),
-          ),
+          )),
           const SizedBox(width: Spacing.s3),
           Expanded(
             child: Text(title, style: t.h3, textAlign: TextAlign.center),
@@ -266,7 +268,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
     WtType t,
     List<Widget> children,
   ) {
-    return Padding(
+    return LivingCard(panel:true,index:title=='Video'?0:1,child: Padding(
       padding: const EdgeInsets.symmetric(vertical: Spacing.s3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -285,7 +287,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
           ...children,
         ],
       ),
-    );
+    ));
   }
 
   Widget _switchRow(
@@ -368,7 +370,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
 
   Widget _preview(BuildContext context, WatchtoPalette p, WtType t) {
     final v = _video;
-    return GlassSurface(
+    return LivingCard(index:2,child: GlassSurface(
       gradient: p.panel,
       shadow: WtElevation.e2(p.isDark),
       radius: BorderRadius.circular(Radii.xl),
@@ -416,7 +418,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
           ),
         ],
       ),
-    );
+    ));
   }
 
   Widget _bottomBar(BuildContext context, WatchtoPalette p, WtType t) {
@@ -428,21 +430,21 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
       ),
       child: Row(
         children: [
-          WtButton(
+          LivingControl(child: WtButton(
             label: 'Cancel',
             variant: WtButtonVariant.ghost,
             onPressed: () => Navigator.of(context).pop(),
-          ),
+          )),
           const SizedBox(width: 8),
           Expanded(
-            child: WtButton(
+            child: LivingControl(enabled:_video!=null && !_creating,child: WtButton(
               expand: true,
               label: 'Create room',
               icon: Icons.play_arrow_rounded,
               size: WtButtonSize.lg,
               loading: _creating,
               onPressed: _video == null ? null : _create,
-            ),
+            )),
           ),
         ],
       ),

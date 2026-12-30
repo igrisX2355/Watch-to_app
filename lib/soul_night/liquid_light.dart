@@ -1,0 +1,270 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import 'appearance.dart';
+import 'liquid_mesh.dart';
+import 'living_stage.dart';
+
+class LiquidLight extends StatefulWidget {
+  const LiquidLight({super.key});
+  @override
+  State<LiquidLight> createState() => _LiquidLightState();
+}
+
+class _LiquidLightState extends State<LiquidLight> {
+  static bool _warmed = false;
+  final _dust = Float32List(LivingTier.ultra.dust * 2);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_warmed && LivingStage.of(context)?.running == true) {
+      _warmed = true;
+      unawaited(
+        const _LiquidWarmUp().execute().catchError((Object error) {
+          debugPrint('Liquid shader preflight unavailable: $error');
+        }),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: LivingPaint(
+      retainPose: true,
+      painter: (clock) => _Environment(clock, _dust),
+    ),
+  );
+}
+
+class _LiquidWarmUp extends ShaderWarmUp {
+  const _LiquidWarmUp();
+  @override
+  Future<void> warmUpOnCanvas(Canvas canvas) async {
+    const area = Rect.fromLTWH(0, 0, 100, 100);
+    canvas.drawRect(area, Paint()..shader = _halo.createShader(area));
+    canvas.drawOval(area, Paint()..shader = _spectrum.createShader(area));
+    LiquidSculpturePainter(
+      LiquidMesh(LivingTier.performance),
+      null,
+    ).paint(canvas, size);
+  }
+}
+
+const _halo = RadialGradient(
+  colors: [Color(0x9cffffff), Color(0x44aaffff), Color(0x00edbeff)],
+);
+const _spectrum = LinearGradient(
+  colors: [
+    Color(0x006edcff),
+    Color(0x8fffd3ed),
+    Color(0xfaffffff),
+    Color(0x99a7faff),
+    Color(0x009ccaff),
+  ],
+);
+
+class _Environment extends CustomPainter {
+  _Environment(this.clock, this.dust) : super(repaint: clock);
+  final LivingClock? clock;
+  final Float32List dust;
+  final _paint = Paint();
+  final _wave = Path();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final source = clock;
+    if (source == null || size.isEmpty) return;
+    final time = source.seconds;
+    final light = source.light;
+    final pressure = source.pressure;
+    final tier = source.tier;
+    final area = Offset.zero & size;
+    final center =
+        area.center +
+        Offset(light.dx * size.width * .44, light.dy * size.height * .44);
+    final glow = Rect.fromCircle(
+      center: center,
+      radius: size.shortestSide * (.58 + pressure * .2),
+    );
+    canvas.drawOval(
+      glow,
+      _paint
+        ..color = Colors.white
+        ..style = PaintingStyle.fill
+        ..shader = _halo.createShader(glow),
+    );
+    for (var layer = 0; layer < 3; layer++) {
+      final phase = time * (.19 + .08 * layer) + layer * 2.1;
+      final shift = light * (10.0 + layer * 17);
+      final height =
+          size.height * (.26 + layer * .27 + .08 * math.sin(phase)) + shift.dy;
+      final wave = 55 + pressure * 40 + 25 * math.cos(phase);
+      _wave
+        ..reset()
+        ..moveTo(-80, height)
+        ..cubicTo(
+          size.width * .25 + shift.dx,
+          height - wave * 2,
+          size.width * .62 - shift.dx,
+          height + wave,
+          size.width + 80,
+          height - wave,
+        );
+      final band = Rect.fromCenter(
+        center: Offset(size.width * (.5 + .52 * math.cos(phase)), height),
+        width: size.width,
+        height: 90,
+      );
+      _paint
+        ..style = PaintingStyle.stroke
+        ..shader = _spectrum.createShader(band);
+      canvas.drawPath(
+        _wave,
+        _paint
+          ..color = const Color(0x20ffffff)
+          ..strokeWidth = 9 + pressure * 6,
+      );
+      canvas.drawPath(
+        _wave,
+        _paint
+          ..color = const Color(0x72ffffff)
+          ..strokeWidth = 1.2,
+      );
+    }
+    _paint
+      ..shader = null
+      ..style = PaintingStyle.fill;
+    for (var index = 0; index < tier.dust; index++) {
+      final plane = index % 3 + 1;
+      dust[index * 2] =
+          ((index * .61803 + .04 * math.sin(time * .35 + index)) * size.width +
+              light.dx * plane * 13) %
+          size.width;
+      dust[index * 2 + 1] =
+          (index * .4142 * size.height -
+              time * (3 + plane * 3) +
+              light.dy * plane * 13) %
+          size.height;
+    }
+    final points = Float32List.sublistView(dust, 0, tier.dust * 2);
+    _paint.strokeCap = StrokeCap.round;
+    canvas.drawRawPoints(
+      ui.PointMode.points,
+      points,
+      _paint
+        ..color = const Color(0x24faffff)
+        ..strokeWidth = 6,
+    );
+    canvas.drawRawPoints(
+      ui.PointMode.points,
+      points,
+      _paint
+        ..color = const Color(0xd0ffffff)
+        ..strokeWidth = 2,
+    );
+    for (var index = 0; index < tier.crystals; index++) {
+      final phase = index * 8.3 + time * .44;
+      final radius = 7.0 + (index % 4) * 6 + 3 * math.sin(phase);
+      canvas.save();
+      canvas.translate(dust[index * 2], dust[index * 2 + 1]);
+      canvas.rotate(.65 * math.sin(phase));
+      canvas.scale(radius * (.48 + .17 * math.cos(phase)), radius);
+      _wave
+        ..reset()
+        ..moveTo(0, -1)
+        ..lineTo(1, 0)
+        ..lineTo(0, 1)
+        ..lineTo(-1, 0)
+        ..close();
+      canvas.drawPath(_wave, _paint..color = const Color(0x35f6ffff));
+      _wave
+        ..moveTo(0, -1)
+        ..lineTo(.24, .14)
+        ..lineTo(1, 0)
+        ..moveTo(.24, .14)
+        ..lineTo(0, 1);
+      canvas.drawPath(
+        _wave,
+        _paint
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1 / radius
+          ..color = const Color(0x8cffffff),
+      );
+      _paint.style = PaintingStyle.fill;
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Environment oldDelegate) => oldDelegate.clock != clock;
+}
+
+class LiquidRim extends CustomPainter {
+  LiquidRim(this.clock, this.shape) : super(repaint: clock);
+  final LivingClock? clock;
+  final ShapeBorder shape;
+  Path? _outline;
+  Size? _size;
+  final _paint = Paint();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final source = clock;
+    if (source == null || size.shortestSide < 6) return;
+    if (size != _size) {
+      _outline = shape.getOuterPath((Offset.zero & size).deflate(2));
+      _size = size;
+    }
+    final phase = source.seconds * .84 + source.light.dx * 1.2;
+    final shift = math.sin(phase) * .63 + .5;
+    final band = Rect.fromCenter(
+      center: Offset(shift * size.width, size.height * .5),
+      width: size.width * .69,
+      height: size.height,
+    );
+    canvas.save();
+    canvas.clipPath(_outline!);
+    _paint
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 + 2 * source.pressure
+      ..shader = null;
+    final offset = .8 + source.pressure * 1.6;
+    canvas.translate(-offset, offset);
+    canvas.drawPath(_outline!, _paint..color = const Color(0x6895eaff));
+    canvas.translate(offset * 2, -offset * 2);
+    canvas.drawPath(_outline!, _paint..color = const Color(0x63ffb5de));
+    canvas.translate(-offset, offset);
+    if (source.tier.index >= LivingTier.balanced.index) {
+      final bend = Offset((.5 - shift) * size.width * .34, source.light.dy * 8);
+      final lens = band.shift(bend * (1 + source.pressure)).inflate(6);
+      _paint
+        ..shader = _spectrum.createShader(lens)
+        ..color = const Color(0x30ffffff)
+        ..strokeWidth = 20 + 9 * source.pressure;
+      canvas.drawPath(_outline!, _paint);
+    }
+    _paint.shader = _spectrum.createShader(band);
+    canvas.drawPath(
+      _outline!,
+      _paint
+        ..strokeWidth = 11
+        ..color = const Color(0x55ffffff),
+    );
+    canvas.drawPath(
+      _outline!,
+      _paint
+        ..strokeWidth = 4
+        ..color = Colors.white,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(LiquidRim oldDelegate) =>
+      oldDelegate.clock != clock || oldDelegate.shape != shape;
+}

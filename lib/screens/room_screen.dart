@@ -29,9 +29,13 @@ import '../widgets/cinema_player.dart';
 import '../widgets/room_queue_sheet.dart';
 import '../utils/utils.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
 import '../soul_night/cinema.dart';
 import '../soul_night/souls.dart';
 import '../soul_night/themes.dart';
+import '../soul_night/prism_cinema.dart';
+import '../soul_night/prism_widgets.dart';
+import '../soul_night/prism_social_activity.dart';
 
 enum _MobileTab { chat, people, voice }
 
@@ -66,7 +70,7 @@ class _RoomScreenState extends State<RoomScreen> {
       _fullscreen = false;
       return;
     }
-    if(context.soulNight){
+    if(context.soulNight || context.appearance?.living == true){
       _enteredFullscreen=true;
       return;
     }
@@ -164,10 +168,30 @@ class _RoomScreenState extends State<RoomScreen> {
                 ? SafeArea(child:ListTile(
                     leading:const Icon(Icons.screen_share_outlined),
                     title:Text(state.media.screenStarting?'Starting screen share…':'Sharing your screen'),
-                    trailing:TextButton(onPressed:state.media.stopVideo,child:const Text('Stop sharing')),
+                    trailing:LivingChrome(child:LivingControl(child:TextButton(onPressed:state.media.stopVideo,child:const Text('Stop sharing')))),
                   )) : null,
             body: state.remote && room.sharing!='stopped' ? ShareStage(key:ValueKey(room.id),room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
                 ? _player(room)
+                : context.appearance?.living == true && !state.solo
+                ? PrismScene(
+                    living: true,
+                    stationary: true,
+                    child: SafeArea(
+                      child: PrismCinema(
+                        room: room,
+                        player: _player(room),
+                        more: _moreMenu(context, room),
+                        invite: () => _invite(context, room),
+                        theatre: _theatre,
+                        toggleTheatre: () => setState(() => _theatre = !_theatre),
+                        barrage: _barrage,
+                        toggleBarrage: () => setState(() => _barrage = !_barrage),
+                        draft: _draft,
+                        tab: _nightTab,
+                        select: (index) => setState(() => _nightTab = index),
+                      ),
+                    ),
+                  )
                 : AmbientBackground(
                     player: true,
                     child: SafeArea(
@@ -190,17 +214,17 @@ class _RoomScreenState extends State<RoomScreen> {
   Widget _solo(BuildContext context, AppState state, Room room) {
     final palette = context.palette;
     final type = context.type;
-    final details = ListView(
+    final information = ListView(
       padding: const EdgeInsets.all(18),
       children: [
-        Text(room.video.title, style: type.h2),
+        LivingEntry(child: Text(room.video.title, style: type.h2)),
         const SizedBox(height: 6),
         Text(
           room.video.channel,
           style: type.body.copyWith(color: palette.textSecondary),
         ),
         const SizedBox(height: 22),
-        Container(
+        LivingEntry(index: 1, child: Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             gradient: palette.panel,
@@ -223,30 +247,33 @@ class _RoomScreenState extends State<RoomScreen> {
                 style: type.body.copyWith(color: palette.textSecondary),
               ),
               const SizedBox(height: 16),
-              WtButton(
+              LivingControl(child: WtButton(
                 label: 'Create room',
                 icon: Icons.group_add_rounded,
                 expand: true,
                 onPressed: state.startWatchParty,
-              ),
+              )),
             ],
           ),
-        ),
+        )),
       ],
     );
+    final details = context.appearance?.living == true
+        ? PrismScene(living: true, stationary: true, child: information)
+        : information;
     return Column(
       children: [
-        Row(
+        LivingChrome(child: Row(
           children: [
-            const BackButton(),
+            const LivingControl(child: BackButton()),
             Expanded(child: Text('Now playing', style: type.title)),
-            IconButton(
+            LivingControl(child: IconButton(
               tooltip: 'Player settings',
               icon: const Icon(Icons.tune_rounded),
               onPressed: () => showPlayerSettings(context),
-            ),
+            )),
           ],
-        ),
+        )),
         Expanded(
           child: LayoutBuilder(
             builder: (context, bounds) {
@@ -534,6 +561,9 @@ class _RoomScreenState extends State<RoomScreen> {
     final p = context.palette;
     final state = AppScope.of(context);
     return PopupMenuButton<String>(
+      popUpAnimationStyle: context.appearance?.living == true
+          ? context.sheetMotion
+          : null,
       tooltip: 'More',
       offset: const Offset(0, 44),
       color: p.bgOverlay,
@@ -565,12 +595,20 @@ class _RoomScreenState extends State<RoomScreen> {
         }
       },
       itemBuilder: (context) => [
-        if(state.canShareScreen)const PopupMenuItem(value:'screen',child:Text('Share screen')),
-        const PopupMenuItem(value: 'player', child: Text('Player settings')),
-        const PopupMenuItem(value: 'room', child: Text('Room settings')),
-        const PopupMenuItem(value: 'appearance', child: Text('My appearance')),
-        const PopupMenuItem(value: 'search', child: Text('Search & play')),
-        const PopupMenuItem(value: 'queue', child: Text('Queue')),
+        for (final (index, option) in [
+          if (state.canShareScreen) ('screen', 'Share screen'),
+          ('player', 'Player settings'),
+          ('room', 'Room settings'),
+          ('appearance', 'My appearance'),
+          ('search', 'Search & play'),
+          ('queue', 'Queue'),
+        ].indexed)
+          livingRoomMenuItem(
+            context,
+            value: option.$1,
+            index: index,
+            child: Text(option.$2),
+          ),
       ],
     );
   }
@@ -1404,31 +1442,83 @@ class _RoomScreenState extends State<RoomScreen> {
   );
 
   void _invite(BuildContext context, Room room) {
-    final state=AppScope.of(context);
+    final state = AppScope.of(context);
     final code = state.remote ? parseRoomInvite(room.code) : null;
     if (code != null) {
-      showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(sheet)=>SafeArea(child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        ListTile(
-          leading: const Icon(Icons.copy_rounded),
-          title: const Text('Copy room code'),
-          subtitle: Text(code),
-          onTap: () {
-            Navigator.pop(sheet);
-            unawaited(copyRoomInvite(context, code));
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.link),
-          title: const Text('Copy room link'),
-          onTap: () {
-            Navigator.pop(sheet);
-            unawaited(copyRoomInvite(context, code, link: true));
-          },
-        ),
-        ListTile(leading:const Icon(Icons.people_alt_outlined),title:const Text('Friends & invites'),onTap:(){Navigator.pop(sheet);showFriends(context);}),
-        ListTile(leading:const Icon(Icons.headset_mic),title:const Text('Group voice'),onTap:(){Navigator.pop(sheet);showRoomPanel(context,VoicePanel(room:room));}),
-        if(state.canShareScreen)ListTile(leading:const Icon(Icons.screen_share_outlined),title:const Text('Share screen'),onTap:(){Navigator.pop(sheet);startScreen(context,state);}),
-      ]))));
+      final prism = context.appearance?.living == true;
+      showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: prism,
+        isScrollControlled: prism,
+        sheetAnimationStyle: context.sheetMotion,
+        backgroundColor: prism ? Colors.transparent : null,
+        showDragHandle: !prism,
+        builder: (sheet) {
+          final entries = <Widget>[
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Copy room code'),
+              subtitle: Text(code),
+              onTap: () {
+                Navigator.pop(sheet);
+                unawaited(copyRoomInvite(context, code));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.link),
+              title: const Text('Copy room link'),
+              onTap: () {
+                Navigator.pop(sheet);
+                unawaited(copyRoomInvite(context, code, link: true));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.people_alt_outlined),
+              title: const Text('Friends & invites'),
+              onTap: () {
+                Navigator.pop(sheet);
+                showFriends(context);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.headset_mic),
+              title: const Text('Group voice'),
+              onTap: () {
+                Navigator.pop(sheet);
+                showRoomPanel(context, VoicePanel(room: room));
+              },
+            ),
+            if (state.canShareScreen)
+              ListTile(
+                leading: const Icon(Icons.screen_share_outlined),
+                title: const Text('Share screen'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  startScreen(context, state);
+                },
+              ),
+          ];
+          final content = SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: prism
+                    ? [
+                        for (final (index, entry) in entries.indexed)
+                          LivingEntry(
+                            index: index,
+                            child: LivingControl(card: true, child: entry),
+                          ),
+                      ]
+                    : entries,
+              ),
+            ),
+          );
+          return prism
+              ? PrismRoomSheet(title: 'Invite', child: content)
+              : content;
+        },
+      );
       return;
     }
     if (!state.backendReady && !state.solo) {

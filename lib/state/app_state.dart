@@ -31,10 +31,28 @@ class AppState extends ChangeNotifier {
 
   final MockService _service;
   final FrameworkClient _client;
+  final _voiceMeters = ValueNotifier<int>(0);
+  Listenable get voiceMeters => _voiceMeters;
+  Object? _lastMediaControls;
+  Object get _mediaControls => (
+    media.voiceJoined, media.connected, media.status, media.error,
+    media.mic, media.speaker, media.volume, media.input, media.output,
+    media.routes, media.route, canShareScreen, media.screenSession,
+    media.publishing, media.viewing, media.screenStarting, media.screenPaused,
+    media.screenError,
+  );
+
   late final PartyMedia media = PartyMedia(_client, () {
     if (_disposed || _activeRoom == null || media.room == null) return;
     for (final person in _activeRoom!.participants) {
       person.level = media.levels[person.id] ?? 0;
+    }
+    final controls = _mediaControls;
+    final metersOnly = controls == _lastMediaControls;
+    _lastMediaControls = controls;
+    if (appearance.living && metersOnly) {
+      _voiceMeters.value++;
+      return;
     }
     notifyListeners();
   });
@@ -716,6 +734,7 @@ class AppState extends ChangeNotifier {
     }
     if (resolver == null) _startTicker();
     _stopReaperIfIdle();
+    _lastMediaControls = _mediaControls;
     notifyListeners();
   }
 
@@ -1932,6 +1951,7 @@ class AppState extends ChangeNotifier {
     _ticker?.cancel();
     _reaper?.cancel();
     _progress.dispose();
+    _voiceMeters.dispose();
     appearance.dispose();
     super.dispose();
   }

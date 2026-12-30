@@ -6,6 +6,7 @@ import '../theme/tokens.dart';
 import '../utils/utils.dart' show isWindowsDesktop;
 import '../soul_night/appearance.dart';
 import '../soul_night/sky.dart';
+import '../soul_night/prism_widgets.dart';
 
 class AmbientBackground extends StatelessWidget {
   const AmbientBackground({
@@ -13,16 +14,23 @@ class AmbientBackground extends StatelessWidget {
     this.child,
     this.intensity = 1,
     this.player = false,
+    this.living = false,
   });
   final Widget? child;
   final double intensity;
   final bool player;
+  final bool living;
 
   @override
   Widget build(BuildContext context) => context.soulNight
       ? NightSky(
           festoon: !player,
           conserveFrames: player && isWindowsDesktop,
+          child: child ?? const SizedBox.expand(),
+        )
+      : context.appearance?.living == true
+      ? PrismScene(
+          living: living && !player,
           child: child ?? const SizedBox.expand(),
         )
       : ColoredBox(

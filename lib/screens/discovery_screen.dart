@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
+
 import '../theme/tokens.dart';
 import '../soul_night/appearance.dart';
 import '../theme/text_styles.dart';
@@ -15,13 +18,15 @@ import '../models/models.dart';
 import 'room_screen.dart';
 
 class DiscoveryScreen extends StatefulWidget {
-  const DiscoveryScreen({super.key});
+  const DiscoveryScreen({super.key, this.homeHeader});
+  final Widget? homeHeader;
   @override
   State<DiscoveryScreen> createState() => _DiscoveryScreenState();
 }
 
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
   final _search = TextEditingController();
+  final _searchKey = GlobalKey();
   String _filter = 'All';
   String _query = '';
   int _submission = 0;
@@ -30,6 +35,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _query = query.trim();
     _submission++;
   });
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.homeHeader != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) AppScope.of(context).loadHome();
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -49,6 +64,12 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     final p = context.palette;
     final t = context.type;
     final compact = context.isCompact;
+    final searchField = WtSearchField(
+      key: context.appearance?.living == true ? _searchKey : null,
+      controller: _search,
+      onChanged: _searchVideos,
+      onSubmitted: _submitSearch,
+    );
 
     final rooms = state.publicRooms
         .where(
@@ -74,55 +95,53 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
               padding: insets.copyWith(bottom: 0),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
-                  Row(
-                    children: [
-                      if (context.isMedium) ...[
-                        const WatchMark(size: 36),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: Text(
-                          context.soulNight ? 'Explore' : 'Discover',
-                          style: t.h1,
-                        ),
-                      ),
-                      if (!compact)
-                        Flexible(
-                          child: WtSearchField(
-                            controller: _search,
-                            onChanged: _searchVideos,
-                            onSubmitted: _submitSearch,
+                  if (widget.homeHeader case final header?)
+                    header
+                  else ...[
+                    Row(
+                      children: [
+                        if (context.isMedium) ...[
+                          const WatchMark(size: 36),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: Text(
+                            context.soulNight ? 'Explore' : 'Discover',
+                            style: t.h1,
                           ),
                         ),
+                        if (!compact) Flexible(child: searchField),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Play now. Invite friends anytime.',
+                      style: t.body.copyWith(color: p.textSecondary),
+                    ),
+                    if (compact) ...[
+                      const SizedBox(height: 18),
+                      searchField,
                     ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Play now. Invite friends anytime.',
-                    style: t.body.copyWith(color: p.textSecondary),
-                  ),
-                  if (compact) ...[
-                    const SizedBox(height: 18),
-                    WtSearchField(
-                      controller: _search,
-                      onChanged: _searchVideos,
-                      onSubmitted: _submitSearch,
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final filter in ['All', 'Live'])
+                          LivingControl(
+                            selected: _filter == filter,
+                            child: WtChip(
+                              label: filter,
+                              icon: filter == 'Live'
+                                  ? Icons.sensors_rounded
+                                  : null,
+                              selected: _filter == filter,
+                              onTap: () => setState(() => _filter = filter),
+                            ),
+                          ),
+                      ],
                     ),
                   ],
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final filter in ['All', 'Live'])
-                        WtChip(
-                          label: filter,
-                          icon: filter == 'Live' ? Icons.sensors_rounded : null,
-                          selected: _filter == filter,
-                          onTap: () => setState(() => _filter = filter),
-                        ),
-                    ],
-                  ),
                   const SizedBox(height: 22),
                   if (_query.isEmpty && state.demoCatalog)
                     Row(
@@ -168,7 +187,17 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                 padding: insets.copyWith(top: 0, bottom: 0),
                 sliver: _videoGrid(videos),
               ),
-            SliverToBoxAdapter(child: FeedFooter(feed)),
+            SliverToBoxAdapter(
+              child:
+                  context.appearance?.living == true &&
+                      feed.pending &&
+                      feed.items.isEmpty
+                  ? const LivingSkeleton()
+                  : LivingControl(
+                      enabled: !feed.pending && (feed.failed || feed.hasMore),
+                      child: FeedFooter(feed),
+                    ),
+            ),
             if (rooms.isNotEmpty || state.resolver == null)
               SliverPadding(
                 padding: insets.copyWith(top: 0),
@@ -188,17 +217,20 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                       Wrap(
                         spacing: Spacing.s4,
                         runSpacing: Spacing.s5,
-                        children: rooms
-                            .map<Widget>(
-                              (r) => SizedBox(
-                                width: compact ? double.infinity : 300,
+                        children: [
+                          for (final (index, room) in rooms.indexed)
+                            SizedBox(
+                              width: compact ? double.infinity : 300,
+                              child: LivingCard(
+                                index: index,
+                                interactive: true,
                                 child: RoomCard(
-                                  room: r,
-                                  onJoin: () => openRoom(context, r),
+                                  room: room,
+                                  onJoin: () => openRoom(context, room),
                                 ),
                               ),
-                            )
-                            .toList(),
+                            ),
+                        ],
                       ),
                     const SizedBox(height: Spacing.s10),
                   ],
@@ -229,10 +261,14 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             return Padding(
               padding: const EdgeInsets.only(bottom: Spacing.s5),
               child: row < featured
-                  ? VideoCard(
-                      video: videos.first,
-                      featured: true,
-                      onStart: () => _startFromVideo(videos.first),
+                  ? LivingCard(
+                      interactive: true,
+                      key: ValueKey(videos.first),
+                      child: VideoCard(
+                        video: videos.first,
+                        featured: true,
+                        onStart: () => _startFromVideo(videos.first),
+                      ),
                     )
                   : Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -243,11 +279,16 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                           index++
                         ) ...[
                           if (index != start) const SizedBox(width: Spacing.s4),
-                          VideoCard(
-                            width: width,
-                            video: videos[index],
-                            inline: cols == 1,
-                            onStart: () => _startFromVideo(videos[index]),
+                          LivingCard(
+                            index: index,
+                            interactive: true,
+                            key: ValueKey(videos[index]),
+                            child: VideoCard(
+                              width: width,
+                              video: videos[index],
+                              inline: cols == 1,
+                              onStart: () => _startFromVideo(videos[index]),
+                            ),
                           ),
                         ],
                       ],

@@ -179,6 +179,37 @@ class WatchtoPalette {
     shadow: Color(0xFF030310),
   );
 
+  static const prism = WatchtoPalette(
+    isDark: false,
+    bgCanvas: Color(0xffecedfb),
+    bgBase: Color(0xfff7faff),
+    bgRaised: Color(0xffe9edf8),
+    bgOverlay: Color(0xffedf1fb),
+    bgPlayer: Colors.black,
+    glassThin: Color(0x44ffffff),
+    glassRegular: Color(0x66f7faff),
+    glassThick: Color(0xaaf7faff),
+    borderHairline: Color(0x3321395e),
+    borderStrong: Color(0x8821395e),
+    borderFocus: Color(0xff182947),
+    textPrimary: Color(0xff182947),
+    textSecondary: Color(0xff405174),
+    textTertiary: Color(0xff4e607e),
+    textDisabled: Color(0xff66738d),
+    textOnAccent: Color(0xfff7faff),
+    accentBase: Color(0xff21395e),
+    accentStrong: Color(0xff182947),
+    accentSoft: Color(0x44c9eaf5),
+    accentGradientStart: Color(0xff21395e),
+    accentGradientEnd: Color(0xff405174),
+    signalSync: Color(0xff006751),
+    signalWarning: Color(0xff815000),
+    signalDanger: Color(0xffad2044),
+    signalInfo: Color(0xff245287),
+    scrim: Color(0x82182947),
+    shadow: Color(0xff21395e),
+  );
+
   static const light = WatchtoPalette(
     isDark: false,
     bgCanvas: Color(0xFFF6F5FF),
@@ -307,6 +338,8 @@ class WtElevation {
 extension WatchtoPaletteX on BuildContext {
   WatchtoPalette get palette => soulNight
       ? WatchtoPalette.night
+      : appearance?.prism == true
+      ? WatchtoPalette.prism
       : Theme.of(this).brightness == Brightness.dark
       ? WatchtoPalette.dark
       : WatchtoPalette.light;
@@ -331,6 +364,9 @@ extension WatchtoPaletteX on BuildContext {
           duration: WtMotion.gentle,
           reverseDuration: WtMotion.base,
         );
-  bool get reduceMotion =>
-      soulNight ? soulStill : MediaQuery.disableAnimationsOf(this);
+  bool get reduceMotion => soulNight
+      ? soulStill
+      : appearance?.living == true
+      ? prismStill
+      : MediaQuery.disableAnimationsOf(this);
 }

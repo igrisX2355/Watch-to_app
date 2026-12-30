@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
 
 import '../theme/tokens.dart';
 import '../soul_night/appearance.dart';
@@ -111,7 +113,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
     final t = context.type;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: AmbientBackground(
+      body: AmbientBackground(living:true,
         intensity: 1.8,
         child: SafeArea(
           child: Column(
@@ -123,11 +125,11 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                 ),
                 child: Row(
                   children: [
-                    WtIconButton(
+                    LivingControl(child: WtIconButton(
                       icon: Icons.arrow_back_rounded,
                       tooltip: 'Back',
                       onPressed: () => Navigator.of(context).pop(),
-                    ),
+                    )),
                     const SizedBox(width: Spacing.s3),
                     Expanded(
                       child: Text(
@@ -146,7 +148,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                     padding: const EdgeInsets.all(Spacing.s6),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 480),
-                      child: Padding(
+                      child: LivingCard(panel:true,child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -191,16 +193,16 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                                 ),
                               ],
                               const SizedBox(height: Spacing.s5),
-                              WtButton(
+                              LivingControl(enabled:!_resolving,child: WtButton(
                                 label: 'Find room',
                                 icon: Icons.search_rounded,
                                 expand: true,
                                 size: WtButtonSize.lg,
                                 loading: _resolving,
                                 onPressed: _resolve,
-                              ),
+                              )),
                             ] else ...[
-                              Container(
+                              LivingCard(index:1,child: Container(
                                 decoration: BoxDecoration(
                                   gradient: p.panel,
                                   borderRadius: BorderRadius.circular(Radii.desktopPanel),
@@ -245,19 +247,19 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                                     ),
                                   ],
                                 ),
-                              ),
+                              )),
                               const SizedBox(height: Spacing.s5),
-                              WtButton(
+                              LivingControl(enabled:!_joining,child: WtButton(
                                 label: 'Join room',
                                 icon: Icons.login_rounded,
                                 expand: true,
                                 size: WtButtonSize.lg,
                                 loading: _joining,
                                 onPressed: _join,
-                              ),
+                              )),
                               const SizedBox(height: Spacing.s2),
                               Center(
-                                child: TextButton(
+                                child: LivingControl(enabled:!_joining,child: TextButton(
                                   onPressed: _joining
                                       ? null
                                       : () => setState(() => _preview = null),
@@ -267,12 +269,12 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
                                       color: p.textSecondary,
                                     ),
                                   ),
-                                ),
+                                )),
                               ),
                             ],
                           ],
                         ),
-                      ),
+                      )),
                     ),
                   ),
                 ),

@@ -33,12 +33,19 @@ class _WatchtoAppState extends State<WatchtoApp> {
 
   ThemeMode _theme = ThemeMode.dark;
   late bool _night = _state.appearance.night;
+  late bool _prism = _state.appearance.prism;
+  late bool _nightscape = _state.appearance.nightscape;
 
   void _updateTheme() {
-    if (_theme != _state.themeMode || _night != _state.appearance.night) {
+    if (_theme != _state.themeMode ||
+        _night != _state.appearance.night ||
+        _prism != _state.appearance.prism ||
+        _nightscape != _state.appearance.nightscape) {
       setState(() {
         _theme = _state.themeMode;
         _night = _state.appearance.night;
+        _prism = _state.appearance.prism;
+        _nightscape = _state.appearance.nightscape;
       });
     }
   }
@@ -68,9 +75,9 @@ class _WatchtoAppState extends State<WatchtoApp> {
         title: isWindowsDesktop ? 'Soul Watch' : 'Watchto',
         themeAnimationDuration: Duration.zero,
         debugShowCheckedModeBanner: false,
-        theme: AppTheme.light(),
+        theme: _prism ? AppTheme.prismGlass() : AppTheme.light(),
         darkTheme: _night ? AppTheme.soulNight() : AppTheme.dark(),
-        themeMode: _night ? ThemeMode.dark : _theme,
+        themeMode: _prism ? ThemeMode.light : _night || _nightscape ? ThemeMode.dark : _theme,
         builder: (context, child) =>
             AppearanceScope(appearance: _state.appearance, child: child!),
         home: _loaded

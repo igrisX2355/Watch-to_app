@@ -5,6 +5,7 @@ import 'text_styles.dart';
 
 class AppTheme {
   static ThemeData soulNight() => _build(WatchtoPalette.night, Brightness.dark);
+  static ThemeData prismGlass() => _build(WatchtoPalette.prism, Brightness.light);
   static ThemeData light() => _build(WatchtoPalette.light, Brightness.light);
   static ThemeData dark() => _build(WatchtoPalette.dark, Brightness.dark);
 

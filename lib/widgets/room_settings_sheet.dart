@@ -10,9 +10,15 @@ import 'feedback.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'buttons.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
 import '../soul_night/themes.dart';
 
-Future<void> copyRoomInvite(BuildContext context, String code, {bool link = false}) async {
+Future<void> copyRoomInvite(
+  BuildContext context,
+  String code, {
+  bool link = false,
+}) async {
   final text = link ? 'https://watchto.app/r/$code' : code;
   try {
     await Clipboard.setData(ClipboardData(text: text));
@@ -34,7 +40,7 @@ Future<void> showRoomSettings(BuildContext context, Room room) {
     useSafeArea: true,
     sheetAnimationStyle: context.sheetMotion,
     backgroundColor: Colors.transparent,
-    builder: (c) => const _RoomSettingsSheet(),
+    builder: (c) => const LivingOverlay(child: _RoomSettingsSheet()),
   );
 }
 
@@ -64,10 +70,11 @@ class _RoomSettingsSheet extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ThemeEntry(room:true),
+              const ThemeEntry(room: true),
               _label(context, 'ROOM'),
               _row(
                 context,
+                0,
                 'Room name',
                 Flexible(
                   flex: 2,
@@ -79,36 +86,46 @@ class _RoomSettingsSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: Spacing.s3),
-              if (code != null) _row(
-                context,
-                state.remote ? 'Code' : 'Local code',
-                Flexible(flex: 3, child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(child: Text(
-                      code,
-                      textAlign: TextAlign.end,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: t.mono.copyWith(
-                        color: p.accentStrong,
-                        letterSpacing: 2,
-                      ),
-                    )),
-                    const SizedBox(width: Spacing.s2),
-                    WtIconButton(
-                      icon: Icons.copy_rounded,
-                      tooltip: 'Copy code',
-                      size: WtSize.target,
-                      filled: false,
-                      onPressed: () => copyRoomInvite(context, code),
+              if (code != null)
+                _row(
+                  context,
+                  1,
+                  state.remote ? 'Code' : 'Local code',
+                  Flexible(
+                    flex: 3,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            code,
+                            textAlign: TextAlign.end,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: t.mono.copyWith(
+                              color: p.accentStrong,
+                              letterSpacing: 2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: Spacing.s2),
+                        LivingControl(
+                          child: WtIconButton(
+                            icon: Icons.copy_rounded,
+                            tooltip: 'Copy code',
+                            size: WtSize.target,
+                            filled: false,
+                            onPressed: () => copyRoomInvite(context, code),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                )),
-              ),
+                  ),
+                ),
               const SizedBox(height: Spacing.s3),
               _row(
                 context,
+                2,
                 'Lock room',
                 WtSwitch(
                   value: room.locked,
@@ -118,6 +135,7 @@ class _RoomSettingsSheet extends StatelessWidget {
               const SizedBox(height: Spacing.s3),
               _row(
                 context,
+                3,
                 'Allow voice',
                 WtSwitch(
                   value: room.allowVoice,
@@ -128,12 +146,16 @@ class _RoomSettingsSheet extends StatelessWidget {
               _label(context, 'PARTICIPANTS'),
               _row(
                 context,
+                4,
                 '${room.participants.length} in the room',
-                WtButton(
-                  label: 'Mute all',
-                  size: WtButtonSize.sm,
-                  variant: WtButtonVariant.secondary,
-                  onPressed: host ? () {} : null,
+                LivingControl(
+                  enabled: host,
+                  child: WtButton(
+                    label: 'Mute all',
+                    size: WtButtonSize.sm,
+                    variant: WtButtonVariant.secondary,
+                    onPressed: host ? () {} : null,
+                  ),
                 ),
               ),
               const SizedBox(height: Spacing.s5),
@@ -156,12 +178,14 @@ class _RoomSettingsSheet extends StatelessWidget {
                           style: t.caption.copyWith(color: p.textSecondary),
                         ),
                       ),
-                      WtButton(
-                        label: 'End room',
-                        variant: WtButtonVariant.danger,
-                        size: WtButtonSize.sm,
-                        icon: Icons.stop_circle_outlined,
-                        onPressed: () => _endRoom(context, state),
+                      LivingControl(
+                        child: WtButton(
+                          label: 'End room',
+                          variant: WtButtonVariant.danger,
+                          size: WtButtonSize.sm,
+                          icon: Icons.stop_circle_outlined,
+                          onPressed: () => _endRoom(context, state),
+                        ),
                       ),
                     ],
                   ),
@@ -177,15 +201,17 @@ class _RoomSettingsSheet extends StatelessWidget {
                       style: t.caption.copyWith(color: p.textSecondary),
                     ),
                   ),
-                  WtButton(
-                    label: 'Simulate',
-                    variant: WtButtonVariant.ghost,
-                    size: WtButtonSize.sm,
-                    icon: Icons.wifi_off_rounded,
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      state.simulateDrop();
-                    },
+                  LivingControl(
+                    child: WtButton(
+                      label: 'Simulate',
+                      variant: WtButtonVariant.ghost,
+                      size: WtButtonSize.sm,
+                      icon: Icons.wifi_off_rounded,
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        state.simulateDrop();
+                      },
+                    ),
                   ),
                 ],
               ),
@@ -206,58 +232,72 @@ class _RoomSettingsSheet extends StatelessWidget {
     ),
   );
 
-  Widget _row(BuildContext context, String label, Widget trailing) {
+  Widget _row(BuildContext context, int index, String label, Widget trailing) {
     final t = context.type;
     final p = context.palette;
-    return Row(
-      children: [
-        Expanded(
-          child: Text(label, style: t.body.copyWith(color: p.textPrimary)),
-        ),
-        trailing,
-      ],
+    return LivingEntry(
+      index: index,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(label, style: t.body.copyWith(color: p.textPrimary)),
+          ),
+          trailing,
+        ],
+      ),
     );
   }
 
   void _endRoom(BuildContext context, AppState state) {
     showDialog<void>(
       context: context,
-      builder: (c) => AlertDialog(
-        icon: Icon(
-          Icons.stop_circle_outlined,
-          color: context.palette.signalDanger,
-          size: 32,
-        ),
-        backgroundColor: context.palette.obsidian,
-        title: Text('End this party?', style: context.type.title),
-        content: Text(
-          'Everyone will be disconnected from the room.',
-          style: context.type.body,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: Text(
-              'Cancel',
-              style: context.type.label.copyWith(
-                color: context.palette.textSecondary,
+      animationStyle: context.appearance?.living == true && context.prismStill
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (c) => LivingOverlay(
+        child: AlertDialog(
+          icon: Icon(
+            Icons.stop_circle_outlined,
+            color: context.palette.signalDanger,
+            size: 32,
+          ),
+          backgroundColor: context.appearance?.living == true
+              ? Theme.of(context).colorScheme.surface
+              : context.palette.obsidian,
+          title: Text('End this party?', style: context.type.title),
+          content: Text(
+            'Everyone will be disconnected from the room.',
+            style: context.type.body,
+          ),
+          actions: [
+            LivingControl(
+              child: TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: Text(
+                  'Cancel',
+                  style: context.type.label.copyWith(
+                    color: context.palette.textSecondary,
+                  ),
+                ),
               ),
             ),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(c);
-              Navigator.of(context).popUntil((r) => r.isFirst);
-              state.leaveRoom();
-            },
-            child: Text(
-              'End room',
-              style: context.type.label.copyWith(
-                color: context.palette.signalDanger,
+            LivingControl(
+              child: TextButton(
+                onPressed: () {
+                  Navigator.pop(c);
+                  Navigator.of(context).popUntil((r) => r.isFirst);
+                  state.leaveRoom();
+                },
+                child: Text(
+                  'End room',
+                  style: context.type.label.copyWith(
+                    color: context.palette.signalDanger,
+                  ),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

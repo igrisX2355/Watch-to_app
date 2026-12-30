@@ -6,18 +6,59 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import 'avatar.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/prism_social_activity.dart';
 import 'feedback.dart';
+import '../soul_night/prism_presence.dart';
+import '../soul_night/prism_widgets.dart';
 
-Future<void> _manage(BuildContext context, AppState state,String id,String action)async{
-  if(action=='transfer'||action=='remove'){
-    final transfer=action=='transfer';
-    final confirmed=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
-      title:Text(transfer?'Transfer host controls?':'Kick participant?'),
-      content:Text(transfer?'You will become a member and lose playback and room controls.':'They will not be able to rejoin this room.'),
-      actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:Text(transfer?'Transfer':'Kick'))]));
-    if(confirmed!=true)return;
+Future<void> _manage(
+  BuildContext context,
+  AppState state,
+  String id,
+  String action,
+) async {
+  if (action == 'transfer' || action == 'remove') {
+    final transfer = action == 'transfer';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      animationStyle: context.appearance?.living == true && context.prismStill
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (context) => LivingOverlay(
+        child: AlertDialog(
+          title: Text(
+            transfer ? 'Transfer host controls?' : 'Kick participant?',
+          ),
+          content: Text(
+            transfer
+                ? 'You will become a member and lose playback and room controls.'
+                : 'They will not be able to rejoin this room.',
+          ),
+          actions: [
+            LivingControl(
+              child: TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+            ),
+            LivingControl(
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(transfer ? 'Transfer' : 'Kick'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
   }
-  try {await state.moderate(id,action);} catch(_){if(context.mounted)showWtToast(context,'Could not update participant');}
+  try {
+    await state.moderate(id, action);
+  } catch (_) {
+    if (context.mounted) showWtToast(context, 'Could not update participant');
+  }
 }
 
 class PeoplePanel extends StatelessWidget {
@@ -59,16 +100,19 @@ class PeoplePanel extends StatelessWidget {
                   child: Text('${room.participants.length}', style: t.caption),
                 ),
                 if (state.canManage)
-                  TextButton.icon(
-                    onPressed: () => _manage(context,state,state.self!.id,'mute_all'),
-                    icon: Icon(
-                      Icons.mic_off_rounded,
-                      size: 16,
-                      color: p.signalDanger,
-                    ),
-                    label: Text(
-                      'Mute all',
-                      style: t.caption.copyWith(color: p.signalDanger),
+                  LivingControl(
+                    child: TextButton.icon(
+                      onPressed: () =>
+                          _manage(context, state, state.self!.id, 'mute_all'),
+                      icon: Icon(
+                        Icons.mic_off_rounded,
+                        size: 16,
+                        color: p.signalDanger,
+                      ),
+                      label: Text(
+                        'Mute all',
+                        style: t.caption.copyWith(color: p.signalDanger),
+                      ),
                     ),
                   ),
               ],
@@ -79,10 +123,20 @@ class PeoplePanel extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: Spacing.s3),
             children: [
               _groupLabel(context, 'HOST', p, t),
-              ...host.map((e) => _ParticipantRow(participant: e, room: room)),
+              for (final (index, person) in host.indexed)
+                LivingEntry(
+                  key: ValueKey(person.id),
+                  index: index,
+                  child: _ParticipantRow(participant: person, room: room),
+                ),
               const SizedBox(height: Spacing.s3),
               _groupLabel(context, 'WATCHING · ${others.length}', p, t),
-              ...others.map((e) => _ParticipantRow(participant: e, room: room)),
+              for (final (index, person) in others.indexed)
+                LivingEntry(
+                  key: ValueKey(person.id),
+                  index: index + host.length,
+                  child: _ParticipantRow(participant: person, room: room),
+                ),
             ],
           ),
         ),
@@ -115,23 +169,37 @@ class _ParticipantRow extends StatelessWidget {
     final p = context.palette;
     final t = context.type;
     final state = AppScope.of(context);
-    final manageable = !participant.isHost && (state.isHost || (state.canManage && participant.role!=Role.leader));
+    final manageable =
+        !participant.isHost &&
+        (state.isHost || (state.canManage && participant.role != Role.leader));
 
-    return Container(
+    final content = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: p.borderHairline, width: .5)),
       ),
       child: Row(
         children: [
-          WtAvatar(
-            seed: participant.avatarSeed,
-            name: participant.name,
-            size: context.soulNight ? 44 : 35,
-            voiceState: participant.voiceState,
-            speaking: participant.speaking,
-            isHost: participant.isHost,
-          ),
+          if (context.appearance?.living == true)
+            PrismPresence(
+              name: participant.name,
+              seed: participant.avatarSeed,
+              status: participant.blocked
+                  ? 'Mic locked'
+                  : _status(context, participant),
+              speaking: livingSpeaker(room, participant),
+              participant: participant,
+              size: 34,
+            )
+          else
+            WtAvatar(
+              seed: participant.avatarSeed,
+              name: participant.name,
+              size: context.soulNight ? 44 : 35,
+              voiceState: participant.voiceState,
+              speaking: participant.speaking,
+              isHost: participant.isHost,
+            ),
           const SizedBox(width: Spacing.s3),
           Expanded(
             child: Column(
@@ -142,7 +210,11 @@ class _ParticipantRow extends StatelessWidget {
                     Flexible(
                       child: Text(
                         participant.name + (participant.isYou ? ' (You)' : ''),
-                        style: t.author.copyWith(color: participant.isHost ? p.accentStrong : p.textPrimary),
+                        style: t.author.copyWith(
+                          color: participant.isHost
+                              ? p.accentStrong
+                              : p.textPrimary,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -157,47 +229,92 @@ class _ParticipantRow extends StatelessWidget {
                     ],
                   ],
                 ),
-                Text([if(participant.isHost)'Host',if(participant.role==Role.leader)'Co-leader',if(participant.isHost && room.sharing!='stopped')'Sharing',if(!participant.online)'Away',participant.blocked?'Mic locked':_status(participant)].join(' · '), style: t.caption),
+                Text(
+                  [
+                    if (participant.isHost) 'Host',
+                    if (participant.role == Role.leader) 'Co-leader',
+                    if (participant.isHost && room.sharing != 'stopped')
+                      'Sharing',
+                    if (!participant.online) 'Away',
+                    participant.blocked
+                        ? 'Mic locked'
+                        : _status(context, participant),
+                  ].join(' · '),
+                  style: t.caption,
+                ),
               ],
             ),
           ),
-          _voiceIcon(context, participant),
+          LivingChange(
+            value: (
+              participant.voiceState,
+              participant.speaking,
+              participant.blocked,
+            ),
+            child: _voiceIcon(context, participant),
+          ),
           if (manageable && !participant.isYou)
-            PopupMenuButton<String>(
-              icon: Icon(
-                Icons.more_horiz_rounded,
-                size: 18,
-                color: p.textTertiary,
+            LivingControl(
+              child: PopupMenuButton<String>(
+                popUpAnimationStyle:
+                    context.appearance?.living == true && context.prismStill
+                    ? AnimationStyle.noAnimation
+                    : null,
+                icon: Icon(
+                  Icons.more_horiz_rounded,
+                  size: 18,
+                  color: p.textTertiary,
+                ),
+                color: p.bgOverlay,
+                onSelected: (action) =>
+                    _manage(context, state, participant.id, action),
+                itemBuilder: (context) => [
+                  if (state.isHost)
+                    _menuItem(
+                      context,
+                      participant.role == Role.leader ? 'demote' : 'promote',
+                      Icons.shield_outlined,
+                      participant.role == Role.leader
+                          ? 'Make member'
+                          : 'Make co-leader',
+                    ),
+                  if (state.isHost)
+                    _menuItem(
+                      context,
+                      'transfer',
+                      Icons.workspace_premium_rounded,
+                      'Make host',
+                    ),
+                  _menuItem(
+                    context,
+                    participant.blocked ? 'release' : 'mute',
+                    Icons.mic_off_rounded,
+                    participant.blocked
+                        ? 'Allow microphone'
+                        : 'Mute microphone',
+                  ),
+                  _menuItem(
+                    context,
+                    'remove',
+                    Icons.person_remove_rounded,
+                    'Kick from room',
+                    danger: true,
+                  ),
+                ],
               ),
-              color: p.bgOverlay,
-              onSelected: (action)=>_manage(context,state,participant.id,action),
-              itemBuilder: (context) => [
-                if(state.isHost) _menuItem(context,participant.role==Role.leader?'demote':'promote',Icons.shield_outlined,participant.role==Role.leader?'Make member':'Make co-leader'),
-                if(state.isHost)
-                _menuItem(
-                  context,
-                  'transfer',
-                  Icons.workspace_premium_rounded,
-                  'Make host',
-                ),
-                _menuItem(
-                  context,
-                  participant.blocked?'release':'mute',
-                  Icons.mic_off_rounded,
-                  participant.blocked?'Allow microphone':'Mute microphone',
-                ),
-                _menuItem(
-                  context,
-                  'remove',
-                  Icons.person_remove_rounded,
-                  'Kick from room',
-                  danger: true,
-                ),
-              ],
             ),
         ],
       ),
     );
+    return context.appearance?.living == true
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: PrismPane(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: content,
+            ),
+          )
+        : content;
   }
 
   PopupMenuItem<String> _menuItem(
@@ -210,23 +327,35 @@ class _ParticipantRow extends StatelessWidget {
     final p = context.palette;
     final t = context.type;
     final color = danger ? p.signalDanger : p.textPrimary;
-    return PopupMenuItem(
+    return livingRoomMenuItem(
+      context,
       value: value,
       height: WtSize.target,
+      index: switch (value) {
+        'transfer' => 1,
+        'mute' || 'release' => 2,
+        'remove' => 3,
+        _ => 0,
+      },
       child: Row(
         children: [
           Icon(icon, size: 18, color: color),
           const SizedBox(width: Spacing.s3),
-          Flexible(child: Text(label, style: t.body.copyWith(color: color))),
+          Flexible(
+            child: Text(label, style: t.body.copyWith(color: color)),
+          ),
         ],
       ),
     );
   }
 
-  String _status(Participant p) {
+  String _status(BuildContext context, Participant p) {
     switch (p.voiceState) {
       case VoiceState.live:
-        return p.speaking ? 'Speaking' : 'In voice';
+        final speaking = context.appearance?.living == true
+            ? livingSpeaker(room, p)
+            : p.speaking;
+        return speaking ? 'Speaking' : 'In voice';
       case VoiceState.muted:
         return 'Muted';
       case VoiceState.deafened:
@@ -238,6 +367,10 @@ class _ParticipantRow extends StatelessWidget {
 
   Widget _voiceIcon(BuildContext context, Participant p) {
     final palette = context.palette;
+    final prism = context.appearance?.living == true;
+    if (prism && p.blocked) {
+      return Icon(Icons.lock_rounded, size: 16, color: palette.signalDanger);
+    }
     if (p.voiceState == VoiceState.deafened) {
       return Icon(
         Icons.volume_off_rounded,
@@ -248,7 +381,8 @@ class _ParticipantRow extends StatelessWidget {
     if (p.voiceState == VoiceState.muted) {
       return Icon(Icons.mic_off_rounded, size: 16, color: palette.signalDanger);
     }
-    if (p.speaking) {
+    if (prism ? livingSpeaker(room, p) : p.speaking) {
+      if (prism) return LivingVoiceSignal.equalizer(context, p, size: 18);
       return Icon(
         Icons.graphic_eq_rounded,
         size: 16,

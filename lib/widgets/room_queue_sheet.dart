@@ -4,10 +4,16 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import 'misc.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/prism_social_activity.dart';
 
 Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
   context: context,
-  showDragHandle: true,
+  showDragHandle: context.appearance?.living != true,
+  backgroundColor: context.appearance?.living == true
+      ? Colors.transparent
+      : null,
   useSafeArea: true,
   isScrollControlled: true,
   sheetAnimationStyle: context.sheetMotion,
@@ -15,7 +21,7 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
     final state = AppScope.of(context);
     final room = state.activeRoom;
     if (room == null) return const SizedBox.shrink();
-    return SafeArea(
+    final content = SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * .7,
@@ -39,9 +45,11 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
                   overflow: TextOverflow.ellipsis,
                 ),
                 trailing: state.isHost && room.queue.isNotEmpty
-                    ? TextButton(
-                        onPressed: state.playNext,
-                        child: const Text('Skip to next'),
+                    ? LivingControl(
+                        child: TextButton(
+                          onPressed: state.playNext,
+                          child: const Text('Skip to next'),
+                        ),
                       )
                     : null,
               ),
@@ -63,7 +71,7 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
                     itemCount: room.queue.length,
                     itemBuilder: (context, index) {
                       final video = room.queue[index];
-                      return ListTile(
+                      final tile = ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: SizedBox(
                           width: 60,
@@ -99,12 +107,24 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
                             ? () => state.changeVideo(video, play: true)
                             : null,
                         trailing: state.isHost
-                            ? IconButton(
-                                tooltip: 'Remove from queue',
-                                icon: const Icon(Icons.close_rounded),
-                                onPressed: () => state.removeQueuedVideo(video),
+                            ? LivingControl(
+                                child: IconButton(
+                                  tooltip: 'Remove from queue',
+                                  icon: const Icon(Icons.close_rounded),
+                                  onPressed: () =>
+                                      state.removeQueuedVideo(video),
+                                ),
                               )
                             : null,
+                      );
+                      return LivingEntry(
+                        index: index,
+                        key: ValueKey(video.id),
+                        child: LivingControl(
+                          card: true,
+                          enabled: state.isHost,
+                          child: tile,
+                        ),
                       );
                     },
                   ),
@@ -114,5 +134,8 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
         ),
       ),
     );
+    return context.appearance?.living == true
+        ? PrismRoomSheet(title: 'Queue', child: content)
+        : content;
   },
 );

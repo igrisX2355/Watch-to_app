@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
@@ -11,6 +12,12 @@ import '../soul_night/appearance.dart';
 import '../soul_night/celebrations.dart';
 import '../soul_night/souls.dart';
 import '../soul_night/chat_atmosphere.dart';
+import '../soul_night/living_chat.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
+import '../soul_night/prism_widgets.dart';
+import '../soul_night/prism_social_activity.dart';
+import '../soul_night/v2_tokens.dart';
 
 export 'reaction_picker.dart' show showReactions;
 
@@ -43,6 +50,7 @@ class _ChatPanelState extends State<ChatPanel> {
   set _reply(ChatMessage? message) => _draft.reply = message;
   String? _latestId;
   int _historyLength = -1;
+  bool _active = true;
 
   @override
   void dispose() {
@@ -53,6 +61,7 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   void _send() {
+    if (!_active) return;
     final text = _controller.text;
     if (text.trim().isEmpty) return;
     AppScope.of(context).sendMessage(text, replyTo: _reply);
@@ -70,7 +79,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
   void _scrollToLatest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) return;
+      if (!mounted || !_active || !_scroll.hasClients) return;
       final end = _scroll.position.minScrollExtent;
       if (context.reduceMotion) {
         _scroll.jumpTo(end);
@@ -86,8 +95,12 @@ class _ChatPanelState extends State<ChatPanel> {
 
   @override
   Widget build(BuildContext context) {
+    _active = context.appearance?.living != true ||
+        (TickerMode.valuesOf(context).enabled &&
+            (ModalRoute.isCurrentOf(context) ?? true));
     final messages = widget.room.messages;
     final arriving =
+        _active &&
         messages.isNotEmpty &&
         messages.length == _historyLength + 1 &&
         (_historyLength == 0 ||
@@ -96,7 +109,7 @@ class _ChatPanelState extends State<ChatPanel> {
         !context.reduceMotion;
     _historyLength = messages.length;
     _latestId = messages.lastOrNull?.id;
-    if (widget.room.unread > 0 &&
+    if (_active && widget.room.unread > 0 &&
         (!_scroll.hasClients || _scroll.offset < 100)) {
       widget.room.unread = 0;
       _scrollToLatest();
@@ -116,6 +129,10 @@ class _ChatPanelState extends State<ChatPanel> {
     final messages = widget.room.messages;
     final short = bounds.maxHeight < 200;
     final night = context.soulNight;
+    final prism = context.appearance?.living == true;
+    String identity(ChatMessage message) => message.id.startsWith('pending-')
+        ? message.id.substring(8)
+        : message.id;
     final showMomo =
         night &&
         widget.draft != null &&
@@ -218,12 +235,21 @@ class _ChatPanelState extends State<ChatPanel> {
                     vertical: 6,
                   ),
                   itemCount: messages.length,
+                  findChildIndexCallback: prism
+                      ? (key) {
+                          if (key is! ValueKey<String>) return null;
+                          final index = messages.lastIndexWhere(
+                            (message) => identity(message) == key.value,
+                          );
+                          return index < 0 ? null : messages.length - 1 - index;
+                        }
+                      : null,
                   itemBuilder: (context, index) {
                     final message = messages[messages.length - 1 - index];
                     final previous = index + 1 < messages.length
                         ? messages[messages.length - 2 - index]
                         : null;
-                    return _MessageRow(
+                    final row = _MessageRow(
                       grouped:
                           night &&
                           previous != null &&
@@ -238,17 +264,28 @@ class _ChatPanelState extends State<ChatPanel> {
                         _focus.requestFocus();
                       },
                     );
+                    if (!prism) return row;
+                    return LivingEntry(
+                      key: ValueKey(identity(message)),
+                      index: index,
+                      travel: index == 0 && arriving ? 26 : 11,
+                      child: row,
+                    );
                   },
                 ),
         ),
-        if (night && !short && widget.room.unread > 0)
-          TextButton.icon(
-            onPressed: () {
-              setState(() => widget.room.unread = 0);
-              _scrollToLatest();
-            },
-            icon: const Icon(Icons.arrow_downward_rounded),
-            label: Text('${widget.room.unread} new'),
+        if ((night || prism) && !short && widget.room.unread > 0)
+          LivingEntry(
+            child: LivingControl(
+              child: TextButton.icon(
+                onPressed: () {
+                  setState(() => widget.room.unread = 0);
+                  _scrollToLatest();
+                },
+                icon: const Icon(Icons.arrow_downward_rounded),
+                label: Text('${widget.room.unread} new'),
+              ),
+            ),
           ),
         if (AppScope.of(context).reactionFailed)
           Semantics(
@@ -267,6 +304,16 @@ class _ChatPanelState extends State<ChatPanel> {
         AnimatedSwitcher(
           duration: context.motion(WtMotion.arrival),
           switchInCurve: WtMotion.standard,
+          layoutBuilder: prism
+              ? (current, previous) => Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    for (final old in previous)
+                      IgnorePointer(child: ExcludeSemantics(child: old)),
+                    ?current,
+                  ],
+                )
+              : AnimatedSwitcher.defaultLayoutBuilder,
           transitionBuilder: (child, animation) => SizeTransition(
             sizeFactor: animation,
             child: FadeTransition(opacity: animation, child: child),
@@ -274,10 +321,14 @@ class _ChatPanelState extends State<ChatPanel> {
           child: _reply == null
               ? null
               : Padding(
+                  key: prism ? ValueKey(_reply!.id) : null,
                   padding: EdgeInsets.fromLTRB(12, short ? 0 : 4, 12, 0),
-                  child: _ReplyComposerPreview(
-                    target: _reply!,
-                    onCancel: () => setState(() => _reply = null),
+                  child: LivingEntry(
+                    travel: 9,
+                    child: _ReplyComposerPreview(
+                      target: _reply!,
+                      onCancel: () => setState(() => _reply = null),
+                    ),
                   ),
                 ),
         ),
@@ -310,12 +361,9 @@ class _ChatPanelState extends State<ChatPanel> {
                     constraints: const BoxConstraints(
                       minHeight: WtSize.composer,
                     ),
-                    child: GlassSurface(
-                      tier: GlassTier.liquid,
-                      blur: night && !context.soulStill ? 6 : 0,
-                      radius: BorderRadius.circular(Radii.composer),
-                      shadow: WtElevation.e1(p.isDark),
+                    child: _ComposerSurface(
                       child: TextField(
+                        contextMenuBuilder: livingTextMenu,
                         focusNode: _focus,
                         onEditingComplete: () {},
                         controller: _controller,
@@ -327,13 +375,15 @@ class _ChatPanelState extends State<ChatPanel> {
                         decoration: InputDecoration(
                           isDense: true,
                           hintText: 'Type a message…',
-                          prefixIcon: IconButton(
-                            tooltip: 'Reactions',
-                            onPressed: _react,
-                            color: p.accentStrong,
-                            icon: const Icon(
-                              Icons.add_reaction_outlined,
-                              size: WtSize.glyph,
+                          prefixIcon: LivingControl(
+                            child: IconButton(
+                              tooltip: 'Reactions',
+                              onPressed: _react,
+                              color: p.accentStrong,
+                              icon: const Icon(
+                                Icons.add_reaction_outlined,
+                                size: WtSize.glyph,
+                              ),
                             ),
                           ),
                           hintStyle: t.bodyL.copyWith(color: p.textSecondary),
@@ -349,20 +399,103 @@ class _ChatPanelState extends State<ChatPanel> {
                 ),
               ),
               const SizedBox(width: 8),
-              _SendButton(onSend: _send),
+              LivingControl(
+                child: _SendButton(onSend: _send, controller: _controller),
+              ),
               if (showMomo && right) mascot(),
             ],
           ),
         ),
       ],
     );
+    if (prism) {
+      return LivingChatAtmosphere(
+        room: widget.room,
+        controller: _controller,
+        child: conversation,
+      );
+    }
     return night ? SoulChatBackdrop(child: conversation) : conversation;
   }
 }
 
+class _ComposerSurface extends StatelessWidget {
+  const _ComposerSurface({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.appearance?.living == true) {
+      return LivingControl(
+        search: true,
+        child: PrismPane(padding: EdgeInsets.zero, child: child),
+      );
+    }
+    return GlassSurface(
+      tier: GlassTier.liquid,
+      blur: context.soulNight && !context.soulStill ? 6 : 0,
+      radius: BorderRadius.circular(Radii.composer),
+      shadow: WtElevation.e1(context.palette.isDark),
+      child: child,
+    );
+  }
+}
+
+class _PrismMessageFocus extends StatefulWidget {
+  const _PrismMessageFocus({required this.onActivate, required this.child});
+  final VoidCallback onActivate;
+  final Widget child;
+
+  @override
+  State<_PrismMessageFocus> createState() => _PrismMessageFocusState();
+}
+
+class _PrismMessageFocusState extends State<_PrismMessageFocus> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) => FocusableActionDetector(
+    mouseCursor: SystemMouseCursors.click,
+    onShowFocusHighlight: (value) => setState(() => _focused = value),
+    onShowHoverHighlight: (value) => setState(() => _hovered = value),
+    shortcuts: const {
+      SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+      SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+    },
+    actions: {
+      ActivateIntent: CallbackAction<ActivateIntent>(
+        onInvoke: (_) {
+          widget.onActivate();
+          return null;
+        },
+      ),
+    },
+    child: AnimatedContainer(
+      duration: PrismEffects.of(context).duration,
+      constraints: const BoxConstraints(minHeight: 48),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: _hovered
+            ? PrismTokens.white.withValues(alpha: .24)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: _focused
+              ? Theme.of(context).colorScheme.onSurface
+              : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      child: widget.child,
+    ),
+  );
+}
+
 class _SendButton extends StatefulWidget {
-  const _SendButton({required this.onSend});
+  const _SendButton({required this.onSend, required this.controller});
   final VoidCallback onSend;
+  final TextEditingController controller;
 
   @override
   State<_SendButton> createState() => _SendButtonState();
@@ -380,6 +513,8 @@ class _SendButtonState extends State<_SendButton> {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    final prism = context.appearance?.living == true;
     return ValueListenableBuilder(
       valueListenable: _states,
       builder: (context, states, child) {
@@ -395,7 +530,14 @@ class _SendButtonState extends State<_SendButton> {
             width: WtSize.composer,
             height: WtSize.composer,
             decoration: BoxDecoration(
-              gradient: palette.action,
+              gradient: prism
+                  ? LinearGradient(
+                      colors: [
+                        scheme.primary,
+                        Color.lerp(scheme.primary, scheme.onSurface, .36)!,
+                      ],
+                    )
+                  : palette.action,
               borderRadius: BorderRadius.circular(pressed ? 14 : Radii.send),
               border: states.contains(WidgetState.focused)
                   ? Border.all(color: palette.borderFocus, width: WtSize.focus)
@@ -412,11 +554,26 @@ class _SendButtonState extends State<_SendButton> {
         statesController: _states,
         tooltip: 'Send',
         onPressed: widget.onSend,
-        icon: const Icon(
-          Icons.send_rounded,
-          color: Colors.white,
-          size: WtSize.glyph,
-        ),
+        icon: prism
+            ? ValueListenableBuilder(
+                valueListenable: widget.controller,
+                builder: (context, value, _) {
+                  final ready = value.text.trim().isNotEmpty;
+                  return LivingChange(
+                    value: ready,
+                    child: Icon(
+                      ready ? Icons.send_rounded : Icons.send_outlined,
+                      color: scheme.onPrimary,
+                      size: WtSize.glyph,
+                    ),
+                  );
+                },
+              )
+            : const Icon(
+                Icons.send_rounded,
+                color: Colors.white,
+                size: WtSize.glyph,
+              ),
       ),
     );
   }
@@ -463,11 +620,13 @@ class _ReplyComposerPreview extends StatelessWidget {
               ],
             ),
           ),
-          IconButton(
-            tooltip: 'Cancel reply',
-            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            onPressed: onCancel,
-            icon: const Icon(Icons.close_rounded, size: 18),
+          LivingControl(
+            child: IconButton(
+              tooltip: 'Cancel reply',
+              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+              onPressed: onCancel,
+              icon: const Icon(Icons.close_rounded, size: 18),
+            ),
           ),
         ],
       ),
@@ -537,6 +696,7 @@ class _MessageRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final t = context.type;
+    final prism = context.appearance?.living == true;
     if (message.isSystem) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: Spacing.s3),
@@ -561,41 +721,58 @@ class _MessageRow extends StatelessWidget {
     Future<void> actions() async {
       final choice = await showModalBottomSheet<String>(
         context: context,
-        backgroundColor: p.obsidian,
-        showDragHandle: true,
+        backgroundColor: prism ? Colors.transparent : p.obsidian,
+        showDragHandle: !prism,
         useSafeArea: true,
         isScrollControlled: true,
         sheetAnimationStyle: context.sheetMotion,
-        builder: (sheet) => SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: Text(
-                    message.authorName,
-                    style: t.label.copyWith(color: p.accentStrong),
+        builder: (sheet) {
+          final content = SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    title: Text(
+                      message.authorName,
+                      style: t.label.copyWith(color: p.accentStrong),
+                    ),
+                    subtitle: Text(
+                      message.text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  subtitle: Text(
-                    message.text,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                  LivingEntry(
+                    index: 1,
+                    child: LivingControl(
+                      card: true,
+                      child: ListTile(
+                        leading: const Icon(Icons.reply_rounded),
+                        title: const Text('Reply'),
+                        onTap: () => Navigator.pop(sheet, 'reply'),
+                      ),
+                    ),
                   ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.reply_rounded),
-                  title: const Text('Reply'),
-                  onTap: () => Navigator.pop(sheet, 'reply'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.add_reaction_outlined),
-                  title: const Text('React to message'),
-                  onTap: () => Navigator.pop(sheet, 'react'),
-                ),
-              ],
+                  LivingEntry(
+                    index: 2,
+                    child: LivingControl(
+                      card: true,
+                      child: ListTile(
+                        leading: const Icon(Icons.add_reaction_outlined),
+                        title: const Text('React to message'),
+                        onTap: () => Navigator.pop(sheet, 'react'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+          return prism
+              ? PrismRoomSheet(title: 'Message', child: content)
+              : content;
+        },
       );
       if (!context.mounted) return;
       if (choice == 'reply') onReply();
@@ -620,6 +797,12 @@ class _MessageRow extends StatelessWidget {
               if (!mine) ...[
                 if (grouped)
                   const SizedBox(width: 34)
+                else if (prism)
+                  PrismAvatar(
+                    name: message.authorName,
+                    seed: message.avatarSeed,
+                    size: 34,
+                  )
                 else if (context.soulNight)
                   SoulAnchor(
                     actor: message.authorId,
@@ -655,7 +838,9 @@ class _MessageRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: t.author.copyWith(
-                                color: context.soulNight
+                                color: prism
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : context.soulNight
                                     ? Color(
                                         Soul.fromSeed(
                                           message.avatarSeed,
@@ -676,7 +861,8 @@ class _MessageRow extends StatelessWidget {
                           ),
                         ],
                       ),
-                    if (message.replyTo case final target?) _Quote(target),
+                    if (message.replyTo case final target?)
+                      LivingEntry(index: 1, travel: 7, child: _Quote(target)),
                     const SizedBox(height: 3),
                     reactionStickerFor(message.text) ?? _MessageText(message),
                     if (message.reactions.isNotEmpty)
@@ -711,11 +897,18 @@ class _MessageRow extends StatelessWidget {
         ),
       ),
     );
+    if (prism) {
+      return LivingControl(
+        card: true,
+        child: _PrismMessageFocus(onActivate: actions, child: row),
+      );
+    }
     if (!latest || context.reduceMotion) return row;
     return TweenAnimationBuilder<double>(
       key: ValueKey(message.id),
       duration: context.soulNight
-          ? const Duration(milliseconds: 220) : WtMotion.arrival,
+          ? const Duration(milliseconds: 220)
+          : WtMotion.arrival,
       tween: Tween(begin: arriving ? 0 : 1, end: 1),
       curve: WtMotion.standard,
       child: row,
@@ -734,6 +927,19 @@ class _MessageText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    if (context.appearance?.living == true) {
+      return PrismPane(
+        cut: message.isOwn,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Text(
+          message.text,
+          style: context.type.body.copyWith(
+            color: Theme.of(context).colorScheme.onSurface,
+            height: 1.48,
+          ),
+        ),
+      );
+    }
     final body = Text(
       message.text,
       style: context.soulNight
@@ -748,7 +954,10 @@ class _MessageText extends StatelessWidget {
     if (!message.isOwn && !night) return body;
     final mine = message.isOwn;
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: night ? 14 : 12, vertical: night ? 10 : 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: night ? 14 : 12,
+        vertical: night ? 10 : 8,
+      ),
       decoration: BoxDecoration(
         gradient: palette.sheen(mine ? palette.accentSoft : palette.glassThin),
         borderRadius: BorderRadius.only(
@@ -757,14 +966,22 @@ class _MessageText extends StatelessWidget {
           bottomLeft: const Radius.circular(18),
           bottomRight: Radius.circular(mine ? 7 : 18),
         ),
-        border: night ? Border.all(color: mine
-            ? palette.accentBase.withValues(alpha: .35)
-            : palette.borderHairline) : Border(top: BorderSide(color: palette.borderStrong)),
-        boxShadow: night && mine ? [BoxShadow(
-          color: palette.accentBase.withValues(alpha: .06),
-          blurRadius: 14,
-          offset: const Offset(0, 4),
-        )] : null,
+        border: night
+            ? Border.all(
+                color: mine
+                    ? palette.accentBase.withValues(alpha: .35)
+                    : palette.borderHairline,
+              )
+            : Border(top: BorderSide(color: palette.borderStrong)),
+        boxShadow: night && mine
+            ? [
+                BoxShadow(
+                  color: palette.accentBase.withValues(alpha: .06),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ]
+            : null,
       ),
       child: body,
     );
@@ -787,68 +1004,90 @@ class _ReactionCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final prism = context.appearance?.living == true;
+    final scheme = Theme.of(context).colorScheme;
     final label = Text(
       '$count',
       key: ValueKey(count),
       style: context.type.count.copyWith(
-        color: selected ? palette.accentStrong : palette.textSecondary,
+        color: prism
+            ? selected
+                  ? scheme.onPrimary
+                  : scheme.onSurface
+            : selected
+            ? palette.accentStrong
+            : palette.textSecondary,
       ),
     );
-    return MergeSemantics(
-      child: Semantics(
-        selected: selected,
-        child: TextButton(
-          onPressed: onToggle,
-          style:
-              TextButton.styleFrom(
-                foregroundColor: selected
-                    ? palette.accentStrong
-                    : palette.textSecondary,
-                backgroundColor: selected
-                    ? palette.accentSoft
-                    : palette.glassThin,
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                minimumSize: const Size(48, 30),
-                tapTargetSize: MaterialTapTargetSize.padded,
-                animationDuration: context.motion(WtMotion.feedback),
-              ).copyWith(
-                side: WidgetStateProperty.resolveWith((states) {
-                  if (states.contains(WidgetState.focused)) {
+    return LivingControl(
+      selected: selected,
+      child: MergeSemantics(
+        child: Semantics(
+          selected: selected,
+          child: TextButton(
+            onPressed: onToggle,
+            style:
+                TextButton.styleFrom(
+                  foregroundColor: selected
+                      ? palette.accentStrong
+                      : palette.textSecondary,
+                  backgroundColor: prism
+                      ? selected
+                            ? scheme.primary
+                            : scheme.surface.withValues(alpha: .8)
+                      : selected
+                      ? palette.accentSoft
+                      : palette.glassThin,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  minimumSize: Size(48, prism ? 48 : 30),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                  animationDuration: context.motion(WtMotion.feedback),
+                ).copyWith(
+                  side: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.focused)) {
+                      return BorderSide(
+                        color: palette.borderFocus,
+                        width: WtSize.focus,
+                      );
+                    }
                     return BorderSide(
-                      color: palette.borderFocus,
-                      width: WtSize.focus,
+                      color: selected
+                          ? palette.accentBase
+                          : palette.borderHairline,
                     );
-                  }
-                  return BorderSide(
-                    color: selected
-                        ? palette.accentBase
-                        : palette.borderHairline,
-                  );
-                }),
-              ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedScale(
-                duration: context.motion(WtMotion.feedback),
-                scale: selected ? 1.08 : 1,
-                child:
-                    reactionStickerFor(symbol, size: 20) ??
-                    Text(
-                      symbol,
-                      style: const TextStyle(fontSize: 19, height: 1.1),
-                    ),
-              ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: context.soulNight
-                    ? AnimatedSwitcher(
-                        duration: context.motion(const Duration(milliseconds: 160)),
-                        child: label,
-                      )
-                    : label,
-              ),
-            ],
+                  }),
+                ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedScale(
+                  duration: context.motion(WtMotion.feedback),
+                  scale: selected ? 1.08 : 1,
+                  child:
+                      reactionStickerFor(symbol, size: 20) ??
+                      Text(
+                        symbol,
+                        style: const TextStyle(fontSize: 19, height: 1.1),
+                      ),
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: prism
+                      ? LivingChange(value: count, child: label)
+                      : context.soulNight
+                      ? AnimatedSwitcher(
+                          duration: context.motion(
+                            const Duration(milliseconds: 160),
+                          ),
+                          child: label,
+                        )
+                      : label,
+                ),
+              ],
+            ),
           ),
         ),
       ),

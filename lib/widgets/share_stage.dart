@@ -4,6 +4,8 @@ import '../models/models.dart';
 import '../models/reaction_catalog.dart';
 import '../services/party_media.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/prism_social_activity.dart' show LivingChange;
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import 'chat_panel.dart';
@@ -16,7 +18,22 @@ import 'social_sheet.dart';
 Future<void> startScreen(BuildContext context,AppState state)async{
   if(!state.canShareScreen)return;
   final room=state.activeRoom;
-  final consent=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(title:const Text('Share your screen?'),content:const Text('Everyone in this room can see your screen, including notifications. On Windows, the entire primary display is shared.'),actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Share screen'))]));
+  final consent = await showDialog<bool>(
+    context: context,
+    animationStyle: context.appearance?.living == true && context.prismStill
+        ? AnimationStyle.noAnimation
+        : null,
+    builder: (context) => LivingOverlay(
+      child: AlertDialog(
+        title: const Text('Share your screen?'),
+        content: const Text('Everyone in this room can see your screen, including notifications. On Windows, the entire primary display is shared.'),
+        actions: [
+          LivingControl(child: TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel'))),
+          LivingControl(child: FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Share screen'))),
+        ],
+      ),
+    ),
+  );
   if(consent!=true || !context.mounted || !state.canShareScreen || room!=state.activeRoom)return;
   await state.media.video(true);
   if(context.mounted && room==state.activeRoom && state.media.screenError!=null)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(state.media.screenError!)));
@@ -40,15 +57,23 @@ class _ShareStageState extends State<ShareStage>{
   int sequence=0;
   late AppState app;
   bool _clean=false;
+  bool _accessible = false;
   @override
   void didUpdateWidget(ShareStage oldWidget){
     super.didUpdateWidget(oldWidget);
-    if(_clean && widget.fullscreen) bubbles.clear();
+    if(oldWidget.room != widget.room || _clean && widget.fullscreen) bubbles.clear();
   }
   @override
   void didChangeDependencies(){
     super.didChangeDependencies();app=AppScope.of(context);
     _clean=context.soulNight;
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    if (_accessible != accessible) {
+      _accessible = accessible;
+      visible = true;
+      hide?.cancel();
+      hide = null;
+    }
     if(_clean && widget.fullscreen) bubbles.clear();
     reactions??=app.floating.stream.listen((emoji){
       if(!mounted||(_clean && widget.fullscreen)||bubbles.length>=5)return;
@@ -61,12 +86,15 @@ class _ShareStageState extends State<ShareStage>{
     final room = widget.room;
     final choice = await showModalBottomSheet<String>(
       context: context,
-      builder: (sheet) => SafeArea(child: Wrap(children: [
-        for (final emoji in quickReactions)
-          TextButton(onPressed: () => Navigator.pop(sheet, emoji),
-              child: Text(emoji, style: const TextStyle(fontSize: 26))),
-        TextButton(onPressed: () => Navigator.pop(sheet, 'more'), child: const Text('More')),
-      ])),
+      sheetAnimationStyle: context.sheetMotion,
+      builder: (sheet) => LivingOverlay(child: SafeArea(child: Wrap(children: [
+        for (final (index, emoji) in quickReactions.indexed)
+          LivingEntry(index: index, child: LivingControl(child: TextButton(
+            onPressed: () => Navigator.pop(sheet, emoji),
+            child: Text(emoji, style: const TextStyle(fontSize: 26)),
+          ))),
+        LivingControl(child: TextButton(onPressed: () => Navigator.pop(sheet, 'more'), child: const Text('More'))),
+      ]))),
     );
     if (!mounted || choice == null || room != app.activeRoom) return;
     if (choice == 'more') {
@@ -78,6 +106,7 @@ class _ShareStageState extends State<ShareStage>{
 
   void wake(){
     if(!visible)setState(()=>visible=true);
+    if (_accessible) return;
     hide?.cancel();hide=Timer(const Duration(seconds:4),(){if(mounted)setState(()=>visible=false);});
   }
   @override
@@ -89,7 +118,14 @@ class _ShareStageState extends State<ShareStage>{
     final media=app.media;
     final showFrames=!app.isHost && !paused && media.viewing && !media.screenStarting;
     final landscape=MediaQuery.orientationOf(context)==Orientation.landscape;
-    Widget button(IconData icon,String label,VoidCallback action)=>IconButton(style:IconButton.styleFrom(minimumSize:const Size.square(48)),tooltip:label,onPressed:(){wake();action();},icon:Icon(icon,color:Colors.white));
+    Widget button(IconData icon, String label, VoidCallback action) => LivingControl(
+      child: IconButton(
+        style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+        tooltip: label,
+        onPressed: () { wake(); action(); },
+        icon: LivingChange(value: icon, child: Icon(icon, color: Colors.white)),
+      ),
+    );
     final controls=[
       if(app.isHost)...[
         button(Icons.stop_screen_share,'Stop sharing',app.stopScreenShare),
@@ -112,13 +148,99 @@ class _ShareStageState extends State<ShareStage>{
       if(showFrames)RepaintBoundary(child:_ScreenFrames(key:ValueKey(media.screenSession),media:media))
       else Center(child:GlassSurface(tier:GlassTier.cinema,padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,children:[
         Text(media.screenError??(paused?'Sharing paused':app.isHost?(media.publishing?'Sharing your screen':'Screen capture ended'):'Waiting for screen…'),style:const TextStyle(color:Colors.white)),
-        if(!app.isHost && media.screenError!=null)TextButton(onPressed:media.retryScreen,child:const Text('Retry')),
-        if(app.isHost && !media.publishing)TextButton(onPressed:app.stopScreenShare,child:const Text('Return to video')),
+        if(!app.isHost && media.screenError!=null)LivingChrome(child:LivingControl(child:TextButton(onPressed:media.retryScreen,child:const Text('Retry')))),
+        if(app.isHost && !media.publishing)LivingChrome(child:LivingControl(child:TextButton(onPressed:app.stopScreenShare,child:const Text('Return to video')))),
       ]))),
-      for(final entry in bubbles.entries) IgnorePointer(key:ValueKey(entry.key),child:TweenAnimationBuilder<double>(duration:const Duration(milliseconds:1800),tween:Tween(begin:0,end:1),onEnd:(){if(mounted)setState(()=>bubbles.remove(entry.key));},builder:(_,progress,child)=>Align(alignment:Alignment(-.7+(entry.key%5)*.34,.68-progress),child:Opacity(opacity:1-progress,child:child)),child:Text(entry.value,style:const TextStyle(fontSize:38)))),
-      SafeArea(child:Align(alignment:landscape?Alignment.centerRight:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.all(10),child:IgnorePointer(ignoring:!visible,child:AnimatedOpacity(opacity:visible?1:0,duration:context.motion(WtMotion.arrival),child:GlassSurface(tier:GlassTier.cinema,radius:BorderRadius.circular(Radii.composer),child:SingleChildScrollView(scrollDirection:landscape?Axis.vertical:Axis.horizontal,child:Flex(mainAxisSize:MainAxisSize.min,direction:landscape?Axis.vertical:Axis.horizontal,children:controls)))))))),
+      for(final entry in bubbles.entries) IgnorePointer(
+        key: ValueKey(entry.key),
+        child: _SharedReaction(
+          id: entry.key,
+          symbol: entry.value,
+          still: context.appearance?.living == true && context.prismStill,
+          done: () { if (mounted) setState(() => bubbles.remove(entry.key)); },
+        ),
+      ),
+      SafeArea(child: Align(
+        alignment: landscape ? Alignment.centerRight : Alignment.bottomCenter,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: ExcludeFocus(excluding: !visible, child: IgnorePointer(
+            ignoring: !visible,
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: context.motion(WtMotion.arrival),
+              child: LivingChrome(child: GlassSurface(
+                tier: GlassTier.cinema,
+                radius: BorderRadius.circular(Radii.composer),
+                child: SingleChildScrollView(
+                  scrollDirection: landscape ? Axis.vertical : Axis.horizontal,
+                  child: Flex(
+                    mainAxisSize: MainAxisSize.min,
+                    direction: landscape ? Axis.vertical : Axis.horizontal,
+                    children: controls,
+                  ),
+                ),
+              )),
+            ),
+          )),
+        ),
+      )),
     ]))));
   }
+}
+
+class _SharedReaction extends StatelessWidget {
+  const _SharedReaction({required this.id, required this.symbol, required this.still, required this.done});
+  final int id;
+  final String symbol;
+  final bool still;
+  final VoidCallback done;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = Text(symbol, style: const TextStyle(fontSize: 38));
+    final horizontal = -.7 + (id % 5) * .34;
+    if (still) {
+      return _StillReaction(done: done, child: Align(alignment: Alignment(horizontal, .38), child: icon));
+    }
+    return TweenAnimationBuilder<double>(
+      duration: const Duration(milliseconds: 1800),
+      tween: Tween(begin: 0, end: 1),
+      onEnd: done,
+      builder: (_, progress, child) => Align(
+        alignment: Alignment(horizontal, .68 - progress),
+        child: Opacity(opacity: 1 - progress, child: child),
+      ),
+      child: icon,
+    );
+  }
+}
+
+class _StillReaction extends StatefulWidget {
+  const _StillReaction({required this.done, required this.child});
+  final VoidCallback done;
+  final Widget child;
+  @override
+  State<_StillReaction> createState() => _StillReactionState();
+}
+
+class _StillReactionState extends State<_StillReaction> {
+  late final Timer _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    _expiry = Timer(const Duration(milliseconds: 1800), widget.done);
+  }
+
+  @override
+  void dispose() {
+    _expiry.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _ScreenFrames extends StatefulWidget {

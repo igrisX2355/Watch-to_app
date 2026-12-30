@@ -10,6 +10,7 @@ import 'inputs.dart';
 import 'panel_sheet.dart';
 import 'share_stage.dart';
 import '../soul_night/themes.dart';
+import '../soul_night/living_motion.dart';
 
 Future<void> showPlayerSettings(BuildContext context) async {
   final share = await showModalBottomSheet<bool>(
@@ -20,7 +21,8 @@ Future<void> showPlayerSettings(BuildContext context) async {
     backgroundColor: Colors.transparent,
     builder: (c) => const _PlayerSettingsSheet(),
   );
-  if(share==true && context.mounted)await startScreen(context,AppScope.of(context));
+  if (share == true && context.mounted)
+    await startScreen(context, AppScope.of(context));
 }
 
 class _PlayerSettingsSheet extends StatefulWidget {
@@ -60,18 +62,32 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ThemeEntry(room:true),
+              const ThemeEntry(room: true),
               if (isWindowsDesktop) ...[
                 _label(context, 'HARDWARE ACCELERATION'),
-                _chipWrap<String>(context, items: [for (final mode in AppState.accelerationModes.entries) (mode.key, mode.value)],
-                    selected: state.acceleration, onPick: state.setAcceleration),
-                _hint(context, 'Compatibility uses software decoding and display. Try it for blocky or missing video.'),
+                _chipWrap<String>(
+                  context,
+                  items: [
+                    for (final mode in AppState.accelerationModes.entries)
+                      (mode.key, mode.value),
+                  ],
+                  selected: state.acceleration,
+                  onPick: state.setAcceleration,
+                ),
+                _hint(
+                  context,
+                  'Compatibility uses software decoding and display. Try it for blocky or missing video.',
+                ),
               ],
-              if(state.canShareScreen)ListTile(
-                leading:const Icon(Icons.screen_share_outlined),
-                title:const Text('Share screen'),
-                onTap:()=>Navigator.pop(context,true),
-              ),
+              if (state.canShareScreen)
+                LivingControl(
+                  card: true,
+                  child: ListTile(
+                    leading: const Icon(Icons.screen_share_outlined),
+                    title: const Text('Share screen'),
+                    onTap: () => Navigator.pop(context, true),
+                  ),
+                ),
               _label(context, 'PLAYBACK SPEED'),
               _chips(
                 context,
@@ -163,9 +179,12 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                   ),
                   const SizedBox(width: Spacing.s3),
                   Expanded(
-                    child: Slider(
-                      value: room.volume,
-                      onChanged: state.setPlayerVolume,
+                    child: LivingControl(
+                      fixed: true,
+                      child: Slider(
+                        value: room.volume,
+                        onChanged: state.setPlayerVolume,
+                      ),
                     ),
                   ),
                   SizedBox(
@@ -179,24 +198,28 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 ],
               ),
               const SizedBox(height: Spacing.s4),
-              GestureDetector(
-                onTap: () => setState(() => _stats = !_stats),
-                behavior: HitTestBehavior.opaque,
-                child: Row(
-                  children: [
-                    Icon(
-                      _stats
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 18,
-                      color: p.textTertiary,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Stats for nerds',
-                      style: t.label.copyWith(color: p.textSecondary),
-                    ),
-                  ],
+              LivingControl(
+                card: true,
+                selected: _stats,
+                child: GestureDetector(
+                  onTap: () => setState(() => _stats = !_stats),
+                  behavior: HitTestBehavior.opaque,
+                  child: Row(
+                    children: [
+                      Icon(
+                        _stats
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                        color: p.textTertiary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Stats for nerds',
+                        style: t.label.copyWith(color: p.textSecondary),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               AnimatedCrossFade(
@@ -229,11 +252,19 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                                     '${stats.width} × ${stats.height}',
                                   ),
                                   if (stats.fps > 0)
-                                    _statLine(context, 'Source FPS', stats.fps.toStringAsFixed(2)),
+                                    _statLine(
+                                      context,
+                                      'Source FPS',
+                                      stats.fps.toStringAsFixed(2),
+                                    ),
                                   if (stats.codec != null)
                                     _statLine(context, 'Codec', stats.codec!),
                                   if (stats.rendered >= 0)
-                                    _statLine(context, 'Rendered frames', '${stats.rendered}'),
+                                    _statLine(
+                                      context,
+                                      'Rendered frames',
+                                      '${stats.rendered}',
+                                    ),
                                   _statLine(
                                     context,
                                     'Dropped frames',
@@ -241,10 +272,19 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                                   ),
                                 ],
                                 if (isWindowsDesktop) ...[
-                                  for (final metric in state.desktopStats.entries)
-                                    _statLine(context, metric.key, metric.value),
+                                  for (final metric
+                                      in state.desktopStats.entries)
+                                    _statLine(
+                                      context,
+                                      metric.key,
+                                      metric.value,
+                                    ),
                                   if (state.playbackHistory.isNotEmpty)
-                                    _statLine(context, 'State', state.playbackHistory.last),
+                                    _statLine(
+                                      context,
+                                      'State',
+                                      state.playbackHistory.last,
+                                    ),
                                 ],
                                 if (isWindowsDesktop && !room.video.isLive)
                                   _statLine(

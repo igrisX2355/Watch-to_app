@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
 import 'buttons.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/prism_social_activity.dart';
 
 class PanelSheet extends StatelessWidget {
   const PanelSheet({
@@ -20,6 +22,24 @@ class PanelSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    if (context.appearance?.living == true) {
+      return PrismRoomSheet(
+        title: title,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (subtitle != null) ...[
+                Text(subtitle!),
+                const SizedBox(height: 18),
+              ],
+              child,
+            ],
+          ),
+        ),
+      );
+    }
     return SafeArea(
       top: false,
       child: Container(

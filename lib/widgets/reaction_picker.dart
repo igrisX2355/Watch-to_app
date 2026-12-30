@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../models/models.dart';
 import '../models/reaction_catalog.dart';
@@ -6,6 +7,12 @@ import '../state/app_state.dart';
 import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
 import 'glass_surface.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_stage.dart';
+import '../soul_night/prism_widgets.dart';
+import '../soul_night/prism_social_activity.dart';
+import '../soul_night/v2_tokens.dart';
 
 enum _Badge {
   premiere(
@@ -185,10 +192,19 @@ Future<bool> showReactions(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: context.palette.obsidian,
+    showDragHandle: context.appearance?.living != true,
+    backgroundColor: context.appearance?.living == true
+        ? Colors.transparent
+        : context.palette.obsidian,
     sheetAnimationStyle: context.sheetMotion,
-    builder: (context) => _ReactionPicker(target: target, floating: floating),
+    builder: (context) => context.appearance?.living == true
+        ? PrismRoomSheet(
+            title: target == null
+                ? (floating ? 'Screen reactions' : 'Sticker studio')
+                : 'React to ${target.authorName}',
+            child: _ReactionPicker(target: target, floating: floating, prism: true),
+          )
+        : _ReactionPicker(target: target, floating: floating),
   );
   if (choice == null || !context.mounted) return false;
   final state = AppScope.of(context);
@@ -226,25 +242,90 @@ Widget? reactionStickerFor(String text, {double size = 88}) {
 }
 
 class _ReactionPicker extends StatefulWidget {
-  const _ReactionPicker({this.target, required this.floating});
+  const _ReactionPicker({this.target, required this.floating, this.prism = false});
   final bool floating;
   final ChatMessage? target;
+  final bool prism;
 
   @override
   State<_ReactionPicker> createState() => _ReactionPickerState();
 }
 
-class _ReactionPickerState extends State<_ReactionPicker> {
+class _ReactionPickerState extends State<_ReactionPicker>
+    with SingleTickerProviderStateMixin {
   static const packs = reactionPacks;
-  String selected = 'Stickers';
+  final _selection = ValueNotifier('Stickers');
+  String get selected => _selection.value;
+  double _direction = 1;
+  AnimationController? _glide;
+  bool _active = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active =
+        widget.prism &&
+        LivingStage.of(context)?.running == true &&
+        TickerMode.valuesOf(context).enabled;
+    if (active && _glide == null) {
+      _glide = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 320),
+      )..forward();
+    }
+    if (_active && !active) _glide?.value = 1;
+    _active = active;
+  }
+
+  void _select(String name) {
+    if (selected == name) return;
+    final names = packs.keys.toList();
+    _direction = names.indexOf(name) < names.indexOf(selected) ? -1 : 1;
+    _selection.value = name;
+    if (_active) _glide?.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _glide?.dispose();
+    _selection.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.prism) return _content(context);
+    return ValueListenableBuilder(
+      valueListenable: _selection,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final (index, name) in packs.keys.indexed)
+              LivingEntry(
+                index: index,
+                travel: 7,
+                child: _PrismPackTab(
+                  name: name,
+                  selection: _selection,
+                  select: _select,
+                ),
+              ),
+          ],
+        ),
+      ),
+      builder: (context, value, child) =>
+          RepaintBoundary(child: _content(context, tabs: child)),
+    );
+  }
+
+  Widget _content(BuildContext context, {Widget? tabs}) {
     final palette = context.palette;
     final badges = _Badge.values.where((badge) => badge.pack == selected);
     final custom = badges.map((badge) => badge.emoji).toSet();
     final reacted = widget.target?.reactions;
     final viewer = AppScope.of(context).self?.id ?? 'you';
+    var cellIndex = 0;
     Widget cell(
       String symbol,
       Widget content, {
@@ -252,11 +333,15 @@ class _ReactionPickerState extends State<_ReactionPicker> {
       bool compact = false,
     }) {
       final chosen = reacted?[symbol]?.contains(viewer) == true;
-      return MergeSemantics(
+      final button = MergeSemantics(
         child: Semantics(
           selected: widget.target == null ? null : chosen,
           child: TextButton(
-            onPressed: () => Navigator.pop(context, symbol),
+            onPressed: () {
+              if (!widget.prism || ModalRoute.of(context)?.isCurrent == true) {
+                Navigator.pop(context, symbol);
+              }
+            },
             style:
                 TextButton.styleFrom(
                   minimumSize: const Size.square(50),
@@ -291,6 +376,14 @@ class _ReactionPickerState extends State<_ReactionPicker> {
           ),
         ),
       );
+      if (!widget.prism) return button;
+      return _PackCell(
+        key: ValueKey((selected, symbol)),
+        animation: _active ? _glide : null,
+        index: cellIndex++,
+        direction: _direction,
+        child: LivingControl(selected: chosen, child: button),
+      );
     }
 
     final emoji = packs[selected]!
@@ -302,55 +395,75 @@ class _ReactionPickerState extends State<_ReactionPicker> {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
         child: Column(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      widget.target == null
-                          ? (widget.floating ? 'Screen reactions' : 'Sticker studio')
-                          : 'React to ${widget.target!.authorName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.type.h2,
-                    ),
-                  ),
-                ),
-                const CloseButton(),
-              ],
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
+            if (!widget.prism)
+              Row(
                 children: [
-                  for (final name in packs.keys)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(name),
-                        selected: selected == name,
-                        showCheckmark: false,
-                        selectedColor: context.palette.accentSoft,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(Radii.lg),
-                        ),
-                        labelStyle: context.type.label.copyWith(
-                          color: selected == name
-                              ? palette.accentStrong
-                              : palette.textSecondary,
-                        ),
-                        side: BorderSide(
-                          color: selected == name
-                              ? context.palette.accentBase
-                              : context.palette.borderHairline,
-                        ),
-                        onSelected: (_) => setState(() => selected = name),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        widget.target == null
+                            ? (widget.floating ? 'Screen reactions' : 'Sticker studio')
+                            : 'React to ${widget.target!.authorName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.type.h2,
                       ),
                     ),
+                  ),
+                  const CloseButton(),
                 ],
               ),
-            ),
+            tabs ??
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final name in packs.keys)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(name),
+                            selected: selected == name,
+                            showCheckmark: false,
+                            selectedColor: widget.prism
+                                ? context.glassAccent
+                                : context.palette.accentSoft,
+                            padding: widget.prism
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 14,
+                                  )
+                                : null,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(Radii.lg),
+                            ),
+                            labelStyle: context.type.label.copyWith(
+                              color: widget.prism
+                                  ? selected == name
+                                        ? context.glassOnAccent
+                                        : context.glassInk
+                                  : selected == name
+                                  ? palette.accentStrong
+                                  : palette.textSecondary,
+                            ),
+                            side: BorderSide(
+                              color: selected == name
+                                  ? context.palette.accentBase
+                                  : context.palette.borderHairline,
+                            ),
+                            onSelected: (_) {
+                              if (widget.prism) {
+                                _selection.value = name;
+                              } else {
+                                setState(() => _selection.value = name);
+                              }
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
             const SizedBox(height: Spacing.s4),
             if (badges.isNotEmpty) ...[
               GlassSurface(
@@ -420,9 +533,11 @@ class _ReactionPickerState extends State<_ReactionPicker> {
                             Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _Sticker(
-                                  reaction,
-                                  size: (width - 12).clamp(48, 76),
+                                RepaintBoundary(
+                                  child: _Sticker(
+                                    reaction,
+                                    size: (width - 12).clamp(48, 76),
+                                  ),
                                 ),
                                 Text(
                                   reaction.label,
@@ -445,6 +560,143 @@ class _ReactionPickerState extends State<_ReactionPicker> {
       ),
     );
   }
+}
+
+class _PackCell extends SingleChildRenderObjectWidget {
+  const _PackCell({
+    super.key,
+    required this.animation,
+    required this.index,
+    required this.direction,
+    required super.child,
+  });
+  final Animation<double>? animation;
+  final int index;
+  final double direction;
+
+  @override
+  _CellTransform createRenderObject(BuildContext context) =>
+      _CellTransform()..configure(this);
+
+  @override
+  void updateRenderObject(BuildContext context, _CellTransform renderObject) =>
+      renderObject.configure(this);
+}
+
+class _CellTransform extends RenderTransform {
+  _CellTransform()
+    : super(
+        transform: Matrix4.identity(),
+        alignment: Alignment.center,
+        transformHitTests: false,
+      );
+  Animation<double>? _animation;
+  late Interval _interval;
+  late double _direction;
+  final _matrix = Matrix4.identity();
+
+  void configure(_PackCell cell) {
+    if (attached) _animation?.removeListener(_update);
+    _animation = cell.animation;
+    _interval = Interval((cell.index % 7) * .05, 1, curve: Curves.easeOutBack);
+    _direction = cell.direction;
+    if (attached) _animation?.addListener(_update);
+    _update();
+  }
+
+  void _update() {
+    final phase = 1 - _interval.transform(_animation?.value ?? 1);
+    transform = _matrix
+      ..setIdentity()
+      ..setEntry(3, 2, -.001)
+      ..translateByDouble(phase * _direction * 14, phase * 5, 0, 1)
+      ..rotateY(phase * _direction * .42)
+      ..scaleByDouble(1 - phase * .14, 1 - phase * .14, 1, 1);
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _animation?.addListener(_update);
+    _update();
+  }
+
+  @override
+  void detach() {
+    _animation?.removeListener(_update);
+    super.detach();
+  }
+}
+
+class _PrismPackTab extends StatefulWidget {
+  const _PrismPackTab({
+    required this.name,
+    required this.selection,
+    required this.select,
+  });
+  final String name;
+  final ValueNotifier<String> selection;
+  final ValueChanged<String> select;
+
+  @override
+  State<_PrismPackTab> createState() => _PrismPackTabState();
+}
+
+class _PrismPackTabState extends State<_PrismPackTab> {
+  late bool _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.selection.value == widget.name;
+    widget.selection.addListener(_changed);
+  }
+
+  void _changed() {
+    final selected = widget.selection.value == widget.name;
+    if (selected != _selected) setState(() => _selected = selected);
+  }
+
+  @override
+  void dispose() {
+    widget.selection.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 6, bottom: 6),
+    child: Stack(
+      children: [
+        PrismAction(
+          label: widget.name,
+          selected: _selected,
+          onPressed: () => widget.select(widget.name),
+        ),
+        Positioned(
+          bottom: 3,
+          left: 0,
+          right: 0,
+          child: IgnorePointer(
+            child: Center(
+              child: AnimatedContainer(
+                curve: Curves.easeOutCubic,
+                duration: LivingStage.of(context)?.running == true
+                    ? PrismTokens.transition
+                    : Duration.zero,
+                width: _selected ? 24 : 0,
+                height: 2,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.onPrimary,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _Sticker extends StatelessWidget {

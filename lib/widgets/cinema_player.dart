@@ -11,6 +11,8 @@ import '../utils/utils.dart';
 import 'player_settings_sheet.dart';
 import 'reaction_picker.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/prism_social_activity.dart' show LivingChange;
 import 'sync_badge.dart';
 
 Future<void> openYouTubeVideo(BuildContext context, AppState state) async {
@@ -59,6 +61,7 @@ class CinemaPlayer extends StatefulWidget {
 class _CinemaPlayerState extends State<CinemaPlayer> {
   Timer? _timer;
   bool _visible = true;
+  bool _accessible = false;
   bool? _playing;
   double? _preview;
   int? _revision;
@@ -67,10 +70,16 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final state = AppScope.of(context);
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    final changed = accessible != _accessible;
+    _accessible = accessible;
     if (_playing != widget.room.playing || _revision != state.sourceRevision) {
       _playing = widget.room.playing;
       _revision = state.sourceRevision;
       _preview = null;
+      _visible = true;
+      _schedule();
+    } else if (changed) {
       _visible = true;
       _schedule();
     }
@@ -78,7 +87,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
 
   void _schedule() {
     _timer?.cancel();
-    if (!widget.room.playing || MediaQuery.of(context).accessibleNavigation) {
+    if (!widget.room.playing || _accessible) {
       return;
     }
     _timer = Timer(const Duration(seconds: 2), () {
@@ -140,257 +149,284 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                     child: RepaintBoundary(child: _FlyingChat(room: room)),
                   ),
                 ),
-              IgnorePointer(
-                ignoring: !_visible,
-                child: AnimatedOpacity(
-                  opacity: _visible ? 1 : 0,
-                  duration: context.reduceMotion
-                      ? Duration.zero
-                      : WtMotion.fast,
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Color(0xa3060411),
-                          Colors.transparent,
-                          Colors.transparent,
-                          Color(0xee050410),
-                        ],
-                        stops: [0, .33, .48, 1],
-                      ),
-                    ),
-                    child: SafeArea(
-                      top: full,
-                      bottom: full,
-                      child: LayoutBuilder(
-                        builder: (context, bounds) {
-                          final small = bounds.maxHeight < 190;
-                          final short = bounds.maxHeight < 168;
-                          final narrow = bounds.maxWidth < 340;
-                          final edge = full ? 16.0 : 8.0;
-                          final transportSize = small
-                              ? 44.0
-                              : full
-                              ? 76.0
-                              : 58.0;
-                          final slider = SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              thumbColor: Colors.white,
-                              trackHeight: 4,
-                              activeTrackColor: accent.accentBase,
-                              inactiveTrackColor: Colors.white30,
-                              disabledActiveTrackColor: accent.accentBase,
-                              disabledInactiveTrackColor: Colors.white24,
-                              disabledThumbColor: Colors.white70,
-                              overlayShape: const RoundSliderOverlayShape(
-                                overlayRadius: 12,
-                              ),
-                            ),
-                            child: ListenableBuilder(
-                              listenable: timeline,
-                              builder: (context, _) => Slider(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                secondaryActiveColor: Colors.white54,
-                                value: position(),
-                                max: duration > 0 ? duration.toDouble() : 1,
-                                secondaryTrackValue: state.bufferedUntilSec
-                                    .clamp(0, duration)
-                                    .toDouble(),
-                                onChanged: canSeek
-                                    ? (value) =>
-                                          setState(() => _preview = value)
-                                    : null,
-                                onChangeEnd: canSeek
-                                    ? (value) {
-                                        setState(() => _preview = null);
-                                        state.seekTo(value.round());
-                                        _schedule();
-                                      }
-                                    : null,
-                              ),
-                            ),
-                          );
-                          return Padding(
-                            padding: EdgeInsets.symmetric(horizontal: edge),
-                            child: Stack(
-                              children: [
-                                Positioned(
-                                  top: full ? 10 : 4,
-                                  left: 4,
-                                  right: 0,
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Align(
-                                          alignment: Alignment.centerLeft,
-                                          child:
-                                              (!state.solo || state.buffering)
-                                              ? SyncBadge(
-                                                  state:
-                                                      state.buffering ||
-                                                          state.connection !=
-                                                              ConnectionStatus
-                                                                  .connected
-                                                      ? SyncState.buffering
-                                                      : SyncState.inSync,
-                                                  dense: true,
-                                                  bufferingPercent:
-                                                      state.bufferingProgress,
-                                                )
-                                              : null,
-                                        ),
-                                      ),
-                                      if (full && !state.solo) ...[
-                                        _Control(
-                                          widget.barrage
-                                              ? 'Hide flying chat'
-                                              : 'Show flying chat',
-                                          widget.barrage
-                                              ? Icons.speaker_notes_rounded
-                                              : Icons.speaker_notes_off_rounded,
-                                          widget.onBarrage,
-                                        ),
-                                        _Control(
-                                          'Reactions',
-                                          Icons.add_reaction_outlined,
-                                          () => showReactions(context),
-                                        ),
-                                      ],
-                                      _Control(
-                                        full ? 'Exit fullscreen' : 'Fullscreen',
-                                        full
-                                            ? Icons.fullscreen_exit_rounded
-                                            : Icons.fullscreen_rounded,
-                                        widget.onFullscreen,
-                                      ),
-                                    ],
+              ExcludeFocus(
+                excluding: !_visible,
+                child: IgnorePointer(
+                  ignoring: !_visible,
+                  child: AnimatedOpacity(
+                    opacity: _visible ? 1 : 0,
+                    duration: context.reduceMotion
+                        ? Duration.zero
+                        : WtMotion.fast,
+                    child: LivingChrome(
+                      child: DecoratedBox(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0xa3060411),
+                              Colors.transparent,
+                              Colors.transparent,
+                              Color(0xee050410),
+                            ],
+                            stops: [0, .33, .48, 1],
+                          ),
+                        ),
+                        child: SafeArea(
+                          top: full,
+                          bottom: full,
+                          child: LayoutBuilder(
+                            builder: (context, bounds) {
+                              final small = bounds.maxHeight < 190;
+                              final short = bounds.maxHeight < 168;
+                              final narrow = bounds.maxWidth < 340;
+                              final edge = full ? 16.0 : 8.0;
+                              final transportSize = small
+                                  ? 44.0
+                                  : full
+                                  ? 76.0
+                                  : 58.0;
+                              final slider = SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  thumbColor: Colors.white,
+                                  trackHeight: 4,
+                                  activeTrackColor: accent.accentBase,
+                                  inactiveTrackColor: Colors.white30,
+                                  disabledActiveTrackColor: accent.accentBase,
+                                  disabledInactiveTrackColor: Colors.white24,
+                                  disabledThumbColor: Colors.white70,
+                                  overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 12,
                                   ),
                                 ),
-                                if (state.isHost && !failed)
-                                  Align(
-                                    alignment: short
-                                        ? const Alignment(0, -.65)
-                                        : full
-                                        ? Alignment.center
-                                        : const Alignment(0, -.17),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (canSeek)
-                                          _Control(
-                                            'Back 10s',
-                                            Icons.replay_10_rounded,
-                                            () => state.skip(-10),
-                                            size: short ? 38 : 44,
-                                          ),
-                                        Padding(
-                                          padding: EdgeInsets.symmetric(
-                                            horizontal: short
-                                                ? 2
-                                                : full
-                                                ? 22
-                                                : 12,
-                                          ),
-                                          child: _Control(
-                                            room.wantsPlay ? 'Pause' : 'Play',
-                                            room.wantsPlay
-                                                ? Icons.pause_rounded
-                                                : Icons.play_arrow_rounded,
-                                            state.togglePlayback,
-                                            size: transportSize,
-                                            primary: true,
-                                          ),
-                                        ),
-                                        if (canSeek)
-                                          _Control(
-                                            'Forward 10s',
-                                            Icons.forward_10_rounded,
-                                            () => state.skip(10),
-                                            size: short ? 38 : 44,
-                                          ),
-                                      ],
+                                child: ListenableBuilder(
+                                  listenable: timeline,
+                                  builder: (context, _) => Slider(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
                                     ),
+                                    secondaryActiveColor: Colors.white54,
+                                    value: position(),
+                                    max: duration > 0 ? duration.toDouble() : 1,
+                                    secondaryTrackValue: state.bufferedUntilSec
+                                        .clamp(0, duration)
+                                        .toDouble(),
+                                    onChanged: canSeek
+                                        ? (value) =>
+                                              setState(() => _preview = value)
+                                        : null,
+                                    onChangeEnd: canSeek
+                                        ? (value) {
+                                            setState(() => _preview = null);
+                                            state.seekTo(value.round());
+                                            _schedule();
+                                          }
+                                        : null,
                                   ),
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: full ? 4 : 0,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SizedBox(
-                                        height: small ? 24 : 32,
-                                        child: slider,
-                                      ),
-                                      Row(
+                                ),
+                              );
+                              return Padding(
+                                padding: EdgeInsets.symmetric(horizontal: edge),
+                                child: Stack(
+                                  children: [
+                                    Positioned(
+                                      top: full ? 10 : 4,
+                                      left: 4,
+                                      right: 0,
+                                      child: Row(
                                         children: [
-                                          const SizedBox(width: 6),
                                           Expanded(
-                                            child: FittedBox(
+                                            child: Align(
                                               alignment: Alignment.centerLeft,
-                                              fit: BoxFit.scaleDown,
-                                              child: ListenableBuilder(
-                                                listenable: timeline,
-                                                builder: (context, _) => Text(
-                                                  '${formatDuration(position().round())} / ${formatDuration(duration)}',
-                                                  style: const TextStyle(
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: Colors.white,
-                                                    fontFeatures: [
-                                                      FontFeature.tabularFigures(),
-                                                    ],
+                                              child:
+                                                  (!state.solo ||
+                                                          state.buffering) &&
+                                                      !state.showAuto
+                                                  ? SyncBadge(
+                                                      state:
+                                                          state.buffering ||
+                                                              state.connection !=
+                                                                  ConnectionStatus
+                                                                      .connected
+                                                          ? SyncState.buffering
+                                                          : SyncState.inSync,
+                                                      dense: true,
+                                                      bufferingPercent: state
+                                                          .bufferingProgress,
+                                                    )
+                                                  : null,
+                                            ),
+                                          ),
+                                          if (full && !state.solo) ...[
+                                            _Control(
+                                              widget.barrage
+                                                  ? 'Hide flying chat'
+                                                  : 'Show flying chat',
+                                              widget.barrage
+                                                  ? Icons.speaker_notes_rounded
+                                                  : Icons
+                                                        .speaker_notes_off_rounded,
+                                              widget.onBarrage,
+                                            ),
+                                            _Control(
+                                              'Reactions',
+                                              Icons.add_reaction_outlined,
+                                              () => showReactions(context),
+                                            ),
+                                          ],
+                                          _Control(
+                                            full
+                                                ? 'Exit fullscreen'
+                                                : 'Fullscreen',
+                                            full
+                                                ? Icons.fullscreen_exit_rounded
+                                                : Icons.fullscreen_rounded,
+                                            widget.onFullscreen,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (state.isHost && !failed)
+                                      Align(
+                                        alignment: short
+                                            ? const Alignment(0, -.65)
+                                            : full
+                                            ? Alignment.center
+                                            : const Alignment(0, -.17),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (canSeek)
+                                              _Control(
+                                                'Back 10s',
+                                                Icons.replay_10_rounded,
+                                                () => state.skip(-10),
+                                                size: short ? 38 : 44,
+                                              ),
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                horizontal: short
+                                                    ? 2
+                                                    : full
+                                                    ? 22
+                                                    : 12,
+                                              ),
+                                              child: _Control(
+                                                room.wantsPlay
+                                                    ? 'Pause'
+                                                    : 'Play',
+                                                room.wantsPlay
+                                                    ? Icons.pause_rounded
+                                                    : Icons.play_arrow_rounded,
+                                                state.togglePlayback,
+                                                size: transportSize,
+                                                primary: true,
+                                              ),
+                                            ),
+                                            if (canSeek)
+                                              _Control(
+                                                'Forward 10s',
+                                                Icons.forward_10_rounded,
+                                                () => state.skip(10),
+                                                size: short ? 38 : 44,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    Positioned(
+                                      left: 0,
+                                      right: 0,
+                                      bottom: full ? 4 : 0,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            height: small ? 24 : 32,
+                                            child: LivingControl(
+                                              fixed: true,
+                                              enabled: canSeek,
+                                              child: slider,
+                                            ),
+                                          ),
+                                          Row(
+                                            children: [
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: FittedBox(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  fit: BoxFit.scaleDown,
+                                                  child: ListenableBuilder(
+                                                    listenable: timeline,
+                                                    builder: (context, _) => Text(
+                                                      '${formatDuration(position().round())} / ${formatDuration(duration)}',
+                                                      style: const TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                        color: Colors.white,
+                                                        fontFeatures: [
+                                                          FontFeature.tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          ),
-                                          TextButton(
-                                            style: TextButton.styleFrom(
-                                              foregroundColor: Colors.white,
-                                              minimumSize: const Size(44, 40),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
+                                              LivingControl(
+                                                child: TextButton(
+                                                  style: TextButton.styleFrom(
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    minimumSize: const Size(
+                                                      44,
+                                                      40,
+                                                    ),
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 6,
+                                                        ),
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
                                                   ),
-                                              tapTargetSize:
-                                                  MaterialTapTargetSize
-                                                      .shrinkWrap,
-                                            ),
-                                            onPressed: () =>
-                                                showPlayerSettings(context),
-                                            child: Text('${room.rate}×'),
+                                                  onPressed: () =>
+                                                      showPlayerSettings(
+                                                        context,
+                                                      ),
+                                                  child: Text('${room.rate}×'),
+                                                ),
+                                              ),
+                                              _Control(
+                                                'Captions',
+                                                Icons.closed_caption_rounded,
+                                                state.toggleCaptions,
+                                                active: room.captionsOn,
+                                                flat: true,
+                                                size: narrow ? 40 : 44,
+                                              ),
+                                              _Control(
+                                                'Playback options',
+                                                Icons.tune_rounded,
+                                                () =>
+                                                    showPlayerSettings(context),
+                                                flat: true,
+                                                size: narrow ? 40 : 44,
+                                              ),
+                                              if (full && room.allowVoice)
+                                                const SizedBox(width: 48),
+                                            ],
                                           ),
-                                          _Control(
-                                            'Captions',
-                                            Icons.closed_caption_rounded,
-                                            state.toggleCaptions,
-                                            active: room.captionsOn,
-                                            flat: true,
-                                            size: narrow ? 40 : 44,
-                                          ),
-                                          _Control(
-                                            'Playback options',
-                                            Icons.tune_rounded,
-                                            () => showPlayerSettings(context),
-                                            flat: true,
-                                            size: narrow ? 40 : 44,
-                                          ),
-                                          if (full && room.allowVoice)
-                                            const SizedBox(width: 48),
                                         ],
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                          );
-                        },
+                              );
+                            },
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -398,31 +434,59 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
               ),
               if (state.showAuto && state.activeRoom == room)
                 SafeArea(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: Material(
-                      color: const Color(0xf0202030),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Text(
-                              failed ? '${room.quality} failed' : 'Low buffer at ${room.quality}',
-                              style: const TextStyle(color: Colors.white),
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: _visible ? (full && !state.solo ? 170 : 68) : 0,
+                    ),
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Material(
+                        color: const Color(0xf0202030),
+                        borderRadius: BorderRadius.circular(12),
+                        child: LivingChrome(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  child: Text(
+                                    failed
+                                        ? '${room.quality} failed'
+                                        : 'Low buffer at ${room.quality}',
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                                LivingControl(
+                                  child: TextButton(
+                                    onPressed: () => state.respondToAuto(
+                                      room,
+                                      revision,
+                                      accept: false,
+                                    ),
+                                    child: const Text(
+                                      'Keep',
+                                      style: TextStyle(color: Colors.white),
+                                    ),
+                                  ),
+                                ),
+                                LivingControl(
+                                  child: FilledButton(
+                                    onPressed: () => state.respondToAuto(
+                                      room,
+                                      revision,
+                                      accept: true,
+                                    ),
+                                    child: const Text('Use Auto'),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          TextButton(
-                            onPressed: () => state.respondToAuto(room, revision, accept: false),
-                            child: const Text('Keep', style: TextStyle(color: Colors.white)),
-                          ),
-                          FilledButton(
-                            onPressed: () => state.respondToAuto(room, revision, accept: true),
-                            child: const Text('Use Auto'),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -434,19 +498,31 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                   child: SafeArea(
                     top: false,
                     left: false,
-                    child: IconButton.filled(
-                      key: const ValueKey('fullscreen-mic'),
-                      tooltip: liveMic ? 'Mute' : 'Unmute',
-                      onPressed: state.toggleSelfMute,
-                      style: IconButton.styleFrom(
-                        backgroundColor: liveMic
-                            ? accent.signalSync
-                            : Colors.black54,
-                        foregroundColor: liveMic ? Colors.black : Colors.white,
-                        side: const BorderSide(color: Colors.white38),
-                      ),
-                      icon: Icon(
-                        liveMic ? Icons.mic_rounded : Icons.mic_off_rounded,
+                    child: LivingChrome(
+                      child: LivingControl(
+                        selected: liveMic,
+                        child: IconButton.filled(
+                          key: const ValueKey('fullscreen-mic'),
+                          tooltip: liveMic ? 'Mute' : 'Unmute',
+                          onPressed: state.toggleSelfMute,
+                          style: IconButton.styleFrom(
+                            backgroundColor: liveMic
+                                ? accent.signalSync
+                                : Colors.black54,
+                            foregroundColor: liveMic
+                                ? Colors.black
+                                : Colors.white,
+                            side: const BorderSide(color: Colors.white38),
+                          ),
+                          icon: LivingChange(
+                            value: liveMic,
+                            child: Icon(
+                              liveMic
+                                  ? Icons.mic_rounded
+                                  : Icons.mic_off_rounded,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -479,28 +555,31 @@ class _Control extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: EdgeInsets.symmetric(horizontal: flat ? 0 : 3),
-    child: IconButton(
-      tooltip: label,
-      onPressed: onPressed,
-      icon: Icon(icon),
-      iconSize: primary ? size * .59 : WtSize.glyph,
-      style: IconButton.styleFrom(
-        fixedSize: Size.square(size),
-        minimumSize: Size.square(size),
-        padding: EdgeInsets.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        foregroundColor: active
-            ? WatchtoPalette.dark.accentStrong
-            : Colors.white,
-        backgroundColor: flat
-            ? Colors.transparent
-            : primary
-            ? const Color(0xcb271c40)
-            : const Color(0xa1100d21),
-        side: flat
-            ? null
-            : BorderSide(color: primary ? Colors.white38 : Colors.white24),
-        shape: const CircleBorder(),
+    child: LivingControl(
+      selected: active,
+      child: IconButton(
+        tooltip: label,
+        onPressed: onPressed,
+        icon: LivingChange(value: icon, child: Icon(icon)),
+        iconSize: primary ? size * .59 : WtSize.glyph,
+        style: IconButton.styleFrom(
+          fixedSize: Size.square(size),
+          minimumSize: Size.square(size),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: active
+              ? WatchtoPalette.dark.accentStrong
+              : Colors.white,
+          backgroundColor: flat
+              ? Colors.transparent
+              : primary
+              ? const Color(0xcb271c40)
+              : const Color(0xa1100d21),
+          side: flat
+              ? null
+              : BorderSide(color: primary ? Colors.white38 : Colors.white24),
+          shape: const CircleBorder(),
+        ),
       ),
     ),
   );
@@ -557,7 +636,8 @@ class _FlyingChatState extends State<_FlyingChat> {
       final retained = recent.map(_messageId).toSet();
       final current = _pending.first;
       _pending.removeWhere(
-        (message) => _isPending(message) && !retained.contains(_messageId(message)),
+        (message) =>
+            _isPending(message) && !retained.contains(_messageId(message)),
       );
       if (_pending.isEmpty || _pending.first != current) {
         _timer?.cancel();
@@ -597,29 +677,29 @@ class _FlyingChatState extends State<_FlyingChat> {
   Widget build(BuildContext context) {
     if (_pending.isEmpty) return const SizedBox.shrink();
     final message = _pending.first;
-    final still = context.reduceMotion ||
-        (context.soulNight && !context.animateSouls);
+    final still =
+        context.reduceMotion || (context.soulNight && !context.animateSouls);
     final notification = Center(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Colors.white24),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Text(
-                '${message.authorName}  ·  ${message.text}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: message.isOwn ? const Color(0xffffce82) : Colors.white,
-                ),
-              ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black54,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Text(
+            '${message.authorName}  ·  ${message.text}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: message.isOwn ? const Color(0xffffce82) : Colors.white,
             ),
           ),
+        ),
+      ),
     );
     if (still) return notification;
     return ClipRect(
