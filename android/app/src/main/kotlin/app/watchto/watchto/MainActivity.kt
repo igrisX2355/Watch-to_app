@@ -37,6 +37,7 @@ class MainActivity : FlutterActivity() {
             try {
                 when(call.method){
                     "speaker" -> { PartyMedia.listen(); result.success(null) }
+                    "voiceStatus" -> result.success(PartyMedia.voiceStatus())
                     "mic" -> {
                         if(call.arguments != true){PartyMedia.mute();result.success(true)}
                         else if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED){PartyMedia.talk();result.success(true)}

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../soul_night/appearance.dart';
 import '../soul_night/souls.dart';
+import '../soul_night/nightscape_world.dart';
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 
@@ -44,7 +45,9 @@ class WtAvatar extends StatelessWidget {
     final ring = _ringColor(p);
     final ringWidth = speaking ? 2.5 : 1.5;
 
-    Widget core = context.soulNight
+    Widget core = context.nightscape
+        ? NightscapeSoul(identity: seed.isEmpty ? name : seed, size: size, speaking: speaking)
+        : context.soulNight
         ? SoulAvatar(
             Soul.fromSeed(seed, name),
             size: size,

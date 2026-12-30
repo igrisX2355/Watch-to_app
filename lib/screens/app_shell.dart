@@ -15,6 +15,12 @@ import 'join_room_screen.dart';
 import '../routing/routes.dart';
 import '../soul_night/appearance.dart';
 import '../soul_night/lobby.dart';
+import '../soul_night/prism_settings.dart';
+import '../soul_night/prism_widgets.dart';
+import '../soul_night/v2_tokens.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
+import '../soul_night/nightscape_lobby.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -24,6 +30,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  UiExperience? _previousExperience;
   final _visited = {0};
   void _select(int index) {
     FocusScope.of(context).unfocus();
@@ -47,12 +54,114 @@ class _AppShellState extends State<AppShell> {
     Navigator.of(context).push(fadeRoute(const JoinRoomScreen()));
   }
 
+  void _openProfile(BuildContext context) {
+    Navigator.of(context).push(
+      fadeRoute(
+        Scaffold(
+          backgroundColor: context.glassBase,
+          body: const PrismScene(
+            living: true,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: LivingControl(
+                        child: BackButton(
+                          style: ButtonStyle(
+                            minimumSize: WidgetStatePropertyAll(
+                              Size.square(PrismTokens.target),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: ProfileScreen()),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openDiscovery(BuildContext context) {
+    Navigator.of(context).push(
+      fadeRoute(
+        const Scaffold(
+          body: PrismScene(
+            living: true,
+            child: SafeArea(
+              child: Column(
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: LivingControl(
+                      child: BackButton(
+                        style: ButtonStyle(
+                          minimumSize: WidgetStatePropertyAll(
+                            Size.square(PrismTokens.target),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: DiscoveryScreen()),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final compact = context.isMedium;
     final state = AppScope.of(context);
     final night = context.soulNight;
-    final pages = night
+    final prism = context.appearance?.living == true;
+    final sky = context.nightscape;
+    final pages = sky
+        ? [
+            DiscoveryScreen(
+              homeHeader: NightscapeLobby(
+                onCreate: () => _openCreate(context),
+                onJoin: () => _openJoin(context),
+                onRooms: () => _select(2),
+                onDiscover: () => _select(1),
+                onProfile: () => _openProfile(context),
+              ),
+            ),
+            const DiscoveryScreen(),
+            PrismRooms(
+              onCreate: () => _openCreate(context),
+              onJoin: () => _openJoin(context),
+              onDiscover: () => _select(1),
+            ),
+            PrismSettings(onProfile: () => _openProfile(context)),
+          ]
+        : prism
+        ? [
+            PrismLobby(
+              onCreate: () => _openCreate(context),
+              onJoin: () => _openJoin(context),
+              onExplore: () => _select(1),
+              onProfile: () => _openProfile(context),
+            ),
+            PrismRooms(
+              onCreate: () => _openCreate(context),
+              onJoin: () => _openJoin(context),
+              onDiscover: () => _openDiscovery(context),
+            ),
+            PrismSettings(onProfile: () => _openProfile(context)),
+          ]
+        : night
         ? [
             CinemaLobby(
               onCreate: () => _openCreate(context),
@@ -71,9 +180,29 @@ class _AppShellState extends State<AppShell> {
             const ProfileScreen(),
           ];
 
+    final experience = context.appearance?.experience ?? UiExperience.classic;
+    final previous = _previousExperience;
+    if (previous != null &&
+        previous != experience &&
+        (sky || previous == UiExperience.nightscape)) {
+      final destinations = switch (sky ? previous : experience) {
+        UiExperience.soulNight => sky ? const [0, 1, 3] : const [0, 1, 0, 2],
+        UiExperience.classic => sky ? const [1, 2, 3] : const [0, 0, 1, 2],
+        UiExperience.prismGlass => sky ? const [0, 2, 3] : const [0, 0, 1, 2],
+        UiExperience.nightscape => const [0, 1, 2, 3],
+      };
+      final retained = _visited.map((tab) => destinations[tab]).toSet();
+      _index = destinations[_index];
+      _visited
+        ..clear()
+        ..addAll(retained);
+    }
+    _previousExperience = experience;
     final size = MediaQuery.sizeOf(context);
     final rail = !compact || size.width >= 640 && size.height < 500;
-    final navigation = night
+    final navigation = prism
+        ? PrismDock(index: _index, rail: rail, onSelect: _select)
+        : night
         ? NightDock(index: _index, rail: rail, onSelect: _select)
         : GlassSurface(
             tier: GlassTier.smoked,
@@ -97,46 +226,55 @@ class _AppShellState extends State<AppShell> {
               onSelect: _select,
             ),
           );
-    return Scaffold(
-      body: AmbientBackground(
-        child: SafeArea(
-          child: Flex(
-            direction: rail ? Axis.horizontal : Axis.vertical,
-            children: [
-              if (rail)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 12, 0, 12),
-                  child: SizedBox(width: 94, child: navigation),
-                ),
-              Expanded(
-                key: const ValueKey('pages'),
-                child: IndexedStack(
-                  index: _index,
-                  children: [
-                    for (final (index, page) in pages.indexed)
-                      TickerMode(
-                        enabled: index == _index,
-                        child:
-                            _visited.contains(index) ||
-                                !night && state.resolver == null
-                            ? page
-                            : const SizedBox.shrink(),
-                      ),
-                  ],
-                ),
-              ),
-              if (!rail)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 540),
-                    child: navigation,
+    final content = SafeArea(
+      child: Flex(
+        direction: rail ? Axis.horizontal : Axis.vertical,
+        children: [
+          if (rail)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 12, 0, 12),
+              child: SizedBox(width: prism ? 132 : 94, child: navigation),
+            ),
+          Expanded(
+            key: const ValueKey('pages'),
+            child: IndexedStack(
+              index: _index,
+              children: [
+                for (final (index, page) in pages.indexed)
+                  TickerMode(
+                    enabled: index == _index,
+                    child:
+                        _visited.contains(index) ||
+                            !night && !prism && state.resolver == null
+                        ? prism
+                              ? ExcludeFocus(
+                                  excluding: index != _index,
+                                  child: LivingPage(
+                                    active: index == _index,
+                                    child: page,
+                                  ),
+                                )
+                              : page
+                        : const SizedBox.shrink(),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
+          if (!rail)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 540),
+                child: navigation,
+              ),
+            ),
+        ],
       ),
+    );
+    return Scaffold(
+      body: prism
+          ? PrismScene(living: true, child: content)
+          : AmbientBackground(child: content),
     );
   }
 }

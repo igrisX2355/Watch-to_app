@@ -80,57 +80,89 @@ class PartyMedia {
     });
   }
   void _poll() {
-    _timer ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+    var polling = false;
+    _timer ??= Timer.periodic(const Duration(milliseconds: 200), (_) async {
+      if (polling) return;
       final id = room;
       if (id == null) return;
-      final state = _call('status');
-      final previous = (connected, status, rtt ~/ 10, duckVideo, _speaking);
-      final oldLevels = levels;
-      if (_wanted) {
-        connected = state['connected'] == true;
-        if (!_connecting && state['voiceDenied'] == true) {
-          error = 'Voice relay rejected access. Check the relay project and signing key.';
-          stopVoice();
-          return;
-        }
-        if (connected) {
-          _retries = 0;
-          status = _managedVoice ? 'MoQ voice' : 'QUIC voice';
-          _ticks = 0;
-          rtt = state['rtt'];
-          updateVoiceLevels(
-            (state['levels'] as Map).map(
-              (key, value) =>
-                  MapEntry(key as String, (value as num).toDouble()),
-            ),
-          );
-          final speaking = mic && _silence < _quietTicks;
-          if (speaking != _speaking) {
-            _speaking = speaking;
-            final epoch = _voiceEpoch;
-            unawaited(
-              _signalVoice(id, !mic, speaking).catchError((failure) {
-                if (epoch == _voiceEpoch &&
-                    failure is ApiException &&
-                    [401, 403, 404].contains(failure.status)) {
-                  mute();
-                }
-              }),
-            );
+      polling = true;
+      final epoch = _voiceEpoch;
+      final request = _micRequest;
+      try {
+        final state = _call('status');
+        final previous = (connected, status, rtt ~/ 10, duckVideo, _speaking);
+        final oldLevels = levels;
+        if (_wanted) {
+          connected = state['connected'] == true;
+          if (!_connecting && state['voiceDenied'] == true) {
+            error = 'Voice relay rejected access. Check the relay project and signing key.';
+            stopVoice();
+            return;
           }
-        } else if (!_connecting && ++_ticks >= 45) {
-          unawaited(_retryVoice());
-        } else if (!_connecting) {
-          status = 'Connecting voice…';
+          if (connected) {
+            _retries = 0;
+            status = _managedVoice ? 'MoQ voice' : 'QUIC voice';
+            _ticks = 0;
+            rtt = state['rtt'];
+            updateVoiceLevels(
+              (state['levels'] as Map).map(
+                (key, value) =>
+                    MapEntry(key as String, (value as num).toDouble()),
+              ),
+            );
+            final speaking = mic && _silence < _quietTicks;
+            if (speaking != _speaking) {
+              _speaking = speaking;
+              final epoch = _voiceEpoch;
+              unawaited(
+                _signalVoice(id, !mic, speaking).catchError((failure) {
+                  if (epoch == _voiceEpoch &&
+                      failure is ApiException &&
+                      [401, 403, 404].contains(failure.status)) {
+                    mute();
+                  }
+                }),
+              );
+            }
+          } else if (!_connecting && ++_ticks >= 45) {
+            unawaited(_retryVoice());
+          } else if (!_connecting) {
+            status = 'Connecting voice…';
+          }
         }
-      }
-      if (previous != (connected, status, rtt ~/ 10, duckVideo, _speaking) ||
-          levels.length != oldLevels.length ||
-          levels.entries.any(
-            (sample) =>
-                (sample.value - (oldLevels[sample.key] ?? 0)).abs() > .025,
-          )) {
-        changed();
+        if (_androidCapture && _wanted && !_connecting) {
+          final health = await channel.invokeMethod<Object?>('voiceStatus')
+              .timeout(const Duration(seconds: 2));
+          if (epoch != _voiceEpoch || room != id || !_wanted) return;
+          if (health is! Map) throw StateError('Invalid voice device status');
+          if (health['output'] != true) {
+            stopVoice();
+            error = 'Voice output stopped. Join voice to retry.';
+            changed();
+            return;
+          }
+          if (mic && !_openingMic && request == _micRequest && health['capture'] != true) {
+            mute();
+            error = 'Microphone stopped. Tap to retry.';
+            changed();
+          }
+        }
+        if (previous != (connected, status, rtt ~/ 10, duckVideo, _speaking) ||
+            levels.length != oldLevels.length ||
+            levels.entries.any(
+              (sample) =>
+                  (sample.value - (oldLevels[sample.key] ?? 0)).abs() > .025,
+            )) {
+          changed();
+        }
+      } catch (_) {
+        if (epoch == _voiceEpoch && room == id && _wanted) {
+          stopVoice();
+          error = 'Voice device unavailable. Join voice to retry.';
+          changed();
+        }
+      } finally {
+        polling = false;
       }
     });
   }

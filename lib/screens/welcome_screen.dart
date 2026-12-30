@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../state/app_state.dart';
@@ -78,10 +80,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         const SizedBox(height: 12),
         Wordmark(showMark: false, size: wide ? 48 : 36),
         if(context.soulNight) Text('Same sky. Same scene.',style:type.body),
-        TextButton.icon(onPressed:()=>showThemes(context),icon:const Icon(Icons.auto_awesome_rounded),label:const Text('Themes')),
+        LivingControl(child: TextButton.icon(onPressed:()=>showThemes(context),icon:const Icon(Icons.auto_awesome_rounded),label:const Text('Themes'))),
       ],
     );
-    final form = Column(
+    final form = LivingCard(panel:true,child:Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -97,7 +99,8 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
           style: type.body.copyWith(color: palette.textSecondary),
         ),
         AvatarChoices(name:_name.text,seed:_avatar,select:(value)=>setState(()=>_avatar=value)),
-        TextField(
+        LivingControl(search:true,child: TextField(
+          contextMenuBuilder:livingTextMenu,
           controller: _name,
           onChanged:(_)=>setState((){}),
           autofocus: !context.soulNight,
@@ -123,20 +126,20 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               borderSide: BorderSide(color: palette.borderFocus, width: WtSize.focus),
             ),
           ),
-        ),
+        )),
         const SizedBox(height: 14),
-        WtButton(
+        LivingControl(enabled:!_saving,child: WtButton(
           label: 'Start watching',
           trailing: Icons.arrow_forward_rounded,
           size: WtButtonSize.lg,
           expand: true,
           loading: _saving,
           onPressed: _submit,
-        ),
+        )),
       ],
-    );
+    ));
     return Scaffold(
-      body: AmbientBackground(
+      body: AmbientBackground(living:true,
         intensity: 2,
         child: SafeArea(
           child: Center(

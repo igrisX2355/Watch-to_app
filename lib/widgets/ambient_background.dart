@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../theme/tokens.dart';
 import '../soul_night/appearance.dart';
 import '../soul_night/sky.dart';
+import '../soul_night/prism_widgets.dart';
 
 class AmbientBackground extends StatelessWidget {
   const AmbientBackground({
@@ -12,13 +13,18 @@ class AmbientBackground extends StatelessWidget {
     this.child,
     this.intensity = 1,
     this.player = false,
+    this.living = false,
   });
   final Widget? child;
   final double intensity;
   final bool player;
+  final bool living;
 
   @override
-  Widget build(BuildContext context) => context.soulNight
+  Widget build(BuildContext context) =>
+      living && !player && context.appearance?.living == true
+      ? PrismScene(living: true, child: child ?? const SizedBox.expand())
+      : context.soulNight
       ? NightSky(festoon: !player, child: child ?? const SizedBox.expand())
       : ColoredBox(
           color: context.palette.bgCanvas,

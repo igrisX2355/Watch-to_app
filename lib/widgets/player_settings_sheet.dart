@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import 'inputs.dart';
 import 'panel_sheet.dart';
 import '../soul_night/themes.dart';
+import '../soul_night/living_motion.dart';
 
 Future<void> showPlayerSettings(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -55,7 +56,7 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ThemeEntry(room:true),
+              const ThemeEntry(room: true),
               _label(context, 'PLAYBACK SPEED'),
               _chips(
                 context,
@@ -145,9 +146,12 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                   ),
                   const SizedBox(width: Spacing.s3),
                   Expanded(
-                    child: Slider(
-                      value: room.volume,
-                      onChanged: state.setPlayerVolume,
+                    child: LivingControl(
+                      fixed: true,
+                      child: Slider(
+                        value: room.volume,
+                        onChanged: state.setPlayerVolume,
+                      ),
                     ),
                   ),
                   SizedBox(
@@ -161,24 +165,28 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
                 ],
               ),
               const SizedBox(height: Spacing.s4),
-              GestureDetector(
-                onTap: () => setState(() => _stats = !_stats),
-                behavior: HitTestBehavior.opaque,
-                child: Row(
-                  children: [
-                    Icon(
-                      _stats
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 18,
-                      color: p.textTertiary,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Stats for nerds',
-                      style: t.label.copyWith(color: p.textSecondary),
-                    ),
-                  ],
+              LivingControl(
+                card: true,
+                selected: _stats,
+                child: GestureDetector(
+                  onTap: () => setState(() => _stats = !_stats),
+                  behavior: HitTestBehavior.opaque,
+                  child: Row(
+                    children: [
+                      Icon(
+                        _stats
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                        color: p.textTertiary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Stats for nerds',
+                        style: t.label.copyWith(color: p.textSecondary),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               AnimatedCrossFade(

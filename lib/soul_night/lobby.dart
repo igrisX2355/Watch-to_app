@@ -13,6 +13,8 @@ import '../widgets/glass_surface.dart';
 import '../widgets/video_feed_view.dart';
 import 'souls.dart';
 
+export 'prism_lobby.dart';
+
 class NightDock extends StatelessWidget {
   const NightDock({
     super.key,

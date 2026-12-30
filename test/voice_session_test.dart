@@ -49,6 +49,9 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(PartyMedia.channel, (call) async {
       native.add(call);
+      if (call.method == 'voiceStatus' && handler == null) {
+        return {'capture': true, 'output': true};
+      }
       return handler == null ? true : await handler!(call);
     });
     media = PartyMedia(api, () {}, androidCapture: android,
@@ -239,5 +242,115 @@ void main() {
     stale.complete({'transport': 'moq', 'publisher': false, 'ticket': 'old'});
     await first;
     expect(commands.where((entry) => entry.$1 == 'voice').map((entry) => entry.$2['ticket']), ['new']);
+  });
+
+  testWidgets('native capture loss mutes without stopping the listener or video', (tester) async {
+    setup();
+    await media.toggleMic();
+    media.publishing = true;
+    handler = (call) async => call.method == 'voiceStatus'
+        ? {'capture': false, 'output': true} : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.mic, isFalse);
+    expect(api.muted, isTrue);
+    expect(media.connected, isTrue);
+    expect(media.publishing, isTrue);
+    expect(media.error, contains('Microphone stopped'));
+    expect(commands.where((command) => command.$1 == 'stopScreen'), isEmpty);
+    media.publishing = false;
+  });
+
+  testWidgets('native output loss ends voice instead of claiming connected audio', (tester) async {
+    setup();
+    await media.toggleMic();
+    handler = (call) async => call.method == 'voiceStatus'
+        ? {'capture': true, 'output': false} : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.connected, isFalse);
+    expect(media.mic, isFalse);
+    expect(media.error, contains('Voice output stopped'));
+    expect(native.any((call) => call.method == 'stopVoice'), isTrue);
+  });
+
+  testWidgets('stale native health cannot stop a rejoined voice session', (tester) async {
+    setup();
+    await media.joinVoice();
+    final health = Completer<Object?>();
+    handler = (call) async => call.method == 'voiceStatus' ? health.future : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(native.where((call) => call.method == 'voiceStatus'), hasLength(1));
+    media.stopVoice();
+    await media.joinVoice();
+    handler = null;
+    health.complete({'capture': false, 'output': false});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.connected, isTrue);
+    expect(media.error, isNull);
+  });
+
+  testWidgets('native health requests never overlap', (tester) async {
+    setup();
+    await media.joinVoice();
+    final health = Completer<Object?>();
+    handler = (call) async => call.method == 'voiceStatus' ? health.future : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump(const Duration(seconds: 1));
+    expect(native.where((call) => call.method == 'voiceStatus'), hasLength(1));
+    health.complete({'capture': false, 'output': true});
+    await tester.pump();
+    expect(media.mic, isFalse);
+    expect(media.connected, isTrue);
+  });
+
+  testWidgets('voice health channel failure fails closed without touching playback', (tester) async {
+    setup();
+    await media.toggleMic();
+    handler = (call) async {
+      if (call.method == 'voiceStatus') throw PlatformException(code: 'device');
+      return true;
+    };
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.mic, isFalse);
+    expect(media.connected, isFalse);
+    expect(media.error, contains('Voice device unavailable'));
+    expect(commands.where((command) => command.$1 == 'stopScreen'), isEmpty);
+  });
+
+  testWidgets('stale capture health cannot mute a fresh microphone request', (tester) async {
+    setup();
+    await media.toggleMic();
+    final health = Completer<Object?>();
+    handler = (call) async => call.method == 'voiceStatus' ? health.future : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    media.mute();
+    await media.toggleMic();
+    health.complete({'capture': false, 'output': true});
+    await tester.pump();
+    expect(media.mic, isTrue);
+    expect(api.muted, isFalse);
+  });
+
+  testWidgets('native health timeout closes voice and releases microphone', (tester) async {
+    setup();
+    await media.toggleMic();
+    final health = Completer<Object?>();
+    handler = (call) async => call.method == 'voiceStatus' ? health.future : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump(const Duration(seconds: 2));
+    expect(media.connected, isFalse);
+    expect(media.mic, isFalse);
+    expect(media.error, contains('Voice device unavailable'));
+    health.complete({'capture': true, 'output': true});
+    await tester.pump();
+    expect(media.mic, isFalse);
+  });
+
+  testWidgets('speaking and native health polling preserve existing video ducking', (tester) async {
+    setup();
+    await media.toggleMic();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.duckVideo, isTrue);
+    expect(commands.where((command) => ['stopScreen', 'pause', 'screen'].contains(command.$1)), isEmpty);
   });
 }

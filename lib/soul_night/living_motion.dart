@@ -1,0 +1,384 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+
+import 'appearance.dart';
+import 'living_stage.dart';
+import 'v2_tokens.dart';
+
+class LivingControl extends StatefulWidget {
+  const LivingControl({
+    super.key,
+    required this.child,
+    this.enabled = true,
+    this.search = false,
+    this.fixed = false,
+    this.card = false,
+    this.selected,
+  });
+  final Widget child;
+  final bool enabled, search, card, fixed;
+  final bool? selected;
+  @override
+  State<LivingControl> createState() => _LivingControlState();
+}
+
+class _LivingControlState extends State<LivingControl>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  Offset _aim = Offset.zero;
+  int? _held;
+  bool _focused = false, _hovered = false, _active = false, _key = false;
+  bool get _pressed => _held != null || _key;
+
+  void _move(PointerEvent event) {
+    final box = context.size;
+    if (box == null || box.isEmpty) return;
+    final local = event.localPosition;
+    final aim = Offset(
+      (2 * local.dx / box.width - 1).clamp(-1, 1),
+      (2 * local.dy / box.height - 1).clamp(-1, 1),
+    );
+    if ((_aim - aim).distanceSquared > .0005) setState(() => _aim = aim);
+  }
+
+  void _drive({double impulse = 0}) {
+    if (!_active) return;
+    final target = _pressed
+        ? 1.0
+        : _hovered || _focused
+        ? -.34
+        : 0.0;
+    if (_controller == null) {
+      setState(() => _controller = AnimationController.unbounded(vsync: this));
+    }
+    final spring = _controller!;
+    spring.animateWith(
+      SpringSimulation(
+        const SpringDescription(mass: 1, stiffness: 420, damping: 24),
+        spring.value,
+        target,
+        (spring.velocity + impulse).clamp(-16, 16),
+      ),
+    );
+  }
+
+  void _release(PointerEvent event) {
+    if (_held != event.pointer) return;
+    _held = null;
+    _drive(impulse: event is PointerCancelEvent ? 0 : -4);
+  }
+
+  void _reset() {
+    _active = _hovered = _key = false;
+    _held = null;
+    _aim = Offset.zero;
+    _controller?.stop();
+    _controller?.value = 0;
+  }
+
+  @override
+  void didUpdateWidget(LivingControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) _drive(impulse: -8);
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stage = LivingStage.of(context);
+    if (stage == null) {
+      if (_active) _reset();
+      _focused = false;
+      return widget.child;
+    }
+    final active =
+        stage.running && widget.enabled && TickerMode.valuesOf(context).enabled;
+    if (!active && _active) _reset();
+    _active = active;
+    final rim = context.glassAccent;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (value) {
+        if (!mounted) return;
+        setState(() {
+          _focused = value;
+          if (!value) _key = false;
+        });
+        _drive();
+      },
+      onKeyEvent: (node, event) {
+        if (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.space) {
+          _key = event is! KeyUpEvent;
+          _drive(impulse: _key ? 4 : -4);
+        }
+        return KeyEventResult.ignored;
+      },
+      child: MouseRegion(
+        onEnter: active
+            ? (event) {
+                _hovered = true;
+                _move(event);
+                _drive();
+              }
+            : null,
+        onHover: active ? _move : null,
+        onExit: (event) {
+          _hovered = false;
+          _drive();
+        },
+        child: Listener(
+          onPointerDown: active
+              ? (event) {
+                  _held = event.pointer;
+                  _move(event);
+                  _drive(impulse: 5);
+                }
+              : null,
+          onPointerMove: active
+              ? (event) {
+                  if (_held != event.pointer) return;
+                  if (!(Offset.zero & context.size!)
+                      .inflate(6)
+                      .contains(event.localPosition)) {
+                    _release(event);
+                  } else {
+                    _move(event);
+                  }
+                }
+              : null,
+          onPointerCancel: _release,
+          onPointerUp: _release,
+          child: AnimatedBuilder(
+            animation: _controller ?? kAlwaysDismissedAnimation,
+            child: RepaintBoundary(child: widget.child),
+            builder: (context, child) {
+              final amount = active
+                  ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
+                  : 0.0;
+              final strength = widget.card ? .55 : 1.0;
+              final tilt = amount.abs() * strength;
+              final magnify = widget.search
+                  ? 1.0
+                  : 1 - .045 * strength * amount;
+              final matrix = Matrix4.identity()
+                ..setEntry(3, 2, -.0011)
+                ..translateByDouble(
+                  _aim.dx * 5 * tilt,
+                  _aim.dy * 4 * tilt + 3 * amount,
+                  0,
+                  1,
+                )
+                ..rotateX(-_aim.dy * .095 * tilt)
+                ..rotateY(_aim.dx * .105 * tilt)
+                ..scaleByDouble(magnify, magnify - .018 * tilt, 1, 1);
+              return Transform(
+                alignment: Alignment.center,
+                transform: widget.fixed ? Matrix4.identity() : matrix,
+                transformHitTests: false,
+                child: CustomPaint(
+                  painter: _Lift(amount, _aim, widget.card, _focused, rim),
+                  foregroundPainter: _Glint(amount, _aim, widget.card),
+                  child: child,
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Lift extends CustomPainter {
+  const _Lift(this.amount, this.aim, this.card, this.focus, this.rim);
+  final Color rim;
+  final double amount;
+  final Offset aim;
+  final bool card, focus;
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || amount.abs() < .01 && !focus) return;
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          (Offset.zero & size).inflate(1),
+          Radius.circular(card ? 24 : 40),
+        ),
+      );
+    if (amount.abs() >= .01) {
+      canvas.drawShadow(
+        path.shift(-aim * 3),
+        PrismTokens.navy.withValues(alpha: math.min(.32, amount.abs() * .5)),
+        6 - 3 * amount,
+        true,
+      );
+    }
+    if (focus) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = rim,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Lift oldDelegate) =>
+      amount != oldDelegate.amount ||
+      rim != oldDelegate.rim ||
+      focus != oldDelegate.focus ||
+      aim != oldDelegate.aim;
+}
+
+class _Glint extends CustomPainter {
+  const _Glint(this.amount, this.aim, this.card);
+  final double amount;
+  final Offset aim;
+  final bool card;
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || amount.abs() < .01) return;
+    final bounds = Offset.zero & size;
+    final focus = Alignment(aim.dx, aim.dy).withinRect(bounds);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bounds, Radius.circular(card ? 24 : 40)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4
+        ..color = Colors.white.withValues(alpha: amount.abs().clamp(0, 1))
+        ..shader =
+            const RadialGradient(
+              colors: [Colors.white, Color(0x99aff8ff), Color(0x00ffcbf6)],
+            ).createShader(
+              Rect.fromCircle(center: focus, radius: size.longestSide),
+            ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Glint oldDelegate) =>
+      oldDelegate.amount != amount || oldDelegate.aim != aim;
+}
+
+class LivingEntry extends StatelessWidget {
+  const LivingEntry({
+    super.key,
+    required this.child,
+    this.index = 0,
+    this.travel = 18,
+  });
+  final Widget child;
+  final int index;
+  final double travel;
+  @override
+  Widget build(BuildContext context) {
+    final stage = LivingStage.of(context);
+    if (stage == null) return child;
+    final active = stage.running && TickerMode.valuesOf(context).enabled;
+    final delay = (index % 7) * .065;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: active ? 0 : 1, end: 1),
+      curve: Interval(delay, 1, curve: Curves.easeOutBack),
+      duration: active ? const Duration(milliseconds: 470) : Duration.zero,
+      child: child,
+      builder: (context, value, body) => Transform(
+        alignment: Alignment.center,
+        transform: Matrix4.identity()
+          ..setEntry(3, 2, -.001)
+          ..translateByDouble(0, active ? (1 - value) * travel : 0, 0, 1)
+          ..rotateX(active ? (1 - value) * .095 : 0),
+        child: body,
+      ),
+    );
+  }
+}
+
+class LivingRouteMotion extends StatelessWidget {
+  const LivingRouteMotion({super.key, required this.child, this.menuIndex});
+  final int? menuIndex;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context)?.animation;
+    if (route == null) return child;
+    if (menuIndex case final index?) {
+      if (context.prismStill) return child;
+      final interval = Interval(
+        (index % 7) * .065,
+        1,
+        curve: Curves.easeOutBack,
+      );
+      return SlideTransition(
+        position: route
+            .drive(CurveTween(curve: interval))
+            .drive(Tween(begin: const Offset(.06, .18), end: Offset.zero)),
+        transformHitTests: false,
+        child: child,
+      );
+    }
+    final still = context.prismStill || context.appearance?.living != true;
+    return AnimatedBuilder(
+      animation: route,
+      child: child,
+      builder: (context, body) {
+        final phase = still
+            ? 0.0
+            : 1 - Curves.easeOutCubic.transform(route.value);
+        return Transform(
+          alignment: Alignment.bottomCenter,
+          transform: Matrix4.identity()
+            ..setEntry(3, 2, -.0009)
+            ..translateByDouble(phase * 18, phase * 42, 0, 1)
+            ..rotateX(-.085 * phase)
+            ..rotateY(.065 * phase),
+          child: body,
+        );
+      },
+    );
+  }
+}
+
+class LivingChrome extends StatelessWidget {
+  const LivingChrome({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.appearance?.living != true || LivingStage.of(context) != null) {
+      return child;
+    }
+    return LivingStage(
+      requested: context.prismStill
+          ? LivingTier.reduced
+          : context.appearance?.livingTier,
+      child: child,
+    );
+  }
+}
+
+class LivingOverlay extends StatelessWidget {
+  const LivingOverlay({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) =>
+      context.appearance?.living != true || LivingStage.of(context) != null
+      ? child
+      : LivingStage(
+          requested: context.prismStill
+              ? LivingTier.reduced
+              : context.appearance?.livingTier,
+          child: PrismLook(child: LivingRouteMotion(child: child)),
+        );
+}

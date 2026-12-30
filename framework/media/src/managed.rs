@@ -55,7 +55,16 @@ impl Voice {
             loop {
                 tokio::select! {
                     _ = connection.closed()=>break,
-                    _ = readers.join_next(), if !readers.is_empty()=>{},
+                    completed = readers.join_next_with_id(), if !readers.is_empty()=>{
+                        if let Some(completed)=completed {
+                            let id=match completed {Ok((id,_))=>id,Err(error)=>error.id()};
+                            let sender=active.iter().find_map(|(sender,task)|(task.id()==id).then_some(*sender));
+                            if let Some(sender)=sender {
+                                active.remove(&sender);
+                                anyhow::bail!("voice subscription ended after bounded recovery");
+                            }
+                        }
+                    },
                     changed=capture.changed()=>{
                         changed?;
                         let bytes=capture.borrow_and_update().clone();
@@ -76,17 +85,28 @@ impl Voice {
                         let receiver=consumer.clone();
                         let output=deliver.clone();
                         let handle=readers.spawn(async move {
-                            let broadcast=receiver.request(path.as_str(),None).await?;
-                            let mut track=broadcast.track("opus")?.subscribe(None).await?;
                             let mut sequence=0u32;
-                            while let Some(mut group)=track.recv_group().await? {
-                                let Ok(Some(frame))=group.read_frame().await else {continue};
-                                if frame.payload.is_empty() || frame.payload.len()>MAX_PAYLOAD {continue;}
-                                let packet=AudioFrame{room_id:room,sender_id:sender,sequence,timestamp_ms:start.elapsed().as_millis() as u64,payload:frame.payload.to_vec()};
-                                let _=output.try_send(packet);
-                                sequence=sequence.wrapping_add(1);
+                            let mut failures=0u32;
+                            loop {
+                                #[allow(unexpected_cfgs)]
+                                #[cfg(all(test,watchto_voice_frames))]
+                                crate::voice_reader_tests::record_attempt(room,failures);
+                                let result: anyhow::Result<()>=async {
+                                    let broadcast=receiver.request(path.as_str(),None).await?;
+                                    let mut track=broadcast.track("opus")?.subscribe(None).await?;
+                                    while let Some(mut group)=track.recv_group().await? {
+                                        let Ok(Some(frame))=group.read_frame().await else {continue};
+                                        if frame.payload.is_empty() || frame.payload.len()>MAX_PAYLOAD {continue;}
+                                        let packet=AudioFrame{room_id:room,sender_id:sender,sequence,timestamp_ms:start.elapsed().as_millis() as u64,payload:frame.payload.to_vec()};
+                                        if output.try_send(packet).is_ok(){failures=0;}
+                                        sequence=sequence.wrapping_add(1);
+                                    }
+                                    anyhow::bail!("voice track ended")
+                                }.await;
+                                failures+=1;
+                                if failures>3{return result;}
+                                tokio::time::sleep(std::time::Duration::from_millis(250u64 << (failures-1))).await;
                             }
-                            Ok::<_,anyhow::Error>(())
                         });
                         active.insert(sender,handle);
                     }

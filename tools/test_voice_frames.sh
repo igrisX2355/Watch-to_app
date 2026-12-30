@@ -22,3 +22,17 @@ java -Dkotlin.colors.enabled=false -cp "$compiler:$stdlib:$reflect:$coroutines:$
   "$root/android/app/src/main/kotlin/app/watchto/watchto/PartyMedia.kt" \
   "$root/android/app/src/test/kotlin/app/watchto/watchto/VoiceFramesTest.kt"
 java -cp "$output:$stdlib:$junit:$hamcrest" org.junit.runner.JUnitCore app.watchto.watchto.VoiceFramesTest
+if [ -n "${VOICE_RUST_CACHE:-}" ]; then
+  test -d "$VOICE_RUST_CACHE"
+  set -- --test --cfg watchto_voice_frames --edition=2021 --crate-name watchto_voice_frames "$root/framework/media/src/voice_frames.rs" -o "$output/voice-readers"
+  for directory in $(find "$VOICE_RUST_CACHE" -type d -name out); do
+    set -- "$@" -L "dependency=$directory" -L "native=$directory"
+  done
+  for library in opus quinn rustls thiserror moq_net moq_tokio tokio bytes anyhow base64 url serde_json uuid jni rcgen; do
+    artifact=$(find "$VOICE_RUST_CACHE" -name "lib$library-*.rlib" -print | head -1)
+    test -n "$artifact"
+    set -- "$@" --extern "$library=$artifact"
+  done
+  rustc "$@"
+  "$output/voice-readers" --nocapture
+fi

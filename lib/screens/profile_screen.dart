@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/living_surfaces.dart';
 
 import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
@@ -6,6 +8,7 @@ import '../widgets/glass_surface.dart';
 import '../widgets/avatar.dart';
 import '../soul_night/appearance.dart';
 import '../soul_night/themes.dart';
+import '../soul_night/prism_widgets.dart';
 import '../widgets/social_sheet.dart';
 import '../widgets/inputs.dart';
 import '../state/app_state.dart';
@@ -44,14 +47,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 WtAvatar(seed:user?.avatarSeed??'you',name:user?.name??'You',size:112,showRing:false),
                 Text(user?.name??'You',style:t.h2,textAlign:TextAlign.center),
                 Text('Ready to watch',style:t.label.copyWith(color:p.signalInfo)),
-              ])) else GlassSurface(
+              ])) else LivingCard(child: GlassSurface(
                 gradient: p.panel,
                 radius: BorderRadius.circular(Radii.xl),
                 shadow: WtElevation.e2(p.isDark),
                 padding: const EdgeInsets.all(20),
                 child: Row(
                   children: [
-                    WtAvatar(
+                    if (context.appearance?.living == true)
+                      HeroMode(enabled:!context.prismStill, child:Hero(tag:'living-profile',child:PrismAvatar(name:user?.name ?? 'You',seed:user?.avatarSeed ?? 'you',size:64)))
+                    else WtAvatar(
                       seed: user?.avatarSeed ?? 'you',
                       name: user?.name ?? 'You',
                       size: 64,
@@ -72,11 +77,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ],
                 ),
-              ),
+              )),
               const SizedBox(height: Spacing.s6),
               Wrap(children:[
-                TextButton.icon(onPressed:()=>editGuest(context),icon:const Icon(Icons.edit),label:const Text('Edit profile')),
-                if(state.backendReady)TextButton.icon(onPressed:()=>showFriends(context),icon:Badge.count(count:state.notifications,isLabelVisible:state.notifications>0,child:const Icon(Icons.people_alt_outlined)),label:const Text('Friends & invites')),
+                LivingControl(child: TextButton.icon(onPressed:()=>editGuest(context),icon:const Icon(Icons.edit),label:const Text('Edit profile'))),
+                if(state.backendReady)LivingControl(child: TextButton.icon(onPressed:()=>showFriends(context),icon:Badge.count(count:state.notifications,isLabelVisible:state.notifications>0,child:const Icon(Icons.people_alt_outlined)),label:const Text('Friends & invites'))),
               ]),
               _section(context, 'Appearance', p, t, [
                 const ThemeEntry(),
@@ -203,7 +208,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
     );
-    return GlassSurface(
+    return LivingCard(index: switch(title) {'Appearance'=>1,'Playback'=>2,_=>3},child: GlassSurface(
       tier: GlassTier.thin,
       radius: BorderRadius.circular(Radii.desktopPanel),
       padding: EdgeInsets.all(context.isCompact ? 16 : 20),
@@ -218,7 +223,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               )
             : Column(children: [heading, const SizedBox(height: 16), content]),
       ),
-    );
+    ));
   }
 
   Widget _toggleRow(

@@ -3,6 +3,9 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import '../theme/tokens.dart';
+import '../soul_night/appearance.dart';
+import '../soul_night/living_motion.dart';
+import '../soul_night/prism_widgets.dart';
 
 enum GlassTier { thin, regular, liquid, smoked, thick, cinema }
 
@@ -36,6 +39,23 @@ class GlassSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (context.appearance?.living == true && tier != GlassTier.cinema) {
+      final pane = PrismPane(
+        backed: tier == GlassTier.thick || tier == GlassTier.smoked,
+        padding: padding ?? EdgeInsets.zero,
+        child: child,
+      );
+      final surface = onTap == null
+          ? pane
+          : LivingControl(
+              card: true,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(onTap: onTap, child: pane),
+              ),
+            );
+      return tier == GlassTier.thick ? LivingOverlay(child: surface) : surface;
+    }
     final p = context.palette;
     final reduce = context.reduceMotion;
     final r = radius ?? BorderRadius.circular(Radii.lg);

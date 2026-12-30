@@ -331,6 +331,9 @@ extension WatchtoPaletteX on BuildContext {
           duration: WtMotion.gentle,
           reverseDuration: WtMotion.base,
         );
-  bool get reduceMotion =>
-      soulNight ? soulStill : MediaQuery.disableAnimationsOf(this);
+  bool get reduceMotion => soulNight
+      ? soulStill
+      : appearance?.living == true
+      ? prismStill
+      : MediaQuery.disableAnimationsOf(this);
 }

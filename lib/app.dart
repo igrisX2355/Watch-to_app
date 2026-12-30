@@ -32,13 +32,14 @@ class _WatchtoAppState extends State<WatchtoApp> {
   }
 
   ThemeMode _theme = ThemeMode.dark;
-  late bool _night = _state.appearance.night;
+  late UiExperience _experience = _state.appearance.experience;
 
   void _updateTheme() {
-    if (_theme != _state.themeMode || _night != _state.appearance.night) {
+    if (_theme != _state.themeMode ||
+        _experience != _state.appearance.experience) {
       setState(() {
         _theme = _state.themeMode;
-        _night = _state.appearance.night;
+        _experience = _state.appearance.experience;
       });
     }
   }
@@ -69,8 +70,14 @@ class _WatchtoAppState extends State<WatchtoApp> {
         themeAnimationDuration: Duration.zero,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),
-        darkTheme: _night ? AppTheme.soulNight() : AppTheme.dark(),
-        themeMode: _night ? ThemeMode.dark : _theme,
+        darkTheme: _experience == UiExperience.soulNight
+            ? AppTheme.soulNight()
+            : AppTheme.dark(),
+        themeMode: _experience == UiExperience.soulNight || _experience == UiExperience.nightscape
+            ? ThemeMode.dark
+            : _experience == UiExperience.prismGlass
+            ? ThemeMode.light
+            : _theme,
         builder: (context, child) =>
             AppearanceScope(appearance: _state.appearance, child: child!),
         home: _loaded

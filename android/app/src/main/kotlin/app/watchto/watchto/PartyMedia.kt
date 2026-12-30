@@ -14,6 +14,9 @@ object PartyMedia {
     @Volatile private var recording:AudioRecord?=null
     @Volatile private var playback:AudioTrack?=null
 
+    @Synchronized
+    fun voiceStatus()=mapOf("capture" to (recording!=null), "output" to (playback!=null))
+
     @android.annotation.SuppressLint("MissingPermission")
     @Synchronized
     fun talk(){
