@@ -6,7 +6,14 @@ on:
       - .github/workflows/android-profile.yml
       - android/app/src/profile/**
       - lib/soul_night/frame_profile.dart
+      - tool/benchmark/**
+      - test/interaction_benchmark_test.dart
   workflow_dispatch:
+    inputs:
+      benchmark:
+        type: boolean
+        default: false
+        description: Build isolated real-device interaction benchmark
 
 permissions:
   contents: read
@@ -14,6 +21,8 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
+    env:
+      BENCHMARK: ${{ inputs.benchmark || contains(github.event.head_commit.message, '[benchmark]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -41,9 +50,10 @@ jobs:
         run: |
           dart analyze lib/soul_night
           dart analyze test/living_refinement_test.dart
+          dart analyze tool/benchmark
           export WATCHTO_TEST_ROBOTO="$FLUTTER_ROOT/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf"
           test -s "$WATCHTO_TEST_ROBOTO"
-          flutter test --no-pub test/create_source_test.dart test/living*_test.dart test/nightscape*_test.dart test/independent_prism_motion_test.dart test/prism*_test.dart
+          flutter test --no-pub test/interaction_benchmark_test.dart test/create_source_test.dart test/living*_test.dart test/nightscape*_test.dart test/independent_prism_motion_test.dart test/prism*_test.dart
       - name: Build ARM64 screen sharing and voice library
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
@@ -63,19 +73,31 @@ jobs:
           WATCHTO_API_URL: ${{ secrets.WATCHTO_API_URL }}
           ORG_GRADLE_PROJECT_watchtoNdk: '29.0.14206865'
         run: |
-          if [[ ! "$WATCHTO_API_URL" =~ ^https://[a-zA-Z0-9.-]+/?$ ]]; then
-            echo 'Missing or invalid WATCHTO_API_URL repository secret' >&2
-            exit 1
+          args=()
+          suffix=profile
+          label=Profile
+          if [[ "$BENCHMARK" == true ]]; then
+            export ORG_GRADLE_PROJECT_watchtoBenchmark=true
+            suffix=benchmark
+            label=Benchmark
+            sed -i 's/Soul Watch Profile/Soul Watch Benchmark/' android/app/src/profile/AndroidManifest.xml
+            args=(-t tool/benchmark/main.dart --dart-define=BENCH_REVISION="$GITHUB_SHA")
+          else
+            if [[ ! "$WATCHTO_API_URL" =~ ^https://[a-zA-Z0-9.-]+/?$ ]]; then
+              echo 'Missing or invalid WATCHTO_API_URL repository secret' >&2
+              exit 1
+            fi
+            config="$RUNNER_TEMP/client.json"
+            trap 'rm -f "$config"' EXIT
+            printf '{"WATCHTO_API_URL":"%s"}\n' "$WATCHTO_API_URL" > "$config"
+            args=(--dart-define-from-file="$config")
           fi
-          config="$RUNNER_TEMP/client.json"
-          trap 'rm -f "$config"' EXIT
-          printf '{"WATCHTO_API_URL":"%s"}\n' "$WATCHTO_API_URL" > "$config"
           flutter build apk --profile --target-platform android-arm64 \
             --build-number="${{ github.run_number }}" \
-            --dart-define-from-file="$config"
+            "${args[@]}"
           badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging build/app/outputs/flutter-apk/app-profile.apk)
-          grep -F "package: name='app.watchto.watchto.profile'" <<< "$badging"
-          grep -Fx "application-label:'Soul Watch Profile'" <<< "$badging"
+          grep -F "package: name='app.watchto.watchto.$suffix'" <<< "$badging"
+          grep -Fx "application-label:'Soul Watch $label'" <<< "$badging"
           unzip -q build/app/outputs/flutter-apk/app-profile.apk 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk-check"
           native="$RUNNER_TEMP/apk-check/lib/arm64-v8a/libwatchto_media.so"
           readelf -h "$native" | grep 'AArch64'
@@ -84,12 +106,12 @@ jobs:
             grep -Fx "$symbol" <<< "$exports" || { echo "Missing $symbol" >&2; exit 1; }
           done
           cd build/app/outputs/flutter-apk
-          apk="Soul-Watch-Profile-${GITHUB_SHA:0:7}-arm64.apk"
+          apk="Soul-Watch-$label-${GITHUB_SHA:0:7}-arm64.apk"
           mv app-profile.apk "$apk"
           sha256sum "$apk" > "$apk.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Soul-Watch-Profile-arm64-${{ github.run_number }}
-          path: build/app/outputs/flutter-apk/Soul-Watch-Profile-*-arm64.apk*
+          name: Soul-Watch-${{ env.BENCHMARK == 'true' && 'Benchmark' || 'Profile' }}-arm64-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/Soul-Watch-*-arm64.apk*
           if-no-files-found: error
           retention-days: 14

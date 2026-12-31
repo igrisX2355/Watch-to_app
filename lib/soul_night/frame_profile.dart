@@ -9,6 +9,11 @@ final _labels = <int, String>{};
 int _background = -1;
 int _rim = -1;
 
+String profileFrameLabel(int number) {
+  final scene = _scenes.isEmpty ? 'other' : _scenes.values.last;
+  return '$scene-bg${_background == number ? 1 : 0}-rim${_rim == number ? 1 : 0}';
+}
+
 void profileScene(Object owner, String? theme, bool cinema, String tier) {
   if (theme == null) {
     _scenes.remove(owner);
@@ -37,9 +42,7 @@ void startFrameProfile() {
   final groups = <String, List<int>>{};
   scheduler.addPersistentFrameCallback((_) {
     final number = ui.PlatformDispatcher.instance.frameData.frameNumber;
-    final scene = _scenes.isEmpty ? 'other' : _scenes.values.last;
-    _labels[number] =
-        '$scene-bg${_background == number ? 1 : 0}-rim${_rim == number ? 1 : 0}';
+    _labels[number] = profileFrameLabel(number);
     if (_labels.length > 512) _labels.remove(_labels.keys.first);
   });
   GestureBinding.instance.pointerRouter.addGlobalRoute((event) {

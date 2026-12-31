@@ -36,7 +36,7 @@ android {
 
     buildTypes {
         getByName("profile") {
-            applicationIdSuffix = ".profile"
+            applicationIdSuffix = if (providers.gradleProperty("watchtoBenchmark").orNull == "true") ".benchmark" else ".profile"
         }
         release {
             isMinifyEnabled = false
