@@ -17,6 +17,48 @@ Future<void> until(bool Function() ready,String label)async{
 
 void main(){
   final binary=File(Platform.environment['WATCHTO_SERVER_BIN'] ?? 'framework/target/debug/watchto-social-framework');
+  test('share-first room admits a guest before the first YouTube selection', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = await Directory.systemTemp.createTemp('share-first');
+    addTearDown(() => root.delete(recursive: true));
+    final server = await Process.start(binary.absolute.path, [], environment: {
+      'WATCHTO_FRAMEWORK_ADDR': '127.0.0.1:0',
+      'WATCHTO_DATA_DIR': root.path,
+      'WATCHTO_VOICE_ADDR': '127.0.0.1:0',
+      'WATCHTO_MOQ_URL': 'moql://127.0.0.1:4443',
+    });
+    addTearDown(() async {
+      server.kill();
+      await server.exitCode;
+    });
+    final line = await server.stdout.transform(utf8.decoder).transform(const LineSplitter()).first;
+    final url = 'http://${line.split(' ').last}';
+    final host = AppState(client: FrameworkClient(baseUrl: url));
+    final guest = AppState(client: FrameworkClient(baseUrl: url));
+    addTearDown(host.dispose);
+    addTearDown(guest.dispose);
+    host.setDisplayName('Nova');
+    guest.setDisplayName('Luna');
+    await until(() => host.identity != null && guest.identity != null, 'identity');
+    final room = await host.createRoom(
+      video: const VideoItem(id: '', title: 'Screen share', channel: '', durationSec: 0, posterSeed: 'screen'),
+      name: 'Screen share', isPublic: false, locked: false, allowVoice: true,
+    );
+    host.openRoom(room);
+    final preview = await guest.resolveCode(room.code);
+    final joined = await guest.confirmJoin(preview!);
+    guest.openRoom(joined);
+    await until(() => room.participants.length == 2 && joined.participants.length == 2, 'rosters');
+    expect((await guest.api.playback(room.id)).videoId, isNull);
+    expect(joined.video.id, isEmpty);
+    expect(joined.video.fromYouTube, isFalse);
+    expect((await host.api.screen(room.id))['publisher'], isTrue);
+    expect((await guest.api.screen(room.id))['publisher'], isFalse);
+    host.changeVideo(const VideoItem(id: 'abcdefghijk', title: 'First', channel: 'Test', durationSec: 120, posterSeed: 'first', fromYouTube: true));
+    await until(() => joined.video.id == 'abcdefghijk', 'first video');
+    expect(joined.video.fromYouTube, isTrue);
+    expect(joined.playbackRevision, 1);
+  }, skip: !binary.existsSync());
   test('Flutter room state talks to Rust with two guests',()async{
     SharedPreferences.setMockInitialValues({});
     final root=await Directory.systemTemp.createTemp('watchto-live');

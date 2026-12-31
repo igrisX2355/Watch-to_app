@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../soul_night/living_motion.dart';
 import '../soul_night/living_surfaces.dart';
 
@@ -16,6 +17,7 @@ import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
 import '../routing/routes.dart';
 import 'room_screen.dart';
+import '../widgets/room_search_sheet.dart';
 
 class CreateRoomScreen extends StatefulWidget {
   const CreateRoomScreen({super.key, this.initialVideo});
@@ -28,6 +30,22 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
   final _url = TextEditingController();
   final _name = TextEditingController();
   VideoItem? _video;
+  bool _sharing = false;
+  bool get _ready => !_creating && !_parsing && (_sharing || _video != null);
+
+  void _select(VideoItem video) {
+    if (_name.text.trim().isEmpty || _name.text == _video?.title) {
+      _name.text = video.title;
+    }
+    _video = video;
+    _error = null;
+  }
+
+  Future<void> _search() async {
+    final video = await pickRoomVideo(context);
+    if (mounted && video != null) setState(() => _select(video));
+  }
+
   bool _parsing = false;
   bool _creating = false;
   String? _error;
@@ -52,6 +70,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
   }
 
   Future<void> _parse() async {
+    if (_sharing || _parsing || _creating) return;
     final state = AppScope.of(context);
     if (_url.text.trim().isEmpty) {
       setState(() => _error = 'Paste a YouTube link to start.');
@@ -78,29 +97,43 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
       if (v == null) {
         _error = 'That doesn\'t look like a playable YouTube link. Try copying it again.';
       } else {
-        _video = v;
-        if (_name.text.trim().isEmpty) _name.text = v.title;
+        _select(v);
       }
     });
   }
 
   Future<void> _create() async {
     final state = AppScope.of(context);
-    if (_video == null) return;
+    if (!_ready || (_sharing && !state.backendReady)) return;
+    final source = _sharing
+        ? const VideoItem(
+            id: '',
+            title: 'Screen share',
+            channel: '',
+            durationSec: 0,
+            posterSeed: 'screen',
+          )
+        : _video!;
     setState(() => _creating = true);
     try {
-    final room = await state.createRoom(
-      video: _video!,
-      name: _name.text.trim().isEmpty ? _video!.title : _name.text.trim(),
-      isPublic: _isPublic,
-      locked: _locked,
-      allowVoice: _allowVoice,
-    );
-    if (!mounted) return;
-    state.openRoom(room);
-    Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen(), stationaryPlayer: true));
+      final room = await state.createRoom(
+        video: source,
+        name: _name.text.trim().isEmpty ? source.title : _name.text.trim(),
+        isPublic: _isPublic,
+        locked: _locked,
+        allowVoice: _allowVoice,
+      );
+      if (!mounted) return;
+      state.openRoom(room);
+      Navigator.of(context).pushReplacement(
+        fadeRoute(RoomScreen(promptShare: _sharing), stationaryPlayer: true),
+      );
     } catch (_) {
-      if(mounted) setState((){_creating=false; _error='Could not create room. Check connection and try again.';});
+      if (mounted)
+        setState(() {
+          _creating = false;
+          _error = 'Could not create room. Check connection and try again.';
+        });
     }
   }
 
@@ -111,45 +144,82 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
     final compact = MediaQuery.sizeOf(context).width < 840;
     final content = [
       _section(context, 'Video', p, t, [
-        WtTextField(
-          controller: _url,
-          hint: 'https://youtube.com/watch?v=…',
-          label: 'YouTube link',
-          prefixIcon: Icons.link_rounded,
-          onSubmitted: (_) => _parse(),
-        ),
-        const SizedBox(height: Spacing.s3),
         Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
           runSpacing: 8,
           children: [
-            LivingControl(enabled:!_parsing,child: WtButton(
-              label: 'Detect video',
-              icon: Icons.search_rounded,
-              size: WtButtonSize.sm,
-              variant: WtButtonVariant.secondary,
-              loading: _parsing,
-              onPressed: _parse,
-            )),
-            if (_error != null) ...[
-              const SizedBox(width: Spacing.s3),
-              Text(_error!, style: t.caption.copyWith(color: p.signalDanger)),
-            ],
+            for (final share in [false, true])
+              LivingControl(
+                child: ChoiceChip(
+                  selected: _sharing == share,
+                  label: Text(share ? 'Share screen' : 'YouTube'),
+                  onSelected: _creating || _parsing
+                      ? null
+                      : (_) => setState(() {
+                          if (share && _name.text == _video?.title)
+                            _name.clear();
+                          _sharing = share;
+                          _error = null;
+                        }),
+                ),
+              ),
           ],
         ),
-        if (_video != null) ...[
-          const SizedBox(height: Spacing.s4),
-          LivingCard(child: _detectedCard(context, _video!, p, t)),
+        const SizedBox(height: Spacing.s3),
+        if (_sharing) ...[
+          Text(
+            AppScope.of(context).backendReady
+                ? 'Confirm screen sharing after the room opens.'
+                : 'Screen sharing requires an online room.',
+          ),
+          if (_error != null) Text(_error!),
+        ] else ...[
+          LivingControl(
+            child: WtButton(
+              label: 'Search YouTube',
+              icon: Icons.search,
+              onPressed: _creating || _parsing ? null : _search,
+            ),
+          ),
+          const SizedBox(height: Spacing.s3),
+          WtTextField(
+            controller: _url,
+            hint: 'https://youtube.com/watch?v=…',
+            label: 'YouTube link',
+            prefixIcon: Icons.link_rounded,
+            onSubmitted: (_) => _parse(),
+          ),
+          const SizedBox(height: Spacing.s3),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 8,
+            children: [
+              LivingControl(
+                enabled: !_parsing,
+                child: WtButton(
+                  label: 'Detect video',
+                  icon: Icons.search_rounded,
+                  size: WtButtonSize.sm,
+                  variant: WtButtonVariant.secondary,
+                  loading: _parsing,
+                  onPressed: _parse,
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(width: Spacing.s3),
+                Text(_error!, style: t.caption.copyWith(color: p.signalDanger)),
+              ],
+            ],
+          ),
+          if (_video != null) ...[
+            const SizedBox(height: Spacing.s4),
+            LivingCard(child: _detectedCard(context, _video!, p, t)),
+          ],
         ],
       ]),
       const SizedBox(height: Spacing.s5),
       _section(context, 'Room', p, t, [
-        WtTextField(
-          controller: _name,
-          onChanged: (_) => setState(() {}),
-          label: 'Room name',
-          hint: 'Friday Noir',
-        ),
+        WtTextField(controller: _name, label: 'Room name', hint: 'Friday Noir'),
         const SizedBox(height: Spacing.s4),
         Wrap(
           alignment: WrapAlignment.spaceBetween,
@@ -184,7 +254,8 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: AmbientBackground(living:true,
+      body: AmbientBackground(
+        living: true,
         child: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -197,10 +268,10 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
                         ? ListView(
                             padding: const EdgeInsets.all(Spacing.s5),
                             children: [
-                              if(context.soulNight) _preview(context,p,t),
+                              if (context.soulNight) _preview(context, p, t),
                               ...content,
                               const SizedBox(height: Spacing.s5),
-                              if(!context.soulNight) _preview(context, p, t),
+                              if (!context.soulNight) _preview(context, p, t),
                             ],
                           )
                         : Row(
@@ -246,11 +317,13 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
       ),
       child: Row(
         children: [
-          LivingControl(child: WtIconButton(
-            icon: Icons.arrow_back_rounded,
-            tooltip: 'Back',
-            onPressed: () => Navigator.of(context).pop(),
-          )),
+          LivingControl(
+            child: WtIconButton(
+              icon: Icons.arrow_back_rounded,
+              tooltip: 'Back',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ),
           const SizedBox(width: Spacing.s3),
           Expanded(
             child: Text(title, style: t.h3, textAlign: TextAlign.center),
@@ -268,26 +341,32 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
     WtType t,
     List<Widget> children,
   ) {
-    return LivingCard(panel:true,index:title=='Video'?0:1,child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: Spacing.s3),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                title == 'Video' ? Icons.movie_outlined : Icons.groups_outlined,
-                color: p.accentStrong,
-              ),
-              const SizedBox(width: 10),
-              Text(title, style: t.h3),
-            ],
-          ),
-          const SizedBox(height: Spacing.s4),
-          ...children,
-        ],
+    return LivingCard(
+      panel: true,
+      index: title == 'Video' ? 0 : 1,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Spacing.s3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  title == 'Video'
+                      ? Icons.movie_outlined
+                      : Icons.groups_outlined,
+                  color: p.accentStrong,
+                ),
+                const SizedBox(width: 10),
+                Text(title, style: t.h3),
+              ],
+            ),
+            const SizedBox(height: Spacing.s4),
+            ...children,
+          ],
+        ),
       ),
-    ));
+    );
   }
 
   Widget _switchRow(
@@ -369,56 +448,80 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
   }
 
   Widget _preview(BuildContext context, WatchtoPalette p, WtType t) {
-    final v = _video;
-    return LivingCard(index:2,child: GlassSurface(
-      gradient: p.panel,
-      shadow: WtElevation.e2(p.isDark),
-      radius: BorderRadius.circular(Radii.xl),
-      padding: const EdgeInsets.all(Spacing.s4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if(context.soulNight) Row(children:[const Momo(mood:Mood.wave),Expanded(child:Text('Your screening',style:t.h3))]) else Text('PREVIEW', style: t.overline.copyWith(color: p.accentStrong)),
-          const SizedBox(height: Spacing.s3),
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: PosterArt(
-              seed: v?.posterSeed ?? 'watchto',
-              thumbnail: v?.thumbnail ?? '',
-              showPlay: true,
-            ),
-          ),
-          const SizedBox(height: Spacing.s4),
-          Text(
-            _name.text.isEmpty ? (v?.title ?? 'Your room') : _name.text,
-            style: t.h3,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${_isPublic ? 'Public' : 'Private'} · ${_locked ? 'Locked' : 'Open'} · ${_allowVoice ? 'Voice on' : 'Voice off'}',
-            style: t.caption,
-          ),
-          const SizedBox(height: Spacing.s3),
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: p.accentSoft,
-                  borderRadius: BorderRadius.circular(Radii.sm),
-                ),
-                child: Text(
-                  'You · Host',
-                  style: t.caption.copyWith(color: p.accentStrong),
-                ),
+    final v = _sharing ? null : _video;
+    return LivingCard(
+      index: 2,
+      child: GlassSurface(
+        gradient: p.panel,
+        shadow: WtElevation.e2(p.isDark),
+        radius: BorderRadius.circular(Radii.xl),
+        padding: const EdgeInsets.all(Spacing.s4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (context.soulNight)
+              Row(
+                children: [
+                  const Momo(mood: Mood.wave),
+                  Expanded(child: Text('Your screening', style: t.h3)),
+                ],
+              )
+            else
+              Text(
+                'PREVIEW',
+                style: t.overline.copyWith(color: p.accentStrong),
               ),
-            ],
-          ),
-        ],
+            const SizedBox(height: Spacing.s3),
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: _sharing
+                  ? const Icon(Icons.screen_share_rounded, size: 56)
+                  : PosterArt(
+                      seed: v?.posterSeed ?? 'watchto',
+                      thumbnail: v?.thumbnail ?? '',
+                      showPlay: true,
+                    ),
+            ),
+            const SizedBox(height: Spacing.s4),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _name,
+              builder: (context, name, _) => Text(
+                name.text.isEmpty
+                    ? (v?.title ?? (_sharing ? 'Screen share' : 'Your room'))
+                    : name.text,
+                style: t.h3,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${_isPublic ? 'Public' : 'Private'} · ${_locked ? 'Locked' : 'Open'} · ${_allowVoice ? 'Voice on' : 'Voice off'}',
+              style: t.caption,
+            ),
+            const SizedBox(height: Spacing.s3),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.accentSoft,
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                  ),
+                  child: Text(
+                    'You · Host',
+                    style: t.caption.copyWith(color: p.accentStrong),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
-    ));
+    );
   }
 
   Widget _bottomBar(BuildContext context, WatchtoPalette p, WtType t) {
@@ -430,21 +533,29 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
       ),
       child: Row(
         children: [
-          LivingControl(child: WtButton(
-            label: 'Cancel',
-            variant: WtButtonVariant.ghost,
-            onPressed: () => Navigator.of(context).pop(),
-          )),
+          LivingControl(
+            child: WtButton(
+              label: 'Cancel',
+              variant: WtButtonVariant.ghost,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ),
           const SizedBox(width: 8),
           Expanded(
-            child: LivingControl(enabled:_video!=null && !_creating,child: WtButton(
-              expand: true,
-              label: 'Create room',
-              icon: Icons.play_arrow_rounded,
-              size: WtButtonSize.lg,
-              loading: _creating,
-              onPressed: _video == null ? null : _create,
-            )),
+            child: LivingControl(
+              enabled: _ready,
+              child: WtButton(
+                expand: true,
+                label: 'Create room',
+                icon: Icons.play_arrow_rounded,
+                size: WtButtonSize.lg,
+                loading: _creating,
+                onPressed:
+                    _ready && (!_sharing || AppScope.of(context).backendReady)
+                    ? _create
+                    : null,
+              ),
+            ),
           ),
         ],
       ),

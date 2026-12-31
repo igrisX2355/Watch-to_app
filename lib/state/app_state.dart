@@ -76,7 +76,7 @@ class AppState extends ChangeNotifier {
     videoStats = null;
     playbackError = null;
     _resetBuffer();
-    _buffering = resolver != null;
+    _buffering = resolver != null && _activeRoom?.video.id.isNotEmpty == true;
   }
 
   void reportBuffer(
@@ -484,15 +484,17 @@ class AppState extends ChangeNotifier {
           isYou: true,
         ),
       );
-      final initial = await _client.commandPlayback(
-        server.id,
-        videoId: video.id,
-        positionMs: 0,
-        playing: false,
-        expectedRevision: 0,
-      );
-      room.playbackRevision = initial.revision;
-      room.mediaGeneration = initial.mediaGeneration;
+      if (video.id.isNotEmpty) {
+        final initial = await _client.commandPlayback(
+          server.id,
+          videoId: video.id,
+          positionMs: 0,
+          playing: false,
+          expectedRevision: 0,
+        );
+        room.playbackRevision = initial.revision;
+        room.mediaGeneration = initial.mediaGeneration;
+      }
       if (!allowVoice)
         await _client.moderate(room.id, room.hostId, 'end_voice');
       _rooms = [room, ..._rooms];
@@ -691,7 +693,7 @@ class AppState extends ChangeNotifier {
         channel: 'Soul Watch',
         durationSec: 0,
         posterSeed: playback.videoId ?? server.id,
-        fromYouTube: true,
+        fromYouTube: playback.videoId?.isNotEmpty == true,
       ),
       positionMs: playback.positionMs,
       rate: playback.rate ?? 1,
@@ -1258,11 +1260,11 @@ class AppState extends ChangeNotifier {
   }
 
   void _selectVideo(Room room, VideoItem video, {required bool play}) {
+    room.video = video;
     _beginSource();
     _scheduledStart?.cancel();
     room.scheduled = false;
     room.pausedForPeer = false;
-    room.video = video;
     room.positionSec = 0;
     _fractionalPosition = 0;
     room.playing = play;

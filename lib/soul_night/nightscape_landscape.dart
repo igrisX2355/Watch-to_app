@@ -3,6 +3,48 @@ part of 'nightscape_world.dart';
 class _Landscape {
   static final waves = _seeds(350, 1264);
   static final ridges = List.generate(3, _ridge);
+  static const _stripWidth = 1536;
+  static const _stripHeight = 192;
+  static final _strips = List.generate(
+    ridges.length,
+    (index) => Rect.fromLTWH(
+      0,
+      index * _stripHeight + 1.0,
+      _stripWidth.toDouble(),
+      _stripHeight - 2.0,
+    ),
+  );
+  final _filter = Paint()..filterQuality = FilterQuality.low;
+
+  static ui.Image bakeRidges() {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final paint = Paint();
+    for (final (layer, strip) in _strips.indexed) {
+      canvas.save();
+      canvas.clipRect(strip);
+      canvas.translate(strip.left, strip.top);
+      canvas.scale(strip.width / 1.12, strip.height / .16);
+      canvas.translate(.06, -.36);
+      canvas.drawPath(
+        ridges[layer],
+        paint
+          ..color = const [
+            Color(0xff191a35),
+            Color(0xff10162b),
+            Color(0xff090e1d),
+          ][layer],
+      );
+      canvas.restore();
+    }
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(_stripWidth, _stripHeight * ridges.length);
+    } finally {
+      picture.dispose();
+    }
+  }
+
   final rocks = [
     _Crag(.13, .071, .117, 1.15, 6),
     _Crag(.949, .104, .149, 1.08, 12),
@@ -70,21 +112,21 @@ class _Landscape {
     final waterline = height * .508 + scene.camera.dy * .55;
     final fire = scene.tier == LivingTier.reduced ? null : scene.fireball;
     final heat = fire?.strength ?? 0.0;
+    final mountains = _SkyTextures.mountains;
+    final region = Rect.fromLTWH(
+      -width * .06,
+      height * .36,
+      width * 1.12,
+      height * .16,
+    );
     for (var layer = 0; layer < ridges.length; layer++) {
       final depth = .28 + .12 * layer;
-      canvas.save();
-      canvas.translate(scene.camera.dx * depth, scene.camera.dy * depth);
-      canvas.scale(width, height);
-      canvas.drawPath(
-        ridges[layer],
-        paint
-          ..color = const [
-            Color(0xff191a35),
-            Color(0xff10162b),
-            Color(0xff090e1d),
-          ][layer],
+      canvas.drawImageRect(
+        mountains,
+        _strips[layer],
+        region.shift(scene.camera * depth),
+        _filter,
       );
-      canvas.restore();
       _glow(
         canvas,
         paint,

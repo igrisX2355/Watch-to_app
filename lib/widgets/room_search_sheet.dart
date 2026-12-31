@@ -19,17 +19,24 @@ import '../soul_night/prism_social_activity.dart';
 /// Command-palette style overlay pinned near the top of the room. Lets the
 /// viewer search the catalog (or paste a link) and play a new video *without
 /// leaving the room*.
-Future<void> showRoomSearch(BuildContext context) {
-  return showGeneralDialog<void>(
+Future<void> showRoomSearch(BuildContext context) async {
+  await _searchDialog(context, false);
+}
+
+Future<VideoItem?> pickRoomVideo(BuildContext context) =>
+    _searchDialog(context, true);
+
+Future<VideoItem?> _searchDialog(BuildContext context, bool picking) {
+  return showGeneralDialog<VideoItem>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Search and play',
+    barrierLabel: picking ? 'Choose YouTube video' : 'Search and play',
     barrierColor: Colors.black.withValues(alpha: 0.55),
     transitionDuration: context.reduceMotion ? Duration.zero : WtMotion.gentle,
-    pageBuilder: (c, _, _) => const SafeArea(
+    pageBuilder: (c, _, _) => SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
-        child: LivingOverlay(child: _RoomSearchDialog()),
+        child: LivingOverlay(child: _RoomSearchDialog(picking)),
       ),
     ),
     transitionBuilder: (context, animation, _, child) {
@@ -52,7 +59,8 @@ Future<void> showRoomSearch(BuildContext context) {
 }
 
 class _RoomSearchDialog extends StatefulWidget {
-  const _RoomSearchDialog();
+  const _RoomSearchDialog(this.picking);
+  final bool picking;
   @override
   State<_RoomSearchDialog> createState() => _RoomSearchDialogState();
 }
@@ -71,6 +79,10 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
   }
 
   Future<void> _play(VideoItem v) async {
+    if (widget.picking) {
+      if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).pop(v);
+      return;
+    }
     final state = AppScope.of(context);
     if (!state.isHost) {
       showWtToast(
@@ -105,6 +117,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
   }
 
   Future<void> _playLink() async {
+    if (_parsing) return;
     final state = AppScope.of(context);
     final text = _link.text.trim();
     if (text.isEmpty) return;
@@ -214,7 +227,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                           ),
                         ),
                       ),
-                      if (!state.isHost)
+                      if (!widget.picking && !state.isHost)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(
                             Spacing.s5,
@@ -297,7 +310,7 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                             LivingControl(
                               enabled: !_parsing,
                               child: WtButton(
-                                label: 'Play',
+                                label: widget.picking ? 'Select' : 'Play',
                                 loading: _parsing,
                                 onPressed: _playLink,
                               ),
@@ -333,7 +346,8 @@ class _RoomSearchDialogState extends State<_RoomSearchDialog> {
                               child: _ResultRow(
                                 video: video,
                                 onPlay: () => _play(video),
-                                canPlay: state.isHost,
+                                picking: widget.picking,
+                                canPlay: !widget.picking && state.isHost,
                                 onQueue: ({required bool next}) =>
                                     _queue(video, next: next),
                               ),
@@ -387,11 +401,13 @@ class _ResultRow extends StatefulWidget {
     required this.video,
     required this.onPlay,
     required this.canPlay,
+    required this.picking,
     required this.onQueue,
   });
   final VideoItem video;
   final VoidCallback onPlay;
   final bool canPlay;
+  final bool picking;
   final void Function({required bool next}) onQueue;
   @override
   State<_ResultRow> createState() => _ResultRowState();
@@ -493,8 +509,8 @@ class _ResultRowState extends State<_ResultRow> {
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
-                    widget.canPlay
-                        ? Icons.play_arrow_rounded
+                    widget.picking
+                        ? Icons.add_circle_outline
                         : Icons.lock_outline_rounded,
                     size: 18,
                     color: p.accentStrong,

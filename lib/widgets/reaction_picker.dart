@@ -607,6 +607,10 @@ class _CellTransform extends RenderTransform {
 
   void _update() {
     final phase = 1 - _interval.transform(_animation?.value ?? 1);
+    if (phase == 0) {
+      transform = _matrix..setIdentity();
+      return;
+    }
     transform = _matrix
       ..setIdentity()
       ..setEntry(3, 2, -.001)

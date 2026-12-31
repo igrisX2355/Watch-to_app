@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'appearance.dart';
 import 'frame_profile.dart';
 import 'living_stage.dart';
+import 'texture_pool.dart';
 
 part 'nightscape_atmosphere.dart';
 part 'nightscape_landscape.dart';
@@ -180,10 +181,11 @@ class _Detail {
 
 class _SkyTextures {
   static int _users = 0;
-  static ui.Image? _atlas, _nebula;
+  static ui.Image? _atlas, _nebula, _mountains;
 
   static ui.Image get atlas => _atlas ??= _Sprites._atlas();
   static ui.Image get nebula => _nebula ??= _Atmosphere._nebula();
+  static ui.Image get mountains => _mountains ??= _Landscape.bakeRidges();
 
   static void acquire() => _users++;
 
@@ -191,6 +193,8 @@ class _SkyTextures {
     if (--_users > 0) return;
     _atlas?.dispose();
     _nebula?.dispose();
+    _mountains?.dispose();
+    _mountains = null;
     _atlas = _nebula = null;
   }
 }
@@ -257,6 +261,9 @@ class _Scene {
   }
 
   void dispose() {
+    for (final spirit in sky.companion) {
+      spirit.dispose();
+    }
     _SkyTextures.release();
     fireball = null;
   }
@@ -336,14 +343,15 @@ class _Sprites {
     final slot = count * 4;
     final cosine = angle == 0 ? radius : radius * math.cos(angle);
     final sine = angle == 0 ? 0.0 : radius * math.sin(angle);
+    final halfHeight = tile == 3 ? 8.0 : 64.0;
     transforms[slot] = cosine / 64;
     transforms[slot + 1] = sine / 64;
-    transforms[slot + 2] = horizontal - cosine + sine;
-    transforms[slot + 3] = vertical - cosine - sine;
+    transforms[slot + 2] = horizontal - cosine + sine * (halfHeight / 64);
+    transforms[slot + 3] = vertical - cosine * (halfHeight / 64) - sine;
     regions[slot] = tile * 128.0;
-    regions[slot + 1] = 0;
+    regions[slot + 1] = 64 - halfHeight;
     regions[slot + 2] = (tile + 1) * 128.0;
-    regions[slot + 3] = 128;
+    regions[slot + 3] = 64 + halfHeight;
     colors[count++] = tint;
   }
 

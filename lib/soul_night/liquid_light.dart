@@ -209,8 +209,70 @@ class _Environment extends CustomPainter {
   bool shouldRepaint(_Environment oldDelegate) => oldDelegate.clock != clock;
 }
 
+class LiquidEdge extends StatefulWidget {
+  const LiquidEdge({
+    super.key,
+    required this.shape,
+    required this.radius,
+    this.child,
+    this.enabled = true,
+  });
+  final ShapeBorder shape;
+  final double radius;
+  final Widget? child;
+  final bool enabled;
+
+  @override
+  State<LiquidEdge> createState() => _LiquidEdgeState();
+}
+
+class _LiquidEdgeState extends State<LiquidEdge> {
+  static Future<ui.FragmentProgram?>? _loading;
+  static ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
+
+  static Future<ui.FragmentProgram?> _load() async {
+    try {
+      return _program = await ui.FragmentProgram.fromAsset(
+        'shaders/liquid_edge.frag',
+      );
+    } catch (error) {
+      debugPrint('Liquid edge using vector fallback: $error');
+      return null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _shader?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LivingPaint(
+    foreground: widget.child != null,
+    child: widget.child,
+    painter: (clock) {
+      final source = widget.enabled ? clock : null;
+      if (source != null) {
+        _loading ??= _load();
+      }
+      return LiquidRim(
+        source,
+        widget.shape,
+        radius: widget.radius,
+        shader: _lateShader,
+      );
+    },
+  );
+
+  ui.FragmentShader? _lateShader() => _shader ??= _program?.fragmentShader();
+}
+
 class LiquidRim extends CustomPainter {
-  LiquidRim(this.clock, this.shape, {this.radius}) : super(repaint: clock);
+  LiquidRim(this.clock, this.shape, {this.radius, this.shader})
+    : super(repaint: clock);
+  final ui.FragmentShader? Function()? shader;
   final double? radius;
   RRect? _round;
 
@@ -249,6 +311,32 @@ class LiquidRim extends CustomPainter {
     }
     final phase = source.seconds * .84 + source.light.dx * 1.2;
     final shift = math.sin(phase) * .63 + .5;
+    final lensWidth = source.tier.index >= LivingTier.balanced.index
+        ? 10 + 4.5 * source.pressure
+        : 0.0;
+    final width = math.max(6.0, lensWidth + .5);
+    final round = _round;
+    if (round != null && round.shortestSide > 2 * width && radius != null) {
+      final effect = shader?.call();
+      if (effect != null) {
+        effect
+          ..setFloat(0, size.width * .5)
+          ..setFloat(1, size.height * .5)
+          ..setFloat(2, math.min(radius!, round.shortestSide * .5))
+          ..setFloat(3, shift)
+          ..setFloat(4, source.pressure)
+          ..setFloat(5, lensWidth);
+        canvas.drawRRect(
+          round.scaleRadii().deflate(width * .5),
+          _paint
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = width
+            ..color = Colors.white
+            ..shader = effect,
+        );
+        return;
+      }
+    }
     final band = Rect.fromCenter(
       center: Offset(shift * size.width, size.height * .5),
       width: size.width * .69,
