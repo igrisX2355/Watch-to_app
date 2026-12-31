@@ -359,9 +359,12 @@ class LivingEntry extends StatelessWidget {
   final double travel;
   @override
   Widget build(BuildContext context) {
-    final stage = LivingStage.of(context);
+    final stage = LivingStage.clockOf(context);
     if (stage == null) return child;
-    final active = stage.running && TickerMode.valuesOf(context).enabled;
+    final active =
+        LivingStage.tierOf(context) != LivingTier.reduced &&
+        stage.running &&
+        TickerMode.getValuesNotifier(context).value.enabled;
     final delay = (index % 7) * .065;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: active ? 0 : 1, end: 1),
@@ -435,7 +438,8 @@ class LivingChrome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (context.appearance?.living != true || LivingStage.of(context) != null) {
+    if (context.appearance?.living != true ||
+        LivingStage.clockOf(context) != null) {
       return child;
     }
     return LivingStage(
@@ -453,7 +457,7 @@ class LivingOverlay extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) =>
-      context.appearance?.living != true || LivingStage.of(context) != null
+      context.appearance?.living != true || LivingStage.clockOf(context) != null
       ? child
       : LivingStage(
           profileScene: context.nightscape ? 'night-overlay' : 'prism-overlay',

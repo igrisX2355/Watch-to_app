@@ -95,9 +95,12 @@ class LivingChange extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stage = LivingStage.of(context);
+    final stage = LivingStage.clockOf(context);
     if (stage == null) return child;
-    final active = stage.running && TickerMode.valuesOf(context).enabled;
+    final active =
+        LivingStage.tierOf(context) != LivingTier.reduced &&
+        stage.running &&
+        TickerMode.getValuesNotifier(context).value.enabled;
     return TweenAnimationBuilder<double>(
       key: ValueKey(value),
       tween: Tween(begin: active ? 0 : 1, end: 1),

@@ -51,6 +51,21 @@ class RoomScreen extends StatelessWidget {
   );
 }
 
+class _RoomViewport extends StatelessWidget {
+  const _RoomViewport({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: MediaQuery.removeViewInsets(
+      context: context,
+      removeBottom: true,
+      child: SafeArea(child: child),
+    ),
+  );
+}
+
 class _RoomBody extends StatefulWidget {
   const _RoomBody({required this.promptShare});
   final bool promptShare;
@@ -231,6 +246,9 @@ class _RoomScreenState extends State<_RoomBody> {
         ),
       );
     }
+    final sharing = state.remote && room.sharing != 'stopped';
+    final livingRoom = !sharing && !_fullscreen && !state.solo &&
+        context.appearance?.living == true;
     return PopScope(
       canPop: !_fullscreen,
       onPopInvokedWithResult: (didPop, _) {
@@ -249,14 +267,15 @@ class _RoomScreenState extends State<_RoomBody> {
         child: Focus(
           autofocus: true,
           child: Scaffold(
+            resizeToAvoidBottomInset: !livingRoom,
             backgroundColor: Colors.transparent,
-            body: state.remote && room.sharing!='stopped' ? ShareStage(room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
+            body: sharing ? ShareStage(room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
                 ? _player(room)
-                : context.appearance?.living == true && !state.solo
+                : livingRoom
                 ? PrismScene(
                     living: true,
                     stationary: true,
-                    child: SafeArea(
+                    child: _RoomViewport(
                       child: PrismCinema(
                         room: room,
                         player: _player(room),

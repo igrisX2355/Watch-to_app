@@ -111,8 +111,24 @@ class _ChatPanelState extends State<ChatPanel> {
       widget.room.unread = 0;
       _scrollToLatest();
     }
+    if (context.appearance?.living != true) {
+      return LayoutBuilder(
+        builder: (context, bounds) => _conversation(context, bounds, arriving),
+      );
+    }
+    (double, bool)? layout;
+    Widget? content;
     return LayoutBuilder(
-      builder: (context, bounds) => _conversation(context, bounds, arriving),
+      builder: (context, bounds) {
+        final next = (bounds.maxWidth, bounds.maxHeight < 200);
+        if (layout != next) {
+          layout = next;
+          content = Builder(
+            builder: (context) => _conversation(context, bounds, arriving),
+          );
+        }
+        return content!;
+      },
     );
   }
 
