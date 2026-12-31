@@ -101,7 +101,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
       final joined = await state.confirmJoin(room);
       if (!mounted) return;
       state.openRoom(joined);
-      Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen()));
+      Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen(), stationaryPlayer: true));
     } catch (_) {
       if(mounted) setState(() { _joining=false; _error='Could not join room.'; _preview=null; });
     }

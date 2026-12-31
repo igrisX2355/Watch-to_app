@@ -305,9 +305,10 @@ void main() {
       );
       state.setConnection(ConnectionStatus.connected);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Barrage on'));
+      expect(find.text('Barrage on'), findsNothing);
       await tester.pumpAndSettle();
-      expect(find.text('Barrage off'), findsOneWidget);
+      expect(find.text('Barrage off'), findsNothing);
+      expect(find.byTooltip('Hide flying chat'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -343,10 +344,10 @@ void main() {
     (tester) async {
       await roomHarness(tester, width: 320, height: 700, scale: 2, still: true);
       final semantics = tester.ensureSemantics();
-      await tester.ensureVisible(find.text('Barrage on'));
-      await tester.tap(find.text('Barrage on'));
+      expect(find.text('Barrage on'), findsNothing);
       await tester.pumpAndSettle();
-      expect(find.text('Barrage off'), findsOneWidget);
+      expect(find.text('Barrage off'), findsNothing);
+      expect(find.byTooltip('Hide flying chat'), findsNothing);
       await tester.tap(find.byTooltip('More'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Search & play'));
@@ -459,7 +460,7 @@ void main() {
       final revision = state.sourceRevision;
       expect(find.byType(PrismScene), findsOneWidget);
       expect(find.byType(RoomVideoSurface), findsOneWidget);
-      expect(find.text('SHARED VIEW'), findsOneWidget);
+      expect(find.text('SHARED VIEW'), findsNothing);
       await tester.enterText(find.byType(TextField), 'A prism moment');
       await tester.tap(find.byTooltip('Send'));
       await tester.pump(const Duration(milliseconds: 300));

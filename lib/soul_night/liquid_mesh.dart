@@ -26,6 +26,8 @@ class LiquidMesh {
     depth = Float32List(count);
     indices = Uint16List(count * 6);
     _next = Int32List(count);
+    _right = Uint16List(count);
+    _below = Uint16List(count);
     for (var column = 0; column < columns; column++) {
       final longitude = column * 2 * math.pi / columns;
       for (var row = 0; row < rows; row++) {
@@ -34,7 +36,10 @@ class LiquidMesh {
         final radius = .365 + .039 * ridge;
         final ring =
             .69 + .035 * math.cos(3 * longitude) + radius * math.cos(latitude);
-        final base = (column * rows + row) * 5;
+        final index = column * rows + row;
+        _right[index] = (index + rows) % count;
+        _below[index] = row == rows - 1 ? index - rows + 1 : index + 1;
+        final base = index * 5;
         _world[base] = ring * math.cos(longitude);
         _world[base + 1] = ring * math.sin(longitude);
         _world[base + 2] = radius * math.sin(latitude) * 1.1;
@@ -47,13 +52,9 @@ class LiquidMesh {
   late final int columns, rows;
   late final Float32List _world, _view, positions, depth;
   late final Int32List colors, _next;
-  late final Uint16List indices;
+  late final Uint16List indices, _right, _below;
   final _buckets = Int32List(192);
   int triangleCount = 0;
-
-  int _right(int index) => (index + rows) % colors.length;
-  int _below(int index) =>
-      index % rows == rows - 1 ? index - rows + 1 : index + 1;
 
   void project(double seconds, Offset light, double pressure) {
     final spin = seconds * .21 + light.dx * .26;
@@ -89,7 +90,7 @@ class LiquidMesh {
     final inverseLamp = 1 / math.sqrt(lampX * lampX + lampY * lampY + .81);
     _buckets.fillRange(0, _buckets.length, -1);
     for (var index = 0; index < colors.length; index++) {
-      final right = _right(index), below = _below(index);
+      final right = _right[index], below = _below[index];
       final firstX = _view[right * 2] - _view[index * 2];
       final firstY = _view[right * 2 + 1] - _view[index * 2 + 1];
       final firstZ = depth[right] - depth[index];
@@ -143,12 +144,12 @@ class LiquidMesh {
     var cursor = 0;
     for (final head in _buckets) {
       for (var index = head; index >= 0; index = _next[index]) {
-        final right = _right(index), below = _below(index);
+        final right = _right[index], below = _below[index];
         indices[cursor++] = index;
         indices[cursor++] = right;
         indices[cursor++] = below;
         indices[cursor++] = right;
-        indices[cursor++] = _below(right);
+        indices[cursor++] = _below[right];
         indices[cursor++] = below;
       }
     }

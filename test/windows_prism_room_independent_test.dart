@@ -570,7 +570,9 @@ void main() {
     'independent keyboard activation target sizes and covered route',
     (tester) async {
       await independentRoom(tester, width: 1024, motion: SoulMotion.full);
-      for (final label in ['Chat', 'People', 'Voice', 'Queue', 'Barrage on']) {
+      expect(find.text('SHARED VIEW'), findsNothing);
+      expect(find.text('Barrage on'), findsNothing);
+      for (final label in ['Chat', 'People', 'Voice', 'Queue']) {
         final target = find.descendant(
           of: find.byType(PrismAction),
           matching: find.text(label),

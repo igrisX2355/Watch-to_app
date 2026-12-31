@@ -19,12 +19,15 @@ Future<void> showThemes(BuildContext context) => showModalBottomSheet<void>(
   useSafeArea: true,
   isScrollControlled: true,
   backgroundColor: Colors.transparent,
+  barrierColor: context.appearance?.living == true
+      ? const Color(0x99050918)
+      : null,
   sheetAnimationStyle: context.sheetMotion,
   builder: (context) => ListenableBuilder(
     listenable: AppScope.of(context).appearance,
     builder: (context, _) => context.appearance?.living == true
         ? const LivingOverlay(
-            child: PrismSheet(title: 'Appearance', child: _Themes()),
+            child: PrismSheet(title: 'Appearance', frosted: true, child: _Themes()),
           )
         : const PanelSheet(
             icon: Icons.auto_awesome_rounded,

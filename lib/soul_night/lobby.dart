@@ -131,7 +131,7 @@ class _CinemaLobbyState extends State<CinemaLobby> {
         : 'Good evening';
     void play(VideoItem video) {
       state.watchAlone(video);
-      Navigator.of(context).push(fadeRoute(const RoomScreen()));
+      Navigator.of(context).push(fadeRoute(const RoomScreen(), stationaryPlayer: true));
     }
 
     Widget shelf(String title, int count, IndexedWidgetBuilder builder) =>

@@ -24,7 +24,7 @@ class PrismDock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PrismPane(
-    frosted: true,
+    frosted: ModalRoute.isCurrentOf(context) != false,
     padding: const EdgeInsets.all(6),
     child: LivingIndicator(
       index: index,

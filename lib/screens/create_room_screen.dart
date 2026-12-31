@@ -98,7 +98,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
     );
     if (!mounted) return;
     state.openRoom(room);
-    Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen()));
+    Navigator.of(context).pushReplacement(fadeRoute(const RoomScreen(), stationaryPlayer: true));
     } catch (_) {
       if(mounted) setState((){_creating=false; _error='Could not create room. Check connection and try again.';});
     }

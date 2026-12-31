@@ -184,8 +184,6 @@ class _RoomScreenState extends State<RoomScreen> {
                         invite: () => _invite(context, room),
                         theatre: _theatre,
                         toggleTheatre: () => setState(() => _theatre = !_theatre),
-                        barrage: _barrage,
-                        toggleBarrage: () => setState(() => _barrage = !_barrage),
                         draft: _draft,
                         tab: _nightTab,
                         select: (index) => setState(() => _nightTab = index),

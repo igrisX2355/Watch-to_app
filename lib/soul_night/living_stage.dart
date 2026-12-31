@@ -12,19 +12,22 @@ class LivingGovernor {
   LivingTier? _cap;
   int _late = 0, _spare = 0;
 
+  double? _load;
+
   void configure(LivingTier? requested) {
     if (requested == _cap) return;
     _cap = requested;
     tier = requested ?? LivingTier.balanced;
     _late = _spare = 0;
+    _load = null;
   }
 
   void sample(int busyMicros, int budgetMicros) {
     if (tier == LivingTier.reduced) return;
-    _late = busyMicros > budgetMicros * .92
-        ? _late + 1
-        : math.max(0, _late - 1);
-    _spare = busyMicros < budgetMicros * .58 ? _spare + 1 : 0;
+    final ratio = (busyMicros / budgetMicros).clamp(0.0, 2.0);
+    final load = _load = .8 * (_load ?? ratio) + .2 * ratio;
+    _late = load > .92 ? _late + 1 : math.max(0, _late - 1);
+    _spare = load < .58 ? _spare + 1 : 0;
     if (_late >= 8) {
       tier = LivingTier.values[math.max(1, tier.index - 1)];
       _late = 0;
@@ -33,6 +36,75 @@ class LivingGovernor {
           .values[math.min((_cap ?? LivingTier.ultra).index, tier.index + 1)];
       _spare = 0;
     }
+  }
+}
+
+class _FrameHub {
+  static final instance = _FrameHub();
+  final _active = <LivingClock>{};
+  List<LivingClock> _batch = const [];
+  Timer? _wake;
+  int? _frame;
+
+  void attach(LivingClock clock) {
+    if (!_active.add(clock)) return;
+    _batch = _active.toList(growable: false);
+    if (_active.length == 1) {
+      SchedulerBinding.instance.addTimingsCallback(_timings);
+      _request();
+    }
+  }
+
+  void detach(LivingClock clock) {
+    if (!_active.remove(clock)) return;
+    _batch = _active.toList(growable: false);
+    if (_active.isNotEmpty) return;
+    final scheduler = SchedulerBinding.instance;
+    scheduler.removeTimingsCallback(_timings);
+    if (_frame != null) scheduler.cancelFrameCallbackWithId(_frame!);
+    _frame = null;
+    _wake?.cancel();
+    _wake = null;
+  }
+
+  void _timings(List<ui.FrameTiming> frames) {
+    for (final clock in _batch) {
+      final previous = clock.tier;
+      for (final frame in frames) {
+        clock.governor.sample(
+          math.max(
+            frame.buildDuration.inMicroseconds,
+            frame.rasterDuration.inMicroseconds,
+          ),
+          clock._interval,
+        );
+      }
+      if (clock.tier != previous) clock._tierChanged?.call();
+    }
+  }
+
+  void _request() {
+    _wake = null;
+    _frame ??= SchedulerBinding.instance.scheduleFrameCallback(_tick);
+  }
+
+  void _tick(Duration stamp) {
+    _frame = null;
+    var delay = 33000;
+    for (final clock in _batch) {
+      if (!clock.running || !clock._observed) continue;
+      clock._advance(stamp);
+      delay = math.min(delay, clock._delay);
+    }
+    if (_active.isNotEmpty && _frame == null) {
+      _wake = Timer(Duration(microseconds: delay), _request);
+    }
+  }
+
+  void expedite() {
+    if (_wake == null) return;
+    _wake!.cancel();
+    _request();
   }
 }
 
@@ -47,15 +119,18 @@ class LivingClock extends ChangeNotifier {
   bool _down = false;
   bool _running = false;
   bool get running => _running;
-  Timer? _wake;
-  int? _frame;
+  VoidCallback? _tierChanged;
   Duration? _previous;
+  bool get _observed => hasListeners;
+  int get _delay => _down || pressure > .1
+      ? 0
+      : math.max(0, tier.delayMs * 1000 - _interval - 500);
 
   @override
   void addListener(VoidCallback listener) {
     final idle = !hasListeners;
     super.addListener(listener);
-    if (idle && running) _request();
+    if (idle && running) _FrameHub.instance.attach(this);
   }
 
   @override
@@ -65,12 +140,7 @@ class LivingClock extends ChangeNotifier {
   }
 
   void _sleep() {
-    _wake?.cancel();
-    _wake = null;
-    if (_frame != null) {
-      SchedulerBinding.instance.cancelFrameCallbackWithId(_frame!);
-    }
-    _frame = null;
+    _FrameHub.instance.detach(this);
     _previous = null;
   }
 
@@ -79,10 +149,7 @@ class LivingClock extends ChangeNotifier {
     _target = target;
     _down = down ?? _down;
     if (_down) pressure = math.max(.45, pressure);
-    if (_wake != null && _frame == null && hasListeners) {
-      _wake!.cancel();
-      _request();
-    }
+    if (hasListeners) _FrameHub.instance.expedite();
   }
 
   void setActive(bool active, {bool freeze = false}) {
@@ -97,7 +164,7 @@ class LivingClock extends ChangeNotifier {
     if (active == _running) return;
     _running = active;
     if (active) {
-      if (hasListeners) _request();
+      if (hasListeners) _FrameHub.instance.attach(this);
     } else {
       _sleep();
       if (freeze) {
@@ -113,25 +180,19 @@ class LivingClock extends ChangeNotifier {
     }
   }
 
-  void _request() {
-    _wake = null;
-    _frame = SchedulerBinding.instance.scheduleFrameCallback((stamp) {
-      _frame = null;
-      if (!running) return;
-      final elapsed = _previous == null
-          ? .016
-          : ((stamp - _previous!).inMicroseconds / 1e6).clamp(0.0, .08);
-      _previous = stamp;
-      seconds += elapsed;
-      light += (_target - light) * (1 - math.exp(-elapsed * 11));
-      pressure += ((_down ? 1 : 0) - pressure) * (1 - math.exp(-elapsed * 7));
-      notifyListeners();
-      if (running && hasListeners && _frame == null) {
-        final target = _down || pressure > .1 ? 0 : tier.delayMs * 1000;
-        final delay = math.max(1000, target - _interval + 500);
-        _wake = Timer(Duration(microseconds: delay), _request);
-      }
-    });
+  void _advance(Duration stamp) {
+    final micros = _previous == null
+        ? _interval
+        : (stamp - _previous!).inMicroseconds;
+    if (_previous != null && _delay > 0 && micros < _delay + _interval ~/ 2) {
+      return;
+    }
+    _previous = stamp;
+    final elapsed = (micros / 1e6).clamp(0.0, .08);
+    seconds += elapsed;
+    light += (_target - light) * (1 - math.exp(-elapsed * 11));
+    pressure += ((_down ? 1 : 0) - pressure) * (1 - math.exp(-elapsed * 7));
+    notifyListeners();
   }
 
   @override
@@ -173,8 +234,7 @@ class _StageScope extends InheritedWidget {
 
 class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
   final clock = LivingClock();
-  bool _resumed = true, _visible = false, _listening = false;
-  int _budget = 16667;
+  bool _resumed = true, _visible = false;
 
   @override
   void initState() {
@@ -182,22 +242,16 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     final state = WidgetsBinding.instance.lifecycleState;
     _resumed = state == null || state == AppLifecycleState.resumed;
+    clock._tierChanged = () => setState(() {});
   }
 
-  void _timings(List<ui.FrameTiming> frames) {
-    if (!clock.running || !mounted) return;
-    final previous = clock.tier;
-    for (final frame in frames) {
-      clock.governor.sample(
-        math.max(
-          frame.buildDuration.inMicroseconds,
-          frame.rasterDuration.inMicroseconds,
-        ),
-        _budget,
-      );
-    }
-    if (previous != clock.tier) setState(() {});
+  @override
+  void didChangeMetrics() {
+    clock._interval = _interval;
   }
+
+  int get _interval =>
+      (1e6 / View.of(context).display.refreshRate.clamp(60, 120)).round();
 
   void _sync() {
     final active =
@@ -209,13 +263,6 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
       active,
       freeze: !active && widget.enabled && clock.tier != LivingTier.reduced,
     );
-    if (_listening == active) return;
-    _listening = active;
-    if (active) {
-      SchedulerBinding.instance.addTimingsCallback(_timings);
-    } else {
-      SchedulerBinding.instance.removeTimingsCallback(_timings);
-    }
   }
 
   @override
@@ -227,7 +274,7 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (_listening) SchedulerBinding.instance.removeTimingsCallback(_timings);
+    clock._tierChanged = null;
     clock.dispose();
     super.dispose();
   }
@@ -247,9 +294,7 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    _budget = (1e6 / View.of(context).display.refreshRate.clamp(60, 120))
-        .round();
-    clock._interval = _budget;
+    clock._interval = _interval;
     _visible =
         TickerMode.valuesOf(context).enabled &&
         ModalRoute.isCurrentOf(context) != false;
@@ -348,6 +393,8 @@ class _LivingMenuScopeState extends State<LivingMenuScope> {
     final stage = _stage;
     if (stage == null) return widget.child;
     final clock = stage.clock;
+    clock._interval =
+        (1e6 / View.of(context).display.refreshRate.clamp(60, 120)).round();
     clock.governor.configure(widget.requested);
     final visible = _route!.isCurrent && TickerMode.valuesOf(context).enabled;
     return ValueListenableBuilder<bool>(
@@ -377,49 +424,78 @@ class LivingPaint extends StatefulWidget {
   State<LivingPaint> createState() => _LivingPaintState();
 }
 
+class _ViewportBatch {
+  static final _groups = Expando<_ViewportBatch>();
+  static _ViewportBatch of(ScrollPosition position) =>
+      _groups[position] ??= _ViewportBatch(position);
+
+  _ViewportBatch(this.position);
+  final ScrollPosition position;
+  final members = <_LivingPaintState>{};
+  bool pending = false;
+
+  void add(_LivingPaintState member) {
+    if (members.isEmpty) position.addListener(schedule);
+    members.add(member);
+  }
+
+  void remove(_LivingPaintState member) {
+    members.remove(member);
+    if (members.isEmpty) position.removeListener(schedule);
+  }
+
+  void schedule() {
+    if (pending) return;
+    pending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      pending = false;
+      if (members.isEmpty) return;
+      final viewport =
+          members.first._scrollable?.context.findRenderObject() as RenderBox?;
+      if (viewport == null || !viewport.attached || !viewport.hasSize) return;
+      final bounds = Offset.zero & viewport.size;
+      for (final member in members) {
+        member._measure(viewport, bounds);
+      }
+    });
+  }
+}
+
 class _LivingPaintState extends State<LivingPaint> {
-  ScrollPosition? _position;
-  bool _visible = true, _pending = false;
+  _ViewportBatch? _batch;
+  ScrollableState? _scrollable;
+  bool _visible = true;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final position = Scrollable.maybeOf(context)?.position;
-    if (position != _position) {
-      _position?.removeListener(_measure);
-      _position = position;
-      _position?.addListener(_measure);
+    _scrollable = Scrollable.maybeOf(context);
+    final position = _scrollable?.position;
+    if (position != _batch?.position) {
+      _batch?.remove(this);
+      _batch = position == null ? null : _ViewportBatch.of(position);
+      _batch?.add(this);
     }
     if (position != null) {
       MediaQuery.maybeSizeOf(context);
       MediaQuery.maybeViewInsetsOf(context);
-      _measure();
+      _batch!.schedule();
     } else {
       _visible = true;
     }
   }
 
-  void _measure() {
-    if (_pending) return;
-    _pending = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _pending = false;
-      if (!mounted) return;
-      final box = context.findRenderObject() as RenderBox?;
-      if (box == null || !box.hasSize || !box.attached) return;
-      final viewport =
-          Scrollable.maybeOf(context)?.context.findRenderObject() as RenderBox?;
-      if (viewport == null || !viewport.hasSize) return;
-      final visible =
-          (box.localToGlobal(Offset.zero, ancestor: viewport) & box.size)
-              .overlaps(Offset.zero & viewport.size);
-      if (visible != _visible) setState(() => _visible = visible);
-    });
+  void _measure(RenderBox viewport, Rect bounds) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || !box.hasSize) return;
+    final origin = box.localToGlobal(Offset.zero, ancestor: viewport);
+    final visible = (origin & box.size).overlaps(bounds);
+    if (visible != _visible) setState(() => _visible = visible);
   }
 
   @override
   void dispose() {
-    _position?.removeListener(_measure);
+    _batch?.remove(this);
     super.dispose();
   }
 

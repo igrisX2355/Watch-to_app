@@ -74,6 +74,22 @@ class _Environment extends CustomPainter {
   final Float32List dust;
   final _paint = Paint();
   final _wave = Path();
+  late final _points = [
+    for (final tier in LivingTier.values)
+      Float32List.sublistView(dust, 0, tier.dust * 2),
+  ];
+  static final _crystal = Path()
+    ..moveTo(0, -1)
+    ..lineTo(1, 0)
+    ..lineTo(0, 1)
+    ..lineTo(-1, 0)
+    ..close();
+  static final _facets = Path.from(_crystal)
+    ..moveTo(0, -1)
+    ..lineTo(.24, .14)
+    ..lineTo(1, 0)
+    ..moveTo(.24, .14)
+    ..lineTo(0, 1);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -151,7 +167,7 @@ class _Environment extends CustomPainter {
               light.dy * plane * 13) %
           size.height;
     }
-    final points = Float32List.sublistView(dust, 0, tier.dust * 2);
+    final points = _points[tier.index];
     _paint.strokeCap = StrokeCap.round;
     canvas.drawRawPoints(
       ui.PointMode.points,
@@ -174,22 +190,9 @@ class _Environment extends CustomPainter {
       canvas.translate(dust[index * 2], dust[index * 2 + 1]);
       canvas.rotate(.65 * math.sin(phase));
       canvas.scale(radius * (.48 + .17 * math.cos(phase)), radius);
-      _wave
-        ..reset()
-        ..moveTo(0, -1)
-        ..lineTo(1, 0)
-        ..lineTo(0, 1)
-        ..lineTo(-1, 0)
-        ..close();
-      canvas.drawPath(_wave, _paint..color = const Color(0x35f6ffff));
-      _wave
-        ..moveTo(0, -1)
-        ..lineTo(.24, .14)
-        ..lineTo(1, 0)
-        ..moveTo(.24, .14)
-        ..lineTo(0, 1);
+      canvas.drawPath(_crystal, _paint..color = const Color(0x35f6ffff));
       canvas.drawPath(
-        _wave,
+        _facets,
         _paint
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1 / radius

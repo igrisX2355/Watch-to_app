@@ -73,8 +73,6 @@ Future<AppState> _mount(
                   invite: () {},
                   theatre: theatre,
                   toggleTheatre: () => update(() => theatre = !theatre),
-                  barrage: false,
-                  toggleBarrage: () {},
                   draft: draft,
                   tab: tab,
                   select: (next) => update(() => tab = next),

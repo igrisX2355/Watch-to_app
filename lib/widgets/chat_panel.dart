@@ -133,6 +133,10 @@ class _ChatPanelState extends State<ChatPanel> {
     String identity(ChatMessage message) => message.id.startsWith('pending-')
         ? message.id.substring(8)
         : message.id;
+    late final messageIndices = <String, int>{
+      for (var index = 0; index < messages.length; index++)
+        identity(messages[index]): messages.length - 1 - index,
+    };
     final showMomo =
         night &&
         widget.draft != null &&
@@ -238,10 +242,7 @@ class _ChatPanelState extends State<ChatPanel> {
                   findChildIndexCallback: prism
                       ? (key) {
                           if (key is! ValueKey<String>) return null;
-                          final index = messages.lastIndexWhere(
-                            (message) => identity(message) == key.value,
-                          );
-                          return index < 0 ? null : messages.length - 1 - index;
+                          return messageIndices[key.value];
                         }
                       : null,
                   itemBuilder: (context, index) {
@@ -787,7 +788,7 @@ class _MessageRow extends StatelessWidget {
         onLongPress: actions,
         onDoubleTap: () => AppScope.of(context).toggleReaction(message, '💜'),
         child: Padding(
-          padding: EdgeInsets.symmetric(vertical: grouped ? 1 : 6),
+          padding: EdgeInsets.symmetric(vertical: grouped ? 1 : prism ? 4 : 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: mine
@@ -930,12 +931,13 @@ class _MessageText extends StatelessWidget {
     if (context.appearance?.living == true) {
       return PrismPane(
         cut: message.isOwn,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         child: Text(
           message.text,
           style: context.type.body.copyWith(
             color: Theme.of(context).colorScheme.onSurface,
-            height: 1.48,
+            fontSize: 14,
+            height: 1.35,
           ),
         ),
       );

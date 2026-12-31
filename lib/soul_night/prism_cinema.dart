@@ -26,8 +26,6 @@ class PrismCinema extends StatefulWidget {
     required this.invite,
     required this.theatre,
     required this.toggleTheatre,
-    required this.barrage,
-    required this.toggleBarrage,
     required this.draft,
     required this.tab,
     required this.select,
@@ -35,8 +33,8 @@ class PrismCinema extends StatefulWidget {
 
   final Room room;
   final Widget player, more;
-  final VoidCallback invite, toggleTheatre, toggleBarrage;
-  final bool theatre, barrage;
+  final VoidCallback invite, toggleTheatre;
+  final bool theatre;
   final ChatDraft draft;
   final int tab;
   final ValueChanged<int> select;
@@ -172,7 +170,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
               children: [
                 if (!compact)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
                     child: Row(
                       children: [
                         Expanded(
@@ -230,7 +228,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                   child: Padding(
                                     padding: const EdgeInsets.only(
                                       right: 6,
-                                      bottom: 8,
+                                      bottom: 4,
                                     ),
                                     child: TextFieldTapRegion(
                                       child: PrismAction(
@@ -248,24 +246,13 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                           index: 3,
                           travel: 10,
                           child: Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.only(bottom: 4),
                             child: PrismAction(
                               label: 'Queue',
                               onPressed: () => showRoomQueue(context),
                             ),
                           ),
                         ),
-                        if (compact)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 6, bottom: 8),
-                            child: PrismAction(
-                              label: widget.barrage
-                                  ? 'Barrage on'
-                                  : 'Barrage off',
-                              selected: widget.barrage,
-                              onPressed: widget.toggleBarrage,
-                            ),
-                          ),
                         if (compact)
                           LivingControl(
                             child: IconButton(
@@ -473,48 +460,6 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              if (!compact)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Row(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: LivingChange(
-                          value: (
-                            state.connection,
-                            state.buffering,
-                            room.playing,
-                            widget.barrage,
-                          ),
-                          child: Icon(
-                            state.connection != ConnectionStatus.connected
-                                ? Icons.cloud_off_outlined
-                                : state.buffering
-                                ? Icons.hourglass_top_rounded
-                                : !room.playing
-                                ? Icons.nightlight_outlined
-                                : widget.barrage
-                                ? Icons.auto_awesome
-                                : Icons.diamond_outlined,
-                            size: 18,
-                          ),
-                        ),
-                      ),
-                      const Expanded(
-                        child: Text(
-                          'SHARED VIEW',
-                          style: TextStyle(fontSize: 11, letterSpacing: 2),
-                        ),
-                      ),
-                      PrismAction(
-                        label: widget.barrage ? 'Barrage on' : 'Barrage off',
-                        selected: widget.barrage,
-                        onPressed: widget.toggleBarrage,
-                      ),
-                    ],
-                  ),
-                ),
             ],
           ),
         );
