@@ -1,6 +1,14 @@
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path $PSScriptRoot).Path.Replace('\', '/')
 $out = (Resolve-Path 'build/windows/x64/runner/Release').Path
+$flutterCache = Get-Content -LiteralPath 'build/windows/x64/CMakeCache.txt'
+$generator = @(($flutterCache -match '^CMAKE_GENERATOR:INTERNAL=') -replace '^CMAKE_GENERATOR:INTERNAL=', '')
+$cmake = @(($flutterCache -match '^CMAKE_COMMAND:INTERNAL=') -replace '^CMAKE_COMMAND:INTERNAL=', '')
+if ($generator.Count -ne 1 -or $generator[0] -notmatch '^Visual Studio \d+ \d{4}$' -or $cmake.Count -ne 1) {
+  throw 'Expected the Visual Studio generator and CMake executable from the Flutter Windows build'
+}
+$cmakePath = (Resolve-Path -LiteralPath $cmake[0]).Path
+$generatorName = $generator[0]
 $work = Join-Path $env:RUNNER_TEMP "soul-watch-package-$([Guid]::NewGuid())"
 $sdk = Join-Path $work 'sdk'
 $artifact = New-Item -ItemType Directory -Force 'build/windows/standalone'
@@ -34,9 +42,10 @@ Set-Content "$work/package.rc" @"
 "@
 (Get-Content -Raw "$PSScriptRoot/windows_standalone.cmake.in").Replace('@SDK@', $sdk.Replace('\', '/')).Replace('@SOURCE@', $source) |
   Set-Content "$work/CMakeLists.txt"
-cmake -S $work -B "$work/build" -G 'Visual Studio 17 2022' -A x64
+Write-Host "Packaging with $generatorName using $cmakePath"
+& $cmakePath -S $work -B "$work/build" -G $generatorName -A x64
 if ($LASTEXITCODE) { throw 'Launcher configuration failed' }
-cmake --build "$work/build" --config Release
+& $cmakePath --build "$work/build" --config Release
 if ($LASTEXITCODE) { throw 'Launcher compilation failed' }
 $exe = Copy-Item "$work/build/Release/Soul Watch.exe" $artifact.FullName -PassThru
 if ($exe.Length -ge 80000000) { throw "Standalone EXE is $($exe.Length) bytes; limit is strictly below 80000000" }
