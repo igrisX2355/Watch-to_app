@@ -184,68 +184,89 @@ void main() {
     },
   );
 
-  testWidgets(
-    'compiled edge preserves dispersion, light movement and a clear center',
-    (tester) async {
-      await tester.runAsync(() async {
-        final program = await ui.FragmentProgram.fromAsset(
-          'shaders/liquid_edge.frag',
+  for (final cut in [false, true]) {
+    testWidgets(
+      'compiled edge preserves dispersion, light movement and a clear center cut=$cut',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PrismPane(cut: cut, child: const SizedBox.expand()),
+          ),
         );
-        final shader = program.fragmentShader();
-        final clock = LivingClock();
-        try {
-          const size = Size(192, 84);
-          Future<Uint8List> pixels(bool accelerated) async {
-            final recorder = ui.PictureRecorder();
-            final painter = LiquidRim(
-              clock,
-              const RoundedRectangleBorder(),
-              radius: 30,
-              shader: accelerated ? () => shader : null,
-            );
-            painter.paint(Canvas(recorder), size);
-            final picture = recorder.endRecording();
-            final image = await picture.toImage(192, 84);
-            try {
-              return (await image.toByteData())!.buffer.asUint8List();
-            } finally {
-              image.dispose();
-              picture.dispose();
-            }
-          }
-
-          for (final tier in [LivingTier.performance, LivingTier.ultra]) {
-            clock.governor.configure(tier);
-            clock.seconds = 0;
-            clock.pressure = 0;
-            final first = await pixels(true);
-            expect(first[(42 * 192 + 96) * 4 + 3], 0);
-            expect(first[(3 * 192 + 96) * 4 + 3], greaterThan(180));
-            for (final phase in [.1, .6, 1.0]) {
-              clock.seconds = phase;
-              clock.pressure = phase;
-              final live = await pixels(true);
-              final reference = await pixels(false);
-              expect(live, isNot(orderedEquals(first)));
-              var error = 0, visible = 0;
-              for (var index = 3; index < live.length; index += 4) {
-                if (live[index] == 0 && reference[index] == 0) continue;
-                visible++;
-                for (var channel = 0; channel < 4; channel++) {
-                  error += (live[index - channel] - reference[index - channel])
-                      .abs();
-                }
+        final shape = tester
+            .widgetList<DecoratedBox>(
+              find.descendant(
+                of: find.byType(PrismPane),
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .map((box) => box.decoration)
+            .whereType<ShapeDecoration>()
+            .first
+            .shape;
+        await tester.runAsync(() async {
+          final program = await ui.FragmentProgram.fromAsset(
+            'shaders/liquid_edge.frag',
+          );
+          final shader = program.fragmentShader();
+          final clock = LivingClock();
+          try {
+            const size = Size(192, 84);
+            Future<Uint8List> pixels(bool accelerated) async {
+              final recorder = ui.PictureRecorder();
+              final painter = LiquidRim(
+                clock,
+                shape,
+                radius: 30,
+                facet: cut ? 40 : 0,
+                shader: accelerated ? () => shader : null,
+              );
+              painter.paint(Canvas(recorder), size);
+              final picture = recorder.endRecording();
+              final image = await picture.toImage(192, 84);
+              try {
+                return (await image.toByteData())!.buffer.asUint8List();
+              } finally {
+                image.dispose();
+                picture.dispose();
               }
-              expect(visible, greaterThan(1000));
-              expect(error / (4 * visible), lessThan(16));
             }
+
+            for (final tier in [LivingTier.performance, LivingTier.ultra]) {
+              clock.governor.configure(tier);
+              clock.seconds = 0;
+              clock.pressure = 0;
+              final first = await pixels(true);
+              expect(first[(42 * 192 + 96) * 4 + 3], 0);
+              expect(first[(3 * 192 + 96) * 4 + 3], greaterThan(180));
+              for (final phase in [.1, .6, 1.0]) {
+                clock.seconds = phase;
+                clock.pressure = phase;
+                final live = await pixels(true);
+                final reference = await pixels(false);
+                if (cut) expect(live[(5 * 192 + 186) * 4 + 3], 0);
+                expect(live, isNot(orderedEquals(first)));
+                var error = 0, visible = 0;
+                for (var index = 3; index < live.length; index += 4) {
+                  if (live[index] == 0 && reference[index] == 0) continue;
+                  visible++;
+                  for (var channel = 0; channel < 4; channel++) {
+                    error +=
+                        (live[index - channel] - reference[index - channel])
+                            .abs();
+                  }
+                }
+                expect(visible, greaterThan(1000));
+                expect(error / (4 * visible), lessThan(16));
+              }
+            }
+          } finally {
+            clock.dispose();
+            shader.dispose();
           }
-        } finally {
-          clock.dispose();
-          shader.dispose();
-        }
-      });
-      expect(tester.takeException(), isNull);
-    },
-  );
+        });
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

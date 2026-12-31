@@ -60,6 +60,23 @@ void main() {
     }
   });
 
+  test('all referenced vertices are shaded again after a pose change', () {
+    for (final tier in LivingTier.values) {
+      final mesh = LiquidMesh(tier);
+      for (var frame = 0; frame < 12; frame++) {
+        mesh.colors.fillRange(0, mesh.colors.length, 0);
+        mesh.project(frame * .8, Offset(frame.isEven ? 1 : -1, .8), frame / 12);
+        final visible = mesh.indices.take(mesh.triangleCount * 3);
+        expect(
+          visible.every(
+            (index) => mesh.colors[index].toUnsigned(32) >>> 24 == 255,
+          ),
+          isTrue,
+        );
+      }
+    }
+  });
+
   testWidgets(
     'live scene advances, stops under cover, background and disposal',
     (tester) async {

@@ -19,6 +19,64 @@ import 'package:watchto/widgets/inputs.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'dock motion repaints without rebuilding or laying out its child',
+    (tester) async {
+      final index = ValueNotifier(0);
+      addTearDown(index.dispose);
+      var layouts = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LivingStage(
+            child: Center(
+              child: ValueListenableBuilder<int>(
+                valueListenable: index,
+                builder: (context, value, child) =>
+                    LivingIndicator(index: value, rail: false, child: child!),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    layouts++;
+                    return const SizedBox(width: 240, height: 52);
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      index.value = 2;
+      await tester.pump();
+      final initialLayouts = layouts;
+      final indicator = find.descendant(
+        of: find.byType(LivingIndicator),
+        matching: find.byType(CustomPaint),
+      );
+      final painter = tester.widget<CustomPaint>(indicator).painter!;
+      var paints = 0, builds = 0;
+      debugOnProfilePaint = (object) {
+        if (object is RenderCustomPaint && object.painter == painter) paints++;
+      };
+      debugOnRebuildDirtyWidget = (element, _) => builds++;
+      try {
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(microseconds: 8333));
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = null;
+        debugOnProfilePaint = null;
+      }
+      expect(paints, 8);
+      expect(builds, 0);
+      expect(layouts, initialLayouts);
+      index.value = 0;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 75));
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
   testWidgets('room loading shimmer fills loose column constraints', (
     tester,
   ) async {

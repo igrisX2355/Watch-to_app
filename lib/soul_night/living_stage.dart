@@ -53,8 +53,9 @@ class _FrameHub {
     _batch = _active.toList(growable: false);
     if (_active.length == 1) {
       SchedulerBinding.instance.addTimingsCallback(_timings);
-      _request();
     }
+    _wake?.cancel();
+    _request();
   }
 
   void detach(LivingClock clock) {

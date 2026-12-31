@@ -248,15 +248,11 @@ class PrismPane extends StatelessWidget {
                 if (effects.tier != null && !effects.solid)
                   Positioned.fill(
                     child: IgnorePointer(
-                      child: shape.cut
-                          ? LivingPaint(
-                              retainPose: true,
-                              painter: (clock) => LiquidRim(clock, shape),
-                            )
-                          : LiquidEdge(
-                              shape: shape,
-                              radius: PrismTokens.radius,
-                            ),
+                      child: LiquidEdge(
+                        shape: shape,
+                        radius: PrismTokens.radius,
+                        facet: shape.cut ? _PrismShape.maxFacet : 0,
+                      ),
                     ),
                   ),
               ],
@@ -451,6 +447,7 @@ class PrismSheet extends StatelessWidget {
 
 class _PrismShape extends ShapeBorder {
   const _PrismShape({required this.cut});
+  static const maxFacet = 40.0;
   final bool cut;
   @override
   EdgeInsetsGeometry get dimensions => EdgeInsets.zero;
@@ -470,7 +467,7 @@ class _PrismShape extends ShapeBorder {
       );
     }
     final radius = math.min(PrismTokens.radius, rect.shortestSide / 3);
-    final facet = math.min(40.0, rect.shortestSide / 3);
+    final facet = math.min(maxFacet, rect.shortestSide / 3);
     return Path()
       ..moveTo(rect.left + radius, rect.top)
       ..lineTo(rect.right - facet, rect.top)

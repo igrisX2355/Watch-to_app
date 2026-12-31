@@ -43,6 +43,11 @@ class _LivingControlState extends State<LivingControl>
       TickerMode.getValuesNotifier(context).value.enabled;
   Color? _idleRim;
   bool get _pressed => _held != null || _key;
+  double get _amount =>
+      _active &&
+          (_pressed || _hovered || _focused || _controller?.isAnimating == true)
+      ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
+      : 0.0;
 
   void _move(PointerEvent event) {
     final box = context.size;
@@ -201,16 +206,13 @@ class _LivingControlState extends State<LivingControl>
           child: RepaintBoundary(
             child: AnimatedBuilder(
               animation: _motion,
-              child: RepaintBoundary(child: widget.child),
+              child: CustomPaint(
+                painter: _Lift(this, widget.card, _focused, rim),
+                foregroundPainter: _Glint(this, widget.card),
+                child: RepaintBoundary(child: widget.child),
+              ),
               builder: (context, child) {
-                final amount =
-                    _active &&
-                        (_pressed ||
-                            _hovered ||
-                            _focused ||
-                            _controller?.isAnimating == true)
-                    ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
-                    : 0.0;
+                final amount = _amount;
                 final strength = widget.card ? .55 : 1.0;
                 final tilt = amount.abs() * strength;
                 final magnify = widget.search
@@ -233,11 +235,7 @@ class _LivingControlState extends State<LivingControl>
                   alignment: Alignment.center,
                   transform: matrix,
                   transformHitTests: false,
-                  child: CustomPaint(
-                    painter: _Lift(amount, _aim, widget.card, _focused, rim),
-                    foregroundPainter: _Glint(amount, _aim, widget.card),
-                    child: child,
-                  ),
+                  child: child,
                 );
               },
             ),
@@ -249,76 +247,104 @@ class _LivingControlState extends State<LivingControl>
 }
 
 class _Lift extends CustomPainter {
-  const _Lift(this.amount, this.aim, this.card, this.focus, this.rim);
+  _Lift(this.control, this.card, this.focus, this.rim)
+    : active = control._active,
+      super(repaint: control._motion);
+  final _LivingControlState control;
   final Color rim;
-  final double amount;
-  final Offset aim;
-  final bool card, focus;
+  final bool card, focus, active;
+  Size? _size;
+  late Path _path;
+  late final _focusPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2
+    ..color = rim;
+
   @override
   void paint(Canvas canvas, Size size) {
+    final amount = control._amount;
     if (size.isEmpty || amount.abs() < .01 && !focus) return;
-    final path = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          (Offset.zero & size).inflate(1),
-          Radius.circular(card ? 24 : 40),
-        ),
-      );
+    if (_size != size) {
+      _size = size;
+      _path = Path()
+        ..addRRect(
+          RRect.fromRectAndRadius(
+            (Offset.zero & size).inflate(1),
+            Radius.circular(card ? 24 : 40),
+          ),
+        );
+    }
     if (amount.abs() >= .01) {
+      canvas.save();
+      canvas.translate(-control._aim.dx * 3, -control._aim.dy * 3);
       canvas.drawShadow(
-        path.shift(-aim * 3),
+        _path,
         PrismTokens.navy.withValues(alpha: math.min(.32, amount.abs() * .5)),
         6 - 3 * amount,
         true,
       );
+      canvas.restore();
     }
-    if (focus) {
-      canvas.drawPath(
-        path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..color = rim,
-      );
-    }
+    if (focus) canvas.drawPath(_path, _focusPaint);
   }
 
   @override
   bool shouldRepaint(_Lift oldDelegate) =>
-      amount != oldDelegate.amount ||
+      active != oldDelegate.active ||
+      card != oldDelegate.card ||
       rim != oldDelegate.rim ||
-      focus != oldDelegate.focus ||
-      aim != oldDelegate.aim;
+      focus != oldDelegate.focus;
 }
 
 class _Glint extends CustomPainter {
-  const _Glint(this.amount, this.aim, this.card);
-  final double amount;
-  final Offset aim;
-  final bool card;
+  _Glint(this.control, this.card) : active = control._active;
+  final _LivingControlState control;
+  final bool card, active;
+  static final _shader = const RadialGradient(
+    colors: [Colors.white, Color(0x99aff8ff), Color(0x00ffcbf6)],
+  ).createShader(const Rect.fromLTRB(-1, -1, 1, 1));
+  late final _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..shader = _shader;
+  Size? _size;
+  Offset? _aim;
+  late Offset _focus;
+  late RRect _outline;
+
   @override
   void paint(Canvas canvas, Size size) {
+    final amount = control._amount;
     if (size.isEmpty || amount.abs() < .01) return;
-    final bounds = Offset.zero & size;
-    final focus = Alignment(aim.dx, aim.dy).withinRect(bounds);
+    final radius = size.longestSide;
+    final aim = control._aim;
+    if (size != _size || aim != _aim) {
+      _size = size;
+      _aim = aim;
+      _focus = Alignment(aim.dx, aim.dy).withinRect(Offset.zero & size);
+      _paint.strokeWidth = 2.4 / radius;
+      _outline = RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          -_focus.dx / radius,
+          -_focus.dy / radius,
+          size.width / radius,
+          size.height / radius,
+        ),
+        Radius.circular((card ? 24 : 40) / radius),
+      );
+    }
+    canvas.save();
+    canvas.translate(_focus.dx, _focus.dy);
+    canvas.scale(radius);
     canvas.drawRRect(
-      RRect.fromRectAndRadius(bounds, Radius.circular(card ? 24 : 40)),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4
-        ..color = Colors.white.withValues(alpha: amount.abs().clamp(0, 1))
-        ..shader =
-            const RadialGradient(
-              colors: [Colors.white, Color(0x99aff8ff), Color(0x00ffcbf6)],
-            ).createShader(
-              Rect.fromCircle(center: focus, radius: size.longestSide),
-            ),
+      _outline,
+      _paint..color = Colors.white.withValues(alpha: amount.abs().clamp(0, 1)),
     );
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(_Glint oldDelegate) =>
-      oldDelegate.amount != amount || oldDelegate.aim != aim;
+      oldDelegate.active != active || oldDelegate.card != card;
 }
 
 class LivingEntry extends StatelessWidget {

@@ -51,6 +51,28 @@ Future<AppState> mount(
 }
 
 void main() {
+  testWidgets('a new foreground clock does not wait for a sleeping scene', (
+    tester,
+  ) async {
+    final background = LivingClock()
+      ..governor.configure(LivingTier.performance);
+    final foreground = LivingClock()..governor.configure(LivingTier.ultra);
+    addTearDown(background.dispose);
+    addTearDown(foreground.dispose);
+    background.addListener(() {});
+    background.setActive(true);
+    await tester.pump();
+    final elapsed = background.seconds;
+    foreground.addListener(() {});
+    foreground.setActive(true);
+    await tester.pump(const Duration(microseconds: 8333));
+    expect(foreground.seconds, greaterThan(0));
+    expect(background.seconds, elapsed);
+    foreground.setActive(false);
+    background.setActive(false);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   for (final cinema in [false, true]) {
     testWidgets('120 Hz drag respects ambient budget cinema=$cinema', (
       tester,

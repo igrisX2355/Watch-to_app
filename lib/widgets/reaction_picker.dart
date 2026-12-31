@@ -288,7 +288,7 @@ class _ReactionPicker extends StatefulWidget {
 }
 
 class _ReactionPickerState extends State<_ReactionPicker>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const packs = reactionPacks;
   static final _names = packs.keys.toList(growable: false);
   static final _badges = {
@@ -300,8 +300,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
   static final _symbols = <String, List<String>>{};
   final _selection = ValueNotifier('Stickers');
   String get selected => _selection.value;
-  double _direction = 1;
-  AnimationController? _glide;
+  _PackGlide? _glide, _entrance;
   bool _active = false;
 
   @override
@@ -312,25 +311,27 @@ class _ReactionPickerState extends State<_ReactionPicker>
         LivingStage.of(context)?.running == true &&
         TickerMode.valuesOf(context).enabled;
     if (active && _glide == null) {
-      _glide = AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 320),
-      )..forward();
+      _glide = _PackGlide(this);
+      _entrance = _PackGlide(this, tabs: true);
     }
-    if (_active && !active) _glide?.value = 1;
+    if (_active && !active) {
+      _glide?.animation.value = 1;
+      _entrance?.animation.value = 1;
+    }
     _active = active;
   }
 
   void _select(String name) {
     if (selected == name) return;
-    _direction = _names.indexOf(name) < _names.indexOf(selected) ? -1 : 1;
+    final reverse = _names.indexOf(name) < _names.indexOf(selected);
     _selection.value = name;
-    if (_active) _glide?.forward(from: 0);
+    if (_active) _glide!.restart(reverse);
   }
 
   @override
   void dispose() {
-    _glide?.dispose();
+    _glide?.animation.dispose();
+    _entrance?.animation.dispose();
     _selection.dispose();
     super.dispose();
   }
@@ -345,9 +346,10 @@ class _ReactionPickerState extends State<_ReactionPicker>
         child: Row(
           children: [
             for (final (index, name) in packs.keys.indexed)
-              LivingEntry(
+              _PackCell(
+                glide: _active ? _entrance : null,
                 index: index,
-                travel: 7,
+                tab: true,
                 child: _PrismPackTab(
                   name: name,
                   selection: _selection,
@@ -395,9 +397,8 @@ class _ReactionPickerState extends State<_ReactionPicker>
       if (widget.prism) {
         return _PackCell(
           key: ValueKey((selected, symbol)),
-          animation: _active ? _glide : null,
+          glide: _active ? _glide : null,
           index: index,
-          direction: _direction,
           child: LivingControl(
             selected: chosen,
             onActivate: choose,
@@ -677,17 +678,63 @@ class _ReactionPickerState extends State<_ReactionPicker>
   }
 }
 
+class _PackGlide {
+  _PackGlide(TickerProvider vsync, {this.tabs = false})
+    : animation = AnimationController(
+        vsync: vsync,
+        duration: Duration(milliseconds: tabs ? 470 : 320),
+      )..forward();
+
+  final bool tabs;
+  final AnimationController animation;
+  final _matrices = List.generate(7, (_) => Matrix4.identity());
+  final _samples = List.filled(7, -1.0);
+  late final _curves = List.generate(
+    7,
+    (index) =>
+        Interval(index * (tabs ? .065 : .05), 1, curve: Curves.easeOutBack),
+  );
+  double _direction = 1;
+
+  void restart(bool reverse) {
+    _direction = reverse ? -1 : 1;
+    _samples.fillRange(0, _samples.length, -1);
+    animation.forward(from: 0);
+  }
+
+  Matrix4 sample(int index) {
+    final slot = index % 7;
+    final value = animation.value;
+    final matrix = _matrices[slot];
+    if (_samples[slot] == value) return matrix;
+    _samples[slot] = value;
+    final phase = 1 - _curves[slot].transform(value);
+    matrix.setIdentity();
+    if (phase == 0) return matrix;
+    matrix.setEntry(3, 2, -.001);
+    if (tabs) {
+      return matrix
+        ..translateByDouble(0, phase * 7, 0, 1)
+        ..rotateX(phase * .095);
+    }
+    return matrix
+      ..translateByDouble(phase * _direction * 14, phase * 5, 0, 1)
+      ..rotateY(phase * _direction * .42)
+      ..scaleByDouble(1 - phase * .14, 1 - phase * .14, 1, 1);
+  }
+}
+
 class _PackCell extends SingleChildRenderObjectWidget {
   const _PackCell({
     super.key,
-    required this.animation,
+    required this.glide,
     required this.index,
-    required this.direction,
+    this.tab = false,
     required super.child,
   });
-  final Animation<double>? animation;
+  final _PackGlide? glide;
   final int index;
-  final double direction;
+  final bool tab;
 
   @override
   _CellTransform createRenderObject(BuildContext context) =>
@@ -705,44 +752,35 @@ class _CellTransform extends RenderTransform {
         alignment: Alignment.center,
         transformHitTests: false,
       );
-  Animation<double>? _animation;
-  late Interval _interval;
-  late double _direction;
-  final _matrix = Matrix4.identity();
+  _PackGlide? _glide;
+  int _index = -1;
 
   void configure(_PackCell cell) {
-    if (attached) _animation?.removeListener(_update);
-    _animation = cell.animation;
-    _interval = Interval((cell.index % 7) * .05, 1, curve: Curves.easeOutBack);
-    _direction = cell.direction;
-    if (attached) _animation?.addListener(_update);
-    _update();
+    transformHitTests = cell.tab;
+    if (_glide == cell.glide && _index == cell.index) return;
+    if (attached) _glide?.animation.removeListener(_update);
+    _glide = cell.glide;
+    _index = cell.index;
+    if (attached) {
+      _glide?.animation.addListener(_update);
+      _update();
+    }
   }
 
   void _update() {
-    final phase = 1 - _interval.transform(_animation?.value ?? 1);
-    if (phase == 0) {
-      transform = _matrix..setIdentity();
-      return;
-    }
-    transform = _matrix
-      ..setIdentity()
-      ..setEntry(3, 2, -.001)
-      ..translateByDouble(phase * _direction * 14, phase * 5, 0, 1)
-      ..rotateY(phase * _direction * .42)
-      ..scaleByDouble(1 - phase * .14, 1 - phase * .14, 1, 1);
+    transform = _glide?.sample(_index) ?? Matrix4.identity();
   }
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _animation?.addListener(_update);
+    _glide?.animation.addListener(_update);
     _update();
   }
 
   @override
   void detach() {
-    _animation?.removeListener(_update);
+    _glide?.animation.removeListener(_update);
     super.detach();
   }
 }
@@ -761,8 +799,20 @@ class _PrismPackTab extends StatefulWidget {
   State<_PrismPackTab> createState() => _PrismPackTabState();
 }
 
-class _PrismPackTabState extends State<_PrismPackTab> {
+class _PrismPackTabState extends State<_PrismPackTab>
+    with SingleTickerProviderStateMixin {
   late bool _selected;
+  AnimationController? _indicator;
+  bool _active = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _active =
+        LivingStage.of(context)?.running == true &&
+        TickerMode.valuesOf(context).enabled;
+    if (!_active) _indicator?.value = _selected ? 1 : 0;
+  }
 
   @override
   void initState() {
@@ -773,49 +823,74 @@ class _PrismPackTabState extends State<_PrismPackTab> {
 
   void _changed() {
     final selected = widget.selection.value == widget.name;
-    if (selected != _selected) setState(() => _selected = selected);
+    if (selected == _selected) return;
+    if (_active) {
+      final indicator = _indicator ??= AnimationController(
+        vsync: this,
+        value: _selected ? 1 : 0,
+      );
+      indicator.animateTo(
+        selected ? 1 : 0,
+        curve: Curves.easeOutCubic,
+        duration: PrismTokens.transition,
+      );
+    }
+    setState(() => _selected = selected);
   }
 
   @override
   void dispose() {
     widget.selection.removeListener(_changed);
+    _indicator?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(right: 6, bottom: 6),
-    child: Stack(
-      children: [
-        PrismAction(
-          label: widget.name,
-          selected: _selected,
-          onPressed: () => widget.select(widget.name),
-        ),
-        Positioned(
-          bottom: 3,
-          left: 0,
-          right: 0,
-          child: IgnorePointer(
-            child: Center(
-              child: AnimatedContainer(
-                curve: Curves.easeOutCubic,
-                duration: LivingStage.of(context)?.running == true
-                    ? PrismTokens.transition
-                    : Duration.zero,
-                width: _selected ? 24 : 0,
-                height: 2,
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.onPrimary,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    child: CustomPaint(
+      foregroundPainter: _PackUnderline(
+        _active ? _indicator : null,
+        _selected,
+        Theme.of(context).colorScheme.onPrimary,
+      ),
+      child: PrismAction(
+        label: widget.name,
+        selected: _selected,
+        onPressed: () => widget.select(widget.name),
+      ),
     ),
   );
+}
+
+class _PackUnderline extends CustomPainter {
+  _PackUnderline(this.animation, this.selected, this.color)
+    : super(repaint: animation);
+  final Animation<double>? animation;
+  final bool selected;
+  final Color color;
+  late final _paint = Paint()..color = color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final width = 24.0 * (animation?.value ?? (selected ? 1.0 : 0.0));
+    if (width == 0) return;
+    final bounds = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height - 4),
+      width: width,
+      height: 2,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bounds, const Radius.circular(4)),
+      _paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PackUnderline old) =>
+      old.animation != animation ||
+      old.selected != selected ||
+      old.color != color;
 }
 
 class _Sticker extends StatelessWidget {

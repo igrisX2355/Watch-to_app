@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -98,7 +101,63 @@ CustomPainter _overlay(WidgetTester tester, String name) => tester
     .whereType<CustomPainter>()
     .firstWhere((painter) => painter.runtimeType.toString() == name);
 
+class _BurstCanvas implements Canvas {
+  int paths = 0, batches = 0, sprites = 0;
+  ui.Image? texture;
+
+  @override
+  dynamic noSuchMethod(Invocation call) {
+    if (call.memberName == #drawPath) paths++;
+    if (call.memberName == #drawRawAtlas) {
+      batches++;
+      texture = call.positionalArguments.first as ui.Image;
+      sprites += (call.positionalArguments[1] as Float32List).length ~/ 4;
+    }
+    return null;
+  }
+}
+
 void main() {
+  testWidgets('overlapping reactions keep all sparks with bounded draw calls', (
+    tester,
+  ) async {
+    final state = await _mount(tester);
+    final clock = LivingStage.of(tester.element(find.byType(ChatPanel)))!;
+    clock.governor.configure(LivingTier.ultra);
+    for (final symbol in ['💜', '😂', '⭐']) {
+      await state.toggleReaction(state.activeRoom!.messages.last, symbol);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 65));
+    final painter = _overlay(tester, '_ChatPainter');
+    const size = Size(340, 480);
+    final probe = _BurstCanvas();
+    painter.paint(probe, size);
+    debugPrint(
+      'BURST paths=${probe.paths} batches=${probe.batches} sprites=${probe.sprites}',
+    );
+    if (const bool.fromEnvironment('BURST_BENCHMARK')) {
+      final samples = <int>[];
+      for (var run = 0; run < 9; run++) {
+        final watch = Stopwatch()..start();
+        for (var frame = 0; frame < 80; frame++) {
+          final recorder = ui.PictureRecorder();
+          painter.paint(Canvas(recorder), size);
+          recorder.endRecording().dispose();
+        }
+        samples.add(watch.elapsedMicroseconds ~/ 80);
+      }
+      debugPrint('BURST recording_us=${samples..sort()}');
+    }
+    expect(probe.paths + probe.sprites, 72);
+    expect(probe.paths + probe.batches, lessThanOrEqualTo(6));
+    final second = _BurstCanvas();
+    painter.paint(second, size);
+    expect(second.texture, same(probe.texture));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(probe.texture!.debugDisposed, isTrue);
+  });
+
   test('animation accepts full emoji clusters but not chat text', () {
     for (final symbol in [
       '👩🏽‍❤️‍💋‍👨🏿',

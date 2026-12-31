@@ -75,6 +75,10 @@ class _Environment extends CustomPainter {
   final Float32List dust;
   final _paint = Paint();
   final _wave = Path();
+  static const _unitGlow = Rect.fromLTRB(-1, -1, 1, 1);
+  final _glowPaint = Paint()..shader = _halo.createShader(_unitGlow);
+  double _bandWidth = 0;
+  late ui.Shader _bandShader;
   late final _points = [
     for (final tier in LivingTier.values)
       Float32List.sublistView(dust, 0, tier.dust * 2),
@@ -105,42 +109,40 @@ class _Environment extends CustomPainter {
     final center =
         area.center +
         Offset(light.dx * size.width * .44, light.dy * size.height * .44);
-    final glow = Rect.fromCircle(
-      center: center,
-      radius: size.shortestSide * (.58 + pressure * .2),
-    );
-    canvas.drawOval(
-      glow,
-      _paint
-        ..color = Colors.white
-        ..style = PaintingStyle.fill
-        ..shader = _halo.createShader(glow),
-    );
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(size.shortestSide * (.58 + pressure * .2));
+    canvas.drawOval(_unitGlow, _glowPaint);
+    canvas.restore();
+    if (_bandWidth != size.width) {
+      _bandWidth = size.width;
+      _bandShader = _spectrum.createShader(
+        Rect.fromLTWH(0, -45, _bandWidth, 90),
+      );
+    }
+    _paint
+      ..style = PaintingStyle.stroke
+      ..shader = _bandShader;
     for (var layer = 0; layer < 3; layer++) {
       final phase = time * (.19 + .08 * layer) + layer * 2.1;
       final shift = light * (10.0 + layer * 17);
       final height =
           size.height * (.26 + layer * .27 + .08 * math.sin(phase)) + shift.dy;
       final wave = 55 + pressure * 40 + 25 * math.cos(phase);
+      final left = size.width * .52 * math.cos(phase);
+      canvas.save();
+      canvas.translate(left, height);
       _wave
         ..reset()
-        ..moveTo(-80, height)
+        ..moveTo(-80 - left, 0)
         ..cubicTo(
-          size.width * .25 + shift.dx,
-          height - wave * 2,
-          size.width * .62 - shift.dx,
-          height + wave,
-          size.width + 80,
-          height - wave,
+          size.width * .25 + shift.dx - left,
+          -wave * 2,
+          size.width * .62 - shift.dx - left,
+          wave,
+          size.width + 80 - left,
+          -wave,
         );
-      final band = Rect.fromCenter(
-        center: Offset(size.width * (.5 + .52 * math.cos(phase)), height),
-        width: size.width,
-        height: 90,
-      );
-      _paint
-        ..style = PaintingStyle.stroke
-        ..shader = _spectrum.createShader(band);
       canvas.drawPath(
         _wave,
         _paint
@@ -153,6 +155,7 @@ class _Environment extends CustomPainter {
           ..color = const Color(0x72ffffff)
           ..strokeWidth = 1.2,
       );
+      canvas.restore();
     }
     _paint
       ..shader = null
@@ -214,11 +217,13 @@ class LiquidEdge extends StatefulWidget {
     super.key,
     required this.shape,
     required this.radius,
+    this.facet = 0,
     this.child,
     this.enabled = true,
   });
   final ShapeBorder shape;
   final double radius;
+  final double facet;
   final Widget? child;
   final bool enabled;
 
@@ -262,6 +267,7 @@ class _LiquidEdgeState extends State<LiquidEdge> {
         source,
         widget.shape,
         radius: widget.radius,
+        facet: widget.facet,
         shader: _lateShader,
       );
     },
@@ -271,8 +277,9 @@ class _LiquidEdgeState extends State<LiquidEdge> {
 }
 
 class LiquidRim extends CustomPainter {
-  LiquidRim(this.clock, this.shape, {this.radius, this.shader})
+  LiquidRim(this.clock, this.shape, {this.radius, this.shader, this.facet = 0})
     : super(repaint: clock);
+  final double facet;
   final ui.FragmentShader? Function()? shader;
   final double? radius;
   RRect? _round;
@@ -299,7 +306,9 @@ class LiquidRim extends CustomPainter {
     profilePaint(rim: true);
     if (size != _size) {
       final rect = (Offset.zero & size).deflate(2);
-      if (radius != null) {
+      if (facet > 0) {
+        _outline = shape.getOuterPath(rect);
+      } else if (radius != null) {
         _round = RRect.fromRectAndRadius(rect, Radius.circular(radius!));
       } else if (shape is RoundedRectangleBorder) {
         _round = (shape as RoundedRectangleBorder).borderRadius
@@ -317,24 +326,31 @@ class LiquidRim extends CustomPainter {
         : 0.0;
     final width = math.max(6.0, lensWidth + .5);
     final round = _round;
-    if (round != null && round.shortestSide > 2 * width && radius != null) {
+    final span = size.shortestSide - 4;
+    if (span > 2 * width && radius != null) {
       final effect = shader?.call();
       if (effect != null) {
+        final corner = facet > 0
+            ? math.min(radius!, span / 3) * .854
+            : math.min(radius!, span * .5);
         effect
           ..setFloat(0, size.width * .5)
           ..setFloat(1, size.height * .5)
-          ..setFloat(2, math.min(radius!, round.shortestSide * .5))
+          ..setFloat(2, corner)
           ..setFloat(3, shift)
           ..setFloat(4, source.pressure)
-          ..setFloat(5, lensWidth);
-        canvas.drawRRect(
-          round.scaleRadii().deflate(width * .5),
-          _paint
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = width
-            ..color = Colors.white
-            ..shader = effect,
-        );
+          ..setFloat(5, lensWidth)
+          ..setFloat(6, math.min(facet, span / 3));
+        _paint
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = round == null ? width * 2 : width
+          ..color = Colors.white
+          ..shader = effect;
+        if (round == null) {
+          canvas.drawPath(_outline!, _paint);
+        } else {
+          canvas.drawRRect(round.scaleRadii().deflate(width * .5), _paint);
+        }
         return;
       }
     }
@@ -388,5 +404,6 @@ class LiquidRim extends CustomPainter {
   bool shouldRepaint(LiquidRim oldDelegate) =>
       oldDelegate.clock != clock ||
       oldDelegate.shape != shape ||
+      oldDelegate.facet != facet ||
       oldDelegate.radius != radius;
 }

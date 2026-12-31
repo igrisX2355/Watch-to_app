@@ -26,6 +26,7 @@ class LiquidMesh {
     depth = Float32List(count);
     indices = Uint16List(count * 6);
     _next = Int32List(count);
+    _needed = Uint8List(count);
     _right = Uint16List(count);
     _below = Uint16List(count);
     for (var column = 0; column < columns; column++) {
@@ -52,6 +53,7 @@ class LiquidMesh {
   late final int columns, rows;
   late final Float32List _world, _view, positions, depth;
   late final Int32List colors, _next;
+  late final Uint8List _needed;
   late final Uint16List indices, _right, _below;
   final _buckets = Int32List(192);
   int triangleCount = 0;
@@ -89,6 +91,11 @@ class LiquidMesh {
     final lampY = -.56 + light.dy * .66;
     final inverseLamp = 1 / math.sqrt(lampX * lampX + lampY * lampY + .81);
     _buckets.fillRange(0, _buckets.length, -1);
+    _needed.fillRange(0, rows, 1);
+    _needed.fillRange(rows, _needed.length, 0);
+    for (var seam = rows; seam < _needed.length; seam += rows) {
+      _needed[seam] = 1;
+    }
     for (var index = 0; index < colors.length; index++) {
       final right = _right[index], below = _below[index];
       final firstX = _view[right * 2] - _view[index * 2];
@@ -100,6 +107,18 @@ class LiquidMesh {
       final normalX = firstY * secondZ - firstZ * secondY;
       final normalY = firstZ * secondX - firstX * secondZ;
       final normalZ = firstX * secondY - firstY * secondX;
+      if (normalZ * (focal - depth[index]) >
+          normalX * _view[index * 2] + normalY * _view[index * 2 + 1]) {
+        _needed[right] = _needed[below] = _needed[_below[right]] = 1;
+        final bucket = (96 + 36 * (depth[right] + depth[below])).round().clamp(
+          0,
+          _buckets.length - 1,
+        );
+        _next[index] = _buckets[bucket];
+        _buckets[bucket] = index;
+      } else if (_needed[index] == 0) {
+        continue;
+      }
       final inv =
           1 /
           math.sqrt(
@@ -130,16 +149,6 @@ class LiquidMesh {
           .round()
           .clamp(0, 255);
       colors[index] = 0xff000000 | (red << 16) | (green << 8) | blue;
-      if (normalZ * (focal - depth[index]) <=
-          normalX * _view[index * 2] + normalY * _view[index * 2 + 1]) {
-        continue;
-      }
-      final bucket = (96 + 36 * (depth[right] + depth[below])).round().clamp(
-        0,
-        _buckets.length - 1,
-      );
-      _next[index] = _buckets[bucket];
-      _buckets[bucket] = index;
     }
     var cursor = 0;
     for (final head in _buckets) {
@@ -162,6 +171,23 @@ class LiquidSculpturePainter extends CustomPainter {
   final LiquidMesh mesh;
   final LivingClock? clock;
   final _paint = Paint();
+  static final _shadow = Paint()
+    ..shader = ui.Gradient.radial(Offset.zero, .13 * 2.8, const [
+      Color(0x44304482),
+      Color(0x00304482),
+    ]);
+  static final _facet = Path()
+    ..addPolygon(const [
+      Offset(.68, .08),
+      Offset(.86, .36),
+      Offset(.62, .68),
+      Offset(.51, .36),
+    ], true);
+  static final _ridge = Path()
+    ..moveTo(.68, .08)
+    ..lineTo(.7, .37)
+    ..lineTo(.86, .36);
+  static final _bounds = _facet.getBounds();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -178,39 +204,29 @@ class LiquidSculpturePainter extends CustomPainter {
     );
     canvas.save();
     canvas.scale(size.width, size.height);
-    final shadow = Rect.fromCenter(
-      center: Offset(.5 - light.dx * .05, .83),
-      width: .77 + pressure * .09,
-      height: .13,
-    );
+    canvas.save();
+    canvas.translate(.5 - light.dx * .05, .83);
     canvas.drawOval(
-      shadow,
-      _paint
-        ..color = Colors.white
-        ..shader = const RadialGradient(
-          colors: [Color(0x44304482), Color(0x00304482)],
-          radius: 2.8,
-        ).createShader(shadow),
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: .77 + pressure * .09,
+        height: .13,
+      ),
+      _shadow,
     );
+    canvas.restore();
     canvas.translate(
       light.dx * .028,
       light.dy * .025 + .016 * math.sin(time * .85),
     );
-    canvas.drawVertices(vertices, BlendMode.dst, _paint..shader = null);
+    canvas.drawVertices(vertices, BlendMode.dst, _paint..color = Colors.white);
     vertices.dispose();
     canvas.translate(
       .018 * math.sin(time * .63) + light.dx * .038,
       .025 * math.sin(time * .7) + light.dy * .032,
     );
-    final facet = Path()
-      ..addPolygon(const [
-        Offset(.68, .08),
-        Offset(.86, .36),
-        Offset(.62, .68),
-        Offset(.51, .36),
-      ], true);
     canvas.drawPath(
-      facet,
+      _facet,
       _paint
         ..style = PaintingStyle.fill
         ..shader = LinearGradient(
@@ -221,23 +237,17 @@ class LiquidSculpturePainter extends CustomPainter {
             Color(0x10c9ffff),
             Color(0x55ffc7fa),
           ],
-        ).createShader(facet.getBounds()),
+        ).createShader(_bounds),
     );
     canvas.drawPath(
-      facet,
+      _facet,
       _paint
         ..shader = null
         ..style = PaintingStyle.stroke
         ..strokeWidth = .002
         ..color = const Color(0xbaffffff),
     );
-    canvas.drawPath(
-      Path()
-        ..moveTo(.68, .08)
-        ..lineTo(.7, .37)
-        ..lineTo(.86, .36),
-      _paint,
-    );
+    canvas.drawPath(_ridge, _paint);
     _paint.style = PaintingStyle.fill;
     canvas.restore();
   }
