@@ -122,6 +122,7 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
     final t = context.type;
     final state = AppScope.of(context);
     final prism = context.appearance?.living == true;
+    final compact = prism && widget.embedded;
     final me = state.self;
     final muted =
         me?.voiceState == VoiceState.muted ||
@@ -152,7 +153,7 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
           ),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.all(Spacing.s3),
+            padding: EdgeInsets.all(compact ? 6 : Spacing.s3),
             children: [
               if (state.remote) ...[
                 Padding(
@@ -319,12 +320,12 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
           ),
         ),
         Container(
-          padding: const EdgeInsets.all(Spacing.s3),
+          padding: EdgeInsets.all(compact ? 6 : Spacing.s3),
           decoration: BoxDecoration(
             color: p.glassThin,
             borderRadius: BorderRadius.circular(Radii.desktopPanel),
           ),
-          margin: const EdgeInsets.all(8),
+          margin: EdgeInsets.all(compact ? 4 : 8),
           child: Row(
             children: [
               Expanded(

@@ -186,7 +186,7 @@ class _RoomScreenState extends State<RoomScreen> {
                         toggleTheatre: () => setState(() => _theatre = !_theatre),
                         draft: _draft,
                         tab: _nightTab,
-                        select: (index) => setState(() => _nightTab = index),
+                        select: (index) => _nightTab = index,
                       ),
                     ),
                   )
@@ -215,7 +215,11 @@ class _RoomScreenState extends State<RoomScreen> {
     final information = ListView(
       padding: const EdgeInsets.all(18),
       children: [
-        LivingEntry(child: Text(room.video.title, style: type.h2)),
+        LivingEntry(
+          child: context.appearance?.living == true
+              ? CinemaTitle(room.video.title)
+              : Text(room.video.title, style: type.h2),
+        ),
         const SizedBox(height: 6),
         Text(
           room.video.channel,

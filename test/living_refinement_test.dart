@@ -170,7 +170,41 @@ void main() {
             expect(find.text('SHARED VIEW'), findsNothing);
             expect(find.text('Barrage on'), findsNothing);
             final chat = tester.getSize(find.byType(ChatPanel));
-            expect(chat.height, greaterThan(440));
+            expect(chat.height, greaterThan(525));
+            expect(find.text('THE CONVERSATION'), findsNothing);
+            final playerState = tester.state(surface);
+            final initialRevision = state.sourceRevision;
+            final rebuilt = <Type>{};
+            final previous = debugOnRebuildDirtyWidget;
+            debugOnRebuildDirtyWidget = (element, builtOnce) {
+              if (builtOnce) rebuilt.add(element.widget.runtimeType);
+              previous?.call(element, builtOnce);
+            };
+            try {
+              for (final label in [
+                'Voice',
+                'People',
+                'Chat',
+                'Voice',
+                'Chat',
+              ]) {
+                final target = find.widgetWithText(PrismAction, label);
+                expect(
+                  tester.getSize(target).shortestSide,
+                  greaterThanOrEqualTo(48),
+                );
+                await tester.tap(target);
+                await tester.pump(const Duration(milliseconds: 16));
+                expect(tester.widget<PrismAction>(target).selected, isTrue);
+                expect(tester.state(surface), same(playerState));
+                expect(tester.getRect(surface), inline);
+              }
+            } finally {
+              debugOnRebuildDirtyWidget = previous;
+            }
+            expect(rebuilt, isNot(contains(RoomScreen)));
+            expect(rebuilt, isNot(contains(RoomVideoSurface)));
+            expect(state.sourceRevision, initialRevision);
           }
           final original = tester.state(surface);
           final revision = state.sourceRevision;

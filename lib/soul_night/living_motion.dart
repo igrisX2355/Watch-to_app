@@ -28,6 +28,8 @@ class LivingControl extends StatefulWidget {
 class _LivingControlState extends State<LivingControl>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  ValueNotifier<Offset>? _pointer;
+  Listenable _motion = kAlwaysDismissedAnimation;
   Offset _aim = Offset.zero;
   int? _held;
   bool _focused = false, _hovered = false, _active = false, _key = false;
@@ -41,7 +43,9 @@ class _LivingControlState extends State<LivingControl>
       (2 * local.dx / box.width - 1).clamp(-1, 1),
       (2 * local.dy / box.height - 1).clamp(-1, 1),
     );
-    if ((_aim - aim).distanceSquared > .0005) setState(() => _aim = aim);
+    if ((_aim - aim).distanceSquared <= .0005) return;
+    _aim = aim;
+    _pointer?.value = aim;
   }
 
   void _drive({double impulse = 0}) {
@@ -52,7 +56,11 @@ class _LivingControlState extends State<LivingControl>
         ? -.34
         : 0.0;
     if (_controller == null) {
-      setState(() => _controller = AnimationController.unbounded(vsync: this));
+      setState(() {
+        _controller = AnimationController.unbounded(vsync: this);
+        _pointer = ValueNotifier(_aim);
+        _motion = Listenable.merge([_controller, _pointer]);
+      });
     }
     final spring = _controller!;
     spring.animateWith(
@@ -75,6 +83,7 @@ class _LivingControlState extends State<LivingControl>
     _active = _hovered = _key = false;
     _held = null;
     _aim = Offset.zero;
+    _pointer?.value = _aim;
     _controller?.stop();
     _controller?.value = 0;
   }
@@ -88,6 +97,7 @@ class _LivingControlState extends State<LivingControl>
   @override
   void dispose() {
     _controller?.dispose();
+    _pointer?.dispose();
     super.dispose();
   }
 
@@ -159,7 +169,7 @@ class _LivingControlState extends State<LivingControl>
           onPointerCancel: _release,
           onPointerUp: _release,
           child: AnimatedBuilder(
-            animation: _controller ?? kAlwaysDismissedAnimation,
+            animation: _motion,
             child: RepaintBoundary(child: widget.child),
             builder: (context, child) {
               final amount = active
