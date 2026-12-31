@@ -5,6 +5,18 @@ in Themes. Each has independent motion and readability preferences in `appearanc
 Soul Night remains the default on Android and Windows desktop; Classic, its brightness
 preference and legacy Soul options retain their own paths. No new rendering dependency.
 
+Living themes share one frame callback, rolling load estimates and one visibility
+pass per scrolling viewport. Mesh neighbours, crystal outlines and moonlit rock
+shades are reused. Room routes keep the native surface stationary; the compact
+chat dock leaves barrage controls to fullscreen party playback. Appearance uses a
+clipped frosted panel with a solid fallback.
+
+Profile builds only: `adb logcat -s flutter` shows `SoulFrames` aggregates for
+240 frames at a single display budget (microseconds). Compare identical scroll,
+solo and party runs after warm-up. Over-budget UI or raster work is not measured
+display FPS. The Android profile package `app.watchto.watchto.profile` installs
+separately from Soul Watch. No automatic install.
+
 ## Quality and rendering
 
 | Effective tier | Prism XYZ mesh | Dust / crystals | Night stars¹ / waves / spirits | Fire / fragments | Ambient target interval | Pane blur σ |
@@ -16,7 +28,7 @@ preference and legacy Soul options retain their own paths. No new rendering depe
 | Reduced motion | 144×24 static | — | 155 / 154 / 7 static | — | asleep | 0 |
 
 ¹ Portrait budget, increased for landscape. Counts are workload limits, not measured fps.
-Automatic starts Balanced. `LivingGovernor` compares max(build, raster) with the display
+Automatic starts Balanced. `LivingGovernor` compares smoothed max(build, raster) with the display
 budget: eight accumulated late frames above 92% step down, 150 consecutive samples below
 58% restore toward the selected ceiling. Performance is the adaptive floor. Pointer
 pressure prioritizes interaction. OS disable animations or accessible navigation forces

@@ -253,6 +253,33 @@ class _Crag {
   final vertices = <(double, double, double)>[];
   final screen = Float32List(sides * 6);
 
+  final _shades = <(double, Color, int)>[];
+  double? _direction;
+
+  void _lightFaces(double direction) {
+    if (_direction == direction) return;
+    _direction = direction;
+    _shades.clear();
+    for (var side = 0; side < sides; side++) {
+      final lit = math.max(0.0, vertices[side * 3].$1 * direction);
+      final glint = .055 + .28 * lit * lit + .042 * math.cos(side * 17);
+      for (final shine in [
+        glint,
+        glint * .64,
+        glint + .04,
+        glint * 1.35,
+        .52 + glint,
+      ]) {
+        final shade = Color.lerp(
+          const Color(0xff040812),
+          const Color(0xff344677),
+          shine,
+        )!;
+        _shades.add((.04 + shine * .67, shade, shade.toARGB32()));
+      }
+    }
+  }
+
   void project(_Scene scene, _Triangles mesh, double waterline, double heat) {
     final height = scene.height, width = scene.width;
     final center = width * across + scene.camera.dx / depth;
@@ -273,24 +300,23 @@ class _Crag {
     final light = scene.moon.dx / width - across;
     final warmth =
         heat * (1 - (across - (scene.fireball?.head.dx ?? 0) / width).abs());
-    void face(int first, int second, int third, double shine) {
+    _lightFaces(light.sign);
+    void face(int first, int second, int third, int slot) {
       final start = first * 2, end = second * 2, top = third * 2;
       final area =
           (screen[end] - screen[start]) *
               (screen[top + 1] - screen[start + 1]) -
           (screen[end + 1] - screen[start + 1]) * (screen[top] - screen[start]);
       if (area <= 0) return;
-      final shade = Color.lerp(
-        const Color(0xff040812),
-        const Color(0xff344677),
-        shine,
-      )!;
-      final highlight = Color.lerp(
-        shade,
-        const Color(0xffe85033),
-        warmth * (.04 + shine * .67),
-      )!.toARGB32();
-      mesh.point(screen[start], screen[start + 1], shade.toARGB32());
+      final shade = _shades[slot];
+      final highlight = warmth == 0
+          ? shade.$3
+          : Color.lerp(
+              shade.$2,
+              const Color(0xffe85033),
+              warmth * shade.$1,
+            )!.toARGB32();
+      mesh.point(screen[start], screen[start + 1], shade.$3);
       mesh.point(screen[end], screen[end + 1], highlight);
       mesh.point(screen[top], screen[top + 1], highlight);
       if (first % 3 == 0) {
@@ -311,13 +337,12 @@ class _Crag {
 
     for (var side = 0; side < sides; side++) {
       final base = side * 3, next = (side + 1) % sides * 3;
-      final lit = math.max(0.0, vertices[base].$1 * light.sign);
-      final glint = .055 + .28 * lit * lit + .042 * math.cos(side * 17);
-      face(base, next, next + 1, glint);
-      face(base, next + 1, base + 1, glint * .64);
-      face(base + 1, next + 1, next + 2, glint + .04);
-      face(base + 1, next + 2, base + 2, glint * 1.35);
-      face(base + 2, next + 2, 2, .52 + glint);
+      final slot = side * 5;
+      face(base, next, next + 1, slot);
+      face(base, next + 1, base + 1, slot + 1);
+      face(base + 1, next + 1, next + 2, slot + 2);
+      face(base + 1, next + 2, base + 2, slot + 3);
+      face(base + 2, next + 2, 2, slot + 4);
     }
   }
 }

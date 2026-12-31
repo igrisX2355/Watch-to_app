@@ -7,7 +7,7 @@ import 'routes.dart';
 void openRoom(BuildContext context, Room room) {
   final state = AppScope.of(context);
   state.openRoom(room);
-  Navigator.of(context).push(fadeRoute(const RoomScreen())).then((_) {
+  Navigator.of(context).push(fadeRoute(const RoomScreen(), stationaryPlayer: true)).then((_) {
     state.leaveRoom();
   });
 }

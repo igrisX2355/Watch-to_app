@@ -35,11 +35,11 @@ class PrismScene extends StatelessWidget {
           else
             const Positioned.fill(
               child: RepaintBoundary(
-                child: CustomPaint(painter: _PrismLight()),
+                child: ClipRect(child: CustomPaint(painter: _PrismLight())),
               ),
             ),
           if (active && !sky && !PrismEffects.of(context).solid)
-            const Positioned.fill(child: LiquidLight()),
+            const Positioned.fill(child: ClipRect(child: LiquidLight())),
           KeyedSubtree(key: const ValueKey('living-content'), child: child),
         ],
       ),
@@ -61,7 +61,7 @@ class _PrismLight extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final bounds = Offset.zero & size;
-    canvas.drawColor(const Color(0xffecedfb), BlendMode.src);
+    canvas.drawRect(bounds, Paint()..color = const Color(0xffecedfb));
     for (final (center, radius, color) in const [
       (Alignment(-.9, -.95), 1.1, Color(0xffb1acf0)),
       (Alignment(1, -.25), .85, Color(0xffacdef4)),
@@ -113,6 +113,7 @@ class PrismPane extends StatelessWidget {
     super.key,
     required this.child,
     this.frosted = false,
+    this.shielded = false,
     this.cut = false,
     this.backed = false,
     this.padding = const EdgeInsets.all(22),
@@ -120,6 +121,7 @@ class PrismPane extends StatelessWidget {
   final Widget child;
   final bool frosted;
   final bool cut;
+  final bool shielded;
   final bool backed;
   final EdgeInsetsGeometry padding;
 
@@ -127,7 +129,9 @@ class PrismPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final effects = PrismEffects.of(context);
     final sky = context.nightscape;
-    final shape = _PrismShape(cut: cut && !sky);
+    final shape = cut && !sky
+        ? const _PrismShape(cut: true)
+        : const _PrismShape(cut: false);
     final content = DecoratedBox(
       key: const ValueKey('prism-pane-content'),
       decoration: BoxDecoration(
@@ -151,6 +155,8 @@ class PrismPane extends StatelessWidget {
                   .map(
                     (color) => backed
                         ? Color.alphaBlend(color, context.glassBase)
+                        : shielded
+                        ? Color.alphaBlend(context.glassBase.withValues(alpha: .68), color)
                         : color,
                   )
                   .toList(),
@@ -213,7 +219,9 @@ class PrismSheet extends StatelessWidget {
     required this.title,
     required this.child,
     this.backed = false,
+    this.frosted = false,
   });
+  final bool frosted;
   final String title;
   final Widget child;
   final bool backed;
@@ -229,7 +237,9 @@ class PrismSheet extends StatelessWidget {
         ),
         child: PrismPane(
           cut: true,
-          backed: backed,
+          frosted: frosted,
+          shielded: frosted,
+          backed: backed || (frosted && PrismEffects.of(context).blurSigma == 0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

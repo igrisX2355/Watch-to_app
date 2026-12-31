@@ -49,7 +49,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   void _startFromVideo(VideoItem v) {
     FocusScope.of(context).unfocus();
     AppScope.of(context).watchAlone(v);
-    Navigator.of(context).push(fadeRoute(const RoomScreen()));
+    Navigator.of(context).push(fadeRoute(const RoomScreen(), stationaryPlayer: true));
   }
 
   @override

@@ -35,6 +35,9 @@ android {
     }
 
     buildTypes {
+        getByName("profile") {
+            applicationIdSuffix = ".profile"
+        }
         release {
             isMinifyEnabled = false
             isShrinkResources = false
