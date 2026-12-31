@@ -41,6 +41,8 @@ jobs:
         run: |
           dart analyze lib/soul_night
           dart analyze test/living_refinement_test.dart
+          export WATCHTO_TEST_ROBOTO="$FLUTTER_ROOT/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf"
+          test -s "$WATCHTO_TEST_ROBOTO"
           flutter test --no-pub test/living*_test.dart test/nightscape*_test.dart test/independent_prism_motion_test.dart test/prism*_test.dart
       - name: Build ARM64 screen sharing and voice library
         env:

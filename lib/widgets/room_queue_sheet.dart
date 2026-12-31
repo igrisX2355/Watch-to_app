@@ -46,10 +46,16 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
                 ),
                 trailing: state.isHost && room.queue.isNotEmpty
                     ? LivingControl(
-                        child: TextButton(
-                          onPressed: state.playNext,
-                          child: const Text('Skip to next'),
-                        ),
+                        child: MediaQuery.textScalerOf(context).scale(14) > 20
+                            ? IconButton(
+                                tooltip: 'Skip to next',
+                                onPressed: state.playNext,
+                                icon: const Icon(Icons.skip_next_rounded),
+                              )
+                            : TextButton(
+                                onPressed: state.playNext,
+                                child: const Text('Skip to next'),
+                              ),
                       )
                     : null,
               ),
