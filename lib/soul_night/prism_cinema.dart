@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../widgets/chat_panel.dart';
 import '../widgets/people_panel.dart';
 import '../widgets/room_queue_sheet.dart';
@@ -140,7 +141,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.layout);
     final room = widget.room;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
 
@@ -168,9 +169,8 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
           PeoplePanel(room: room),
           VoicePanel(room: room, embedded: true),
         ];
-        final dock = TickerMode(
-          enabled:
-              _resumed && !hide && ModalRoute.isCurrentOf(context) != false,
+        final dock = _DockVisibility(
+          enabled: _resumed && !hide,
           child: PrismPane(
             cut: true,
             frosted: true,
@@ -263,7 +263,19 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                   enabled: index == tab,
                                   child: !_visited.contains(index)
                                       ? const SizedBox.shrink()
-                                      : panels[index],
+                                      : index == 0
+                                      ? panels[index]
+                                      : AppUpdates(
+                                          select: (state) =>
+                                              tab != index || hide
+                                              ? false
+                                              : _participants(
+                                                  state,
+                                                  room,
+                                                  index == 2,
+                                                ),
+                                          child: panels[index],
+                                        ),
                                 ),
                               ),
                             ),
@@ -392,7 +404,15 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                 ),
                                 child: CinemaTitle(room.video.title),
                               ),
-                            if (wide && !compact) _PrismRoomStatus(room: room),
+                            if (wide && !compact)
+                              AppUpdates(
+                                select: (_) => (
+                                  room.participants.length,
+                                  room.playing,
+                                  _currentSpeaker(room),
+                                ),
+                                child: _PrismRoomStatus(room: room),
+                              ),
                           ],
                         ),
                       ),
@@ -433,6 +453,33 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
   }
 }
 
+List<Object?> _participants(AppState state, Room room, bool voice) => [
+  state.self,
+  state.canManage,
+  state.isHost,
+  room.allowVoice,
+  room.sharing,
+  if (voice)
+    (
+      state.media.speaker,
+      state.media.error,
+      state.media.connected,
+      state.media.status,
+      state.media.rtt,
+    ),
+  for (final person in room.participants)
+    (
+      person,
+      person.role,
+      person.isYou,
+      person.voiceState,
+      person.speaking,
+      person.blocked,
+      person.online,
+      person.sync,
+    ),
+];
+
 class CinemaTitle extends StatelessWidget {
   const CinemaTitle(this.title, {super.key});
   final String title;
@@ -451,15 +498,30 @@ class CinemaTitle extends StatelessWidget {
   );
 }
 
+class _DockVisibility extends StatelessWidget {
+  const _DockVisibility({required this.enabled, required this.child});
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => TickerMode(
+    enabled: enabled && ModalRoute.isCurrentOf(context) != false,
+    child: child,
+  );
+}
+
+Participant? _currentSpeaker(Room room) => room.participants
+    .where((person) => livingSpeaker(room, person))
+    .firstOrNull;
+
 class _PrismRoomStatus extends StatelessWidget {
   const _PrismRoomStatus({required this.room});
   final Room room;
 
   @override
   Widget build(BuildContext context) {
-    final speaker = room.participants
-        .where((person) => livingSpeaker(room, person))
-        .firstOrNull;
+    AppScope.of(context);
+    final speaker = _currentSpeaker(room);
     return PrismPane(
       padding: const EdgeInsets.all(16),
       child: Row(

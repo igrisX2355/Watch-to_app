@@ -17,7 +17,26 @@ Future<void> showPlayerSettings(BuildContext context) {
     useSafeArea: true,
     sheetAnimationStyle: context.sheetMotion,
     backgroundColor: Colors.transparent,
-    builder: (c) => const _PlayerSettingsSheet(),
+    builder: (context) => AppUpdates(
+      select: (state) {
+        final room = state.activeRoom;
+        return (
+          room,
+          state.isHost,
+          room?.host?.name,
+          room?.rate,
+          room?.quality,
+          room?.availableQualities,
+          room?.video,
+          state.forceFullscreen,
+          room?.captionsOn,
+          room?.loopEnabled,
+          room?.volume,
+          state.seekRevision,
+        );
+      },
+      child: const _PlayerSettingsSheet(),
+    ),
   );
 }
 
@@ -42,210 +61,201 @@ class _PlayerSettingsSheetState extends State<_PlayerSettingsSheet> {
         ? 'Media3 (ExoPlayer)'
         : 'libmpv (media_kit)';
 
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final room = state.activeRoom;
-        if (room == null) return const SizedBox.shrink();
-        return PanelSheet(
-          icon: Icons.tune_rounded,
-          title: 'Player',
-          subtitle: host
-              ? 'You control playback for the room'
-              : 'Personal to you · ${room.host?.name ?? 'host'} controls playback',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const ThemeEntry(room: true),
-              _label(context, 'PLAYBACK SPEED'),
-              _chips(
-                context,
-                items: kPlaybackSpeeds
-                    .map((s) => (s, '${_fmtSpeed(s)}×'))
+    return PanelSheet(
+      icon: Icons.tune_rounded,
+      title: 'Player',
+      subtitle: host
+          ? 'You control playback for the room'
+          : 'Personal to you · ${room.host?.name ?? 'host'} controls playback',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const ThemeEntry(room: true),
+          _label(context, 'PLAYBACK SPEED'),
+          _chips(
+            context,
+            items: kPlaybackSpeeds.map((s) => (s, '${_fmtSpeed(s)}×')).toList(),
+            selected: room.rate,
+            enabled: host,
+            onPick: (s) => state.setPlaybackRate(s),
+          ),
+          if (!host)
+            _hint(
+              context,
+              'Only the host can change the speed — everyone stays in sync.',
+            ),
+          const SizedBox(height: Spacing.s5),
+          _label(context, 'QUALITY'),
+          _chipWrap(
+            context,
+            items:
+                (room.availableQualities.isNotEmpty
+                        ? room.availableQualities
+                        : const ['Auto'])
+                    .map((q) => (q, q))
                     .toList(),
-                selected: room.rate,
-                enabled: host,
-                onPick: (s) => state.setPlaybackRate(s),
-              ),
-              if (!host)
-                _hint(
-                  context,
-                  'Only the host can change the speed — everyone stays in sync.',
-                ),
-              const SizedBox(height: Spacing.s5),
-              _label(context, 'QUALITY'),
-              _chipWrap(
-                context,
-                items:
-                    (room.availableQualities.isNotEmpty
-                            ? room.availableQualities
-                            : const ['Auto'])
-                        .map((q) => (q, q))
-                        .toList(),
-                selected: room.quality,
-                onPick: (q) => state.setQuality(q),
-              ),
-              ListenableBuilder(
-                listenable: state.playbackProgress,
-                builder: (context, _) {
-                  final stats = state.videoStats;
-                  final cap = int.tryParse(room.quality.split('p').first);
-                  if (stats == null ||
-                      cap == null ||
-                      (stats.height >= cap && stats.width >= cap)) {
-                    return const SizedBox.shrink();
-                  }
-                  return Text(
-                    'Playing ${stats.width} × ${stats.height} · ${room.quality} requested',
-                    style: t.caption,
-                  );
-                },
-              ),
-              const SizedBox(height: Spacing.s5),
-              _label(context, 'SOURCE'),
-              Text(
-                '${room.video.fromYouTube ? 'YouTube' : 'Direct stream'} · $engine',
+            selected: room.quality,
+            onPick: (q) => state.setQuality(q),
+          ),
+          ListenableBuilder(
+            listenable: state.playbackProgress,
+            builder: (context, _) {
+              final stats = state.videoStats;
+              final cap = int.tryParse(room.quality.split('p').first);
+              if (stats == null ||
+                  cap == null ||
+                  (stats.height >= cap && stats.width >= cap)) {
+                return const SizedBox.shrink();
+              }
+              return Text(
+                'Playing ${stats.width} × ${stats.height} · ${room.quality} requested',
                 style: t.caption,
+              );
+            },
+          ),
+          const SizedBox(height: Spacing.s5),
+          _label(context, 'SOURCE'),
+          Text(
+            '${room.video.fromYouTube ? 'YouTube' : 'Direct stream'} · $engine',
+            style: t.caption,
+          ),
+          const SizedBox(height: Spacing.s5),
+          _label(context, 'EXPERIENCE'),
+          _toggleRow(
+            context,
+            'Force fullscreen',
+            state.forceFullscreen,
+            state.setForceFullscreen,
+          ),
+          Text(
+            'Zoom to fill the screen. Edges may be cropped.',
+            style: t.caption,
+          ),
+          Divider(color: p.borderHairline, height: Spacing.s5),
+          _toggleRow(
+            context,
+            'Captions',
+            room.captionsOn,
+            (_) => state.toggleCaptions(),
+          ),
+          Divider(color: p.borderHairline, height: Spacing.s5),
+          _toggleRow(
+            context,
+            'Loop video',
+            room.loopEnabled,
+            (_) => state.toggleLoop(),
+            enabled: host,
+          ),
+          Divider(color: p.borderHairline, height: Spacing.s5),
+          Row(
+            children: [
+              Icon(
+                room.volume <= 0
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_rounded,
+                size: 20,
+                color: p.textSecondary,
               ),
-              const SizedBox(height: Spacing.s5),
-              _label(context, 'EXPERIENCE'),
-              _toggleRow(
-                context,
-                'Force fullscreen',
-                state.forceFullscreen,
-                state.setForceFullscreen,
-              ),
-              Text(
-                'Zoom to fill the screen. Edges may be cropped.',
-                style: t.caption,
-              ),
-              Divider(color: p.borderHairline, height: Spacing.s5),
-              _toggleRow(
-                context,
-                'Captions',
-                room.captionsOn,
-                (_) => state.toggleCaptions(),
-              ),
-              Divider(color: p.borderHairline, height: Spacing.s5),
-              _toggleRow(
-                context,
-                'Loop video',
-                room.loopEnabled,
-                (_) => state.toggleLoop(),
-                enabled: host,
-              ),
-              Divider(color: p.borderHairline, height: Spacing.s5),
-              Row(
-                children: [
-                  Icon(
-                    room.volume <= 0
-                        ? Icons.volume_off_rounded
-                        : Icons.volume_up_rounded,
-                    size: 20,
-                    color: p.textSecondary,
-                  ),
-                  const SizedBox(width: Spacing.s3),
-                  Expanded(
-                    child: LivingControl(
-                      fixed: true,
-                      child: Slider(
-                        value: room.volume,
-                        onChanged: state.setPlayerVolume,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 42,
-                    child: Text(
-                      '${(room.volume * 100).round()}%',
-                      style: t.mono.copyWith(color: p.textSecondary),
-                      textAlign: TextAlign.right,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: Spacing.s4),
-              LivingControl(
-                card: true,
-                selected: _stats,
-                child: GestureDetector(
-                  onTap: () => setState(() => _stats = !_stats),
-                  behavior: HitTestBehavior.opaque,
-                  child: Row(
-                    children: [
-                      Icon(
-                        _stats
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: 18,
-                        color: p.textTertiary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Stats for nerds',
-                        style: t.label.copyWith(color: p.textSecondary),
-                      ),
-                    ],
+              const SizedBox(width: Spacing.s3),
+              Expanded(
+                child: LivingControl(
+                  fixed: true,
+                  child: Slider(
+                    value: room.volume,
+                    onChanged: state.setPlayerVolume,
                   ),
                 ),
               ),
-              AnimatedCrossFade(
-                firstChild: const SizedBox(width: double.infinity),
-                secondChild: Padding(
-                  padding: const EdgeInsets.only(top: Spacing.s3),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(Spacing.s4),
-                    decoration: BoxDecoration(
-                      color: p.bgRaised,
-                      borderRadius: BorderRadius.circular(Radii.md),
-                      border: Border.all(color: p.borderHairline),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _statLine(context, 'Quality preference', room.quality),
-                        _statLine(context, 'Source', engine),
-                        ListenableBuilder(
-                          listenable: state.playbackProgress,
-                          builder: (context, _) {
-                            final stats = state.videoStats;
-                            return Column(
-                              children: [
-                                if (stats != null) ...[
-                                  _statLine(
-                                    context,
-                                    'Video',
-                                    '${stats.width} × ${stats.height}',
-                                  ),
-                                  _statLine(
-                                    context,
-                                    'Dropped frames',
-                                    '${stats.dropped}',
-                                  ),
-                                ],
-                                _statLine(
-                                  context,
-                                  'Position',
-                                  '${room.positionSec}s · ${_fmtSpeed(room.rate)}×',
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
+              SizedBox(
+                width: 42,
+                child: Text(
+                  '${(room.volume * 100).round()}%',
+                  style: t.mono.copyWith(color: p.textSecondary),
+                  textAlign: TextAlign.right,
                 ),
-                crossFadeState: _stats
-                    ? CrossFadeState.showSecond
-                    : CrossFadeState.showFirst,
-                duration: context.motion(),
               ),
             ],
           ),
-        );
-      },
+          const SizedBox(height: Spacing.s4),
+          LivingControl(
+            card: true,
+            selected: _stats,
+            child: GestureDetector(
+              onTap: () => setState(() => _stats = !_stats),
+              behavior: HitTestBehavior.opaque,
+              child: Row(
+                children: [
+                  Icon(
+                    _stats
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: p.textTertiary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Stats for nerds',
+                    style: t.label.copyWith(color: p.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedCrossFade(
+            firstChild: const SizedBox(width: double.infinity),
+            secondChild: Padding(
+              padding: const EdgeInsets.only(top: Spacing.s3),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(Spacing.s4),
+                decoration: BoxDecoration(
+                  color: p.bgRaised,
+                  borderRadius: BorderRadius.circular(Radii.md),
+                  border: Border.all(color: p.borderHairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _statLine(context, 'Quality preference', room.quality),
+                    _statLine(context, 'Source', engine),
+                    ListenableBuilder(
+                      listenable: state.playbackProgress,
+                      builder: (context, _) {
+                        final stats = state.videoStats;
+                        return Column(
+                          children: [
+                            if (stats != null) ...[
+                              _statLine(
+                                context,
+                                'Video',
+                                '${stats.width} × ${stats.height}',
+                              ),
+                              _statLine(
+                                context,
+                                'Dropped frames',
+                                '${stats.dropped}',
+                              ),
+                            ],
+                            _statLine(
+                              context,
+                              'Position',
+                              '${room.positionSec}s · ${_fmtSpeed(room.rate)}×',
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            crossFadeState: _stats
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            duration: context.motion(),
+          ),
+        ],
+      ),
     );
   }
 

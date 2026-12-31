@@ -10,6 +10,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/buttons.dart';
 import '../widgets/avatar.dart';
@@ -41,14 +42,23 @@ import '../soul_night/themes.dart';
 
 enum _MobileTab { chat, people, voice }
 
-class RoomScreen extends StatefulWidget {
+class RoomScreen extends StatelessWidget {
   const RoomScreen({super.key, this.promptShare = false});
   final bool promptShare;
   @override
-  State<RoomScreen> createState() => _RoomScreenState();
+  Widget build(BuildContext context) => RoomUpdates(
+    child: _RoomBody(promptShare: promptShare),
+  );
 }
 
-class _RoomScreenState extends State<RoomScreen> {
+class _RoomBody extends StatefulWidget {
+  const _RoomBody({required this.promptShare});
+  final bool promptShare;
+  @override
+  State<_RoomBody> createState() => _RoomScreenState();
+}
+
+class _RoomScreenState extends State<_RoomBody> {
   _MobileTab _tab = _MobileTab.chat;
   bool _theatre = false;
   bool _fullscreen = false;
@@ -63,7 +73,7 @@ class _RoomScreenState extends State<RoomScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final room = AppScope.of(context).activeRoom;
+    final room = RoomUpdates.watch(context, RoomPart.layout).activeRoom;
     if (_trackedVideo != room?.video.id) {
       _trackedVideo = room?.video.id;
       _enteredFullscreen = false;
@@ -143,7 +153,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   Widget _player(Room room) {
     if (room.video.id.isNotEmpty) return _videoPlayer(room);
-    final state = AppScope.of(context);
+    final state = AppScope.read(context);
     final ready =
         state.remote &&
         state.connection == ConnectionStatus.connected &&
@@ -199,7 +209,7 @@ class _RoomScreenState extends State<RoomScreen> {
     surface: RoomVideoSurface(
       key: _surface,
       room: room,
-      fit: _fullscreen && AppScope.of(context).forceFullscreen
+      fit: _fullscreen && AppScope.read(context).forceFullscreen
           ? BoxFit.cover
           : BoxFit.contain,
     ),
@@ -207,7 +217,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.layout);
     final room = state.activeRoom;
     final compact = context.isMedium;
     if (room == null) {

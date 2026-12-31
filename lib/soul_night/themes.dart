@@ -24,7 +24,7 @@ Future<void> showThemes(BuildContext context) => showModalBottomSheet<void>(
       : null,
   sheetAnimationStyle: context.sheetMotion,
   builder: (context) => ListenableBuilder(
-    listenable: AppScope.of(context).appearance,
+    listenable: AppScope.read(context).appearance,
     builder: (context, _) => context.appearance?.living == true
         ? const LivingOverlay(
             child: PrismSheet(title: 'Appearance', frosted: true, child: _Themes()),
@@ -79,7 +79,7 @@ class _ThemesState extends State<_Themes> {
   double? _drag;
   @override
   Widget build(BuildContext context) {
-    final controller = AppScope.of(context).appearance;
+    final controller = AppScope.read(context).appearance;
     return Material(
       type: MaterialType.transparency,
       child: ListenableBuilder(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../models/models.dart' hide PlaybackState;
@@ -1904,9 +1905,45 @@ class AppScope extends InheritedNotifier<AppState> {
   const AppScope({super.key, required AppState state, required super.child})
     : super(notifier: state);
 
+  static AppState read(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
+
   static AppState of(BuildContext context) {
+    if (context.getInheritedWidgetOfExactType<_AppProjection>() != null) {
+      return context.dependOnInheritedWidgetOfExactType<_AppProjection>()!.state;
+    }
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
     assert(scope != null, 'AppScope not found in tree');
     return scope!.notifier!;
+  }
+}
+
+class AppUpdates extends StatelessWidget {
+  const AppUpdates({super.key, required this.select, required this.child});
+
+  final Object? Function(AppState state) select;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return _AppProjection(state, select(state), child: child);
+  }
+}
+
+class _AppProjection extends InheritedWidget {
+  const _AppProjection(this.state, this.value, {required super.child});
+  final AppState state;
+  final Object? value;
+
+  @override
+  bool updateShouldNotify(_AppProjection oldWidget) {
+    if (state != oldWidget.state || value == null) return true;
+    final previous = oldWidget.value;
+    final current = value;
+    if (previous is List<Object?> && current is List<Object?>) {
+      return !listEquals(previous, current);
+    }
+    return previous != current;
   }
 }

@@ -250,6 +250,7 @@ class _LiquidEdgeState extends State<LiquidEdge> {
 
   @override
   Widget build(BuildContext context) => LivingPaint(
+    retainPose: true,
     foreground: widget.child != null,
     child: widget.child,
     painter: (clock) {

@@ -81,7 +81,7 @@ class _WatchtoAppState extends State<WatchtoApp> {
         builder: (context, child) =>
             AppearanceScope(appearance: _state.appearance, child: child!),
         home: _loaded
-            ? const _RootView()
+            ? const _ShellVisibility()
             : const Scaffold(
                 body: AmbientBackground(
                   child: Center(
@@ -99,6 +99,19 @@ class _WatchtoAppState extends State<WatchtoApp> {
       ),
     );
   }
+}
+
+class _ShellVisibility extends StatelessWidget {
+  const _ShellVisibility();
+
+  @override
+  Widget build(BuildContext context) => AppUpdates(
+    select: TickerMode.valuesOf(context).enabled ? _visible : _covered,
+    child: const _RootView(),
+  );
+
+  static Object? _visible(AppState state) => null;
+  static Object _covered(AppState state) => state.user != null;
 }
 
 class _RootView extends StatelessWidget {

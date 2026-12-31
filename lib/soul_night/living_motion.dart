@@ -17,7 +17,9 @@ class LivingControl extends StatefulWidget {
     this.fixed = false,
     this.card = false,
     this.selected,
+    this.onActivate,
   });
+  final VoidCallback? onActivate;
   final Widget child;
   final bool enabled, search, card, fixed;
   final bool? selected;
@@ -33,6 +35,13 @@ class _LivingControlState extends State<LivingControl>
   Offset _aim = Offset.zero;
   int? _held;
   bool _focused = false, _hovered = false, _active = false, _key = false;
+  Widget? _idle;
+  LivingClock? _stage;
+  bool get _canStart =>
+      widget.enabled &&
+      _stage?.running == true &&
+      TickerMode.getValuesNotifier(context).value.enabled;
+  Color? _idleRim;
   bool get _pressed => _held != null || _key;
 
   void _move(PointerEvent event) {
@@ -49,6 +58,7 @@ class _LivingControlState extends State<LivingControl>
   }
 
   void _drive({double impulse = 0}) {
+    if (_controller == null) _active = _canStart;
     if (!_active) return;
     final target = _pressed
         ? 1.0
@@ -91,6 +101,7 @@ class _LivingControlState extends State<LivingControl>
   @override
   void didUpdateWidget(LivingControl oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _idle = null;
     if (oldWidget.selected != widget.selected) _drive(impulse: -8);
   }
 
@@ -103,20 +114,33 @@ class _LivingControlState extends State<LivingControl>
 
   @override
   Widget build(BuildContext context) {
-    final stage = LivingStage.of(context);
+    final stage = _stage = _controller == null
+        ? LivingStage.clockOf(context)
+        : LivingStage.of(context);
     if (stage == null) {
       if (_active) _reset();
       _focused = false;
       return widget.child;
     }
-    final active =
-        stage.running && widget.enabled && TickerMode.valuesOf(context).enabled;
+    final active = _controller == null
+        ? _canStart
+        : stage.running &&
+              widget.enabled &&
+              TickerMode.valuesOf(context).enabled;
     if (!active && _active) _reset();
     _active = active;
     final rim = context.glassAccent;
+    if (_controller != null || _idleRim != rim) _idle = null;
+    _idleRim = rim;
+    if (_controller == null && !_focused) return _idle ??= _feedback(rim);
+    return _feedback(rim);
+  }
+
+  Widget _feedback(Color rim) {
+    final activate = widget.enabled ? widget.onActivate : null;
     return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
+      canRequestFocus: activate != null,
+      skipTraversal: activate == null,
       onFocusChange: (value) {
         if (!mounted) return;
         setState(() {
@@ -127,88 +151,96 @@ class _LivingControlState extends State<LivingControl>
       },
       onKeyEvent: (node, event) {
         if (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+            event.logicalKey == LogicalKeyboardKey.select ||
             event.logicalKey == LogicalKeyboardKey.space) {
+          final held = _key;
           _key = event is! KeyUpEvent;
           _drive(impulse: _key ? 4 : -4);
+          if (activate != null) {
+            if (held && !_key) activate();
+            return KeyEventResult.handled;
+          }
         }
         return KeyEventResult.ignored;
       },
       child: MouseRegion(
-        onEnter: active
-            ? (event) {
-                _hovered = true;
-                _move(event);
-                _drive();
-              }
-            : null,
-        onHover: active ? _move : null,
+        cursor: activate == null ? MouseCursor.defer : SystemMouseCursors.click,
+        onEnter: (event) {
+          if (!_canStart) return;
+          _hovered = true;
+          _move(event);
+          _drive();
+        },
+        onHover: (event) {
+          if (_active && _hovered) _move(event);
+        },
         onExit: (event) {
           _hovered = false;
           _drive();
         },
         child: Listener(
-          onPointerDown: active
-              ? (event) {
-                  _held = event.pointer;
-                  _move(event);
-                  _drive(impulse: 5);
-                }
-              : null,
-          onPointerMove: active
-              ? (event) {
-                  if (_held != event.pointer) return;
-                  if (!(Offset.zero & context.size!)
-                      .inflate(6)
-                      .contains(event.localPosition)) {
-                    _release(event);
-                  } else {
-                    _move(event);
-                  }
-                }
-              : null,
+          onPointerDown: (event) {
+            if (!_canStart) return;
+            _held = event.pointer;
+            _move(event);
+            _drive(impulse: 5);
+          },
+          onPointerMove: (event) {
+            if (!_active || _held != event.pointer) return;
+            if (!(Offset.zero & context.size!)
+                .inflate(6)
+                .contains(event.localPosition)) {
+              _release(event);
+            } else {
+              _move(event);
+            }
+          },
           onPointerCancel: _release,
           onPointerUp: _release,
-          child: AnimatedBuilder(
-            animation: _motion,
-            child: RepaintBoundary(child: widget.child),
-            builder: (context, child) {
-              final amount =
-                  active &&
-                      (_pressed ||
-                          _hovered ||
-                          _focused ||
-                          _controller?.isAnimating == true)
-                  ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
-                  : 0.0;
-              final strength = widget.card ? .55 : 1.0;
-              final tilt = amount.abs() * strength;
-              final magnify = widget.search
-                  ? 1.0
-                  : 1 - .045 * strength * amount;
-              final matrix = widget.fixed || amount == 0
-                  ? Matrix4.identity()
-                  : (Matrix4.identity()
-                      ..setEntry(3, 2, -.0011)
-                      ..translateByDouble(
-                        _aim.dx * 5 * tilt,
-                        _aim.dy * 4 * tilt + 3 * amount,
-                        0,
-                        1,
-                      )
-                      ..rotateX(-_aim.dy * .095 * tilt)
-                      ..rotateY(_aim.dx * .105 * tilt)
-                      ..scaleByDouble(magnify, magnify - .018 * tilt, 1, 1));
-              return Transform(
-                alignment: Alignment.center,
-                transform: matrix,
-                transformHitTests: false,
-                child: CustomPaint(
-                  painter: _Lift(amount, _aim, widget.card, _focused, rim),
-                  foregroundPainter: _Glint(amount, _aim, widget.card),
-                  child: child,
-                ),
-              );
-            },
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _motion,
+              child: RepaintBoundary(child: widget.child),
+              builder: (context, child) {
+                final amount =
+                    _active &&
+                        (_pressed ||
+                            _hovered ||
+                            _focused ||
+                            _controller?.isAnimating == true)
+                    ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
+                    : 0.0;
+                final strength = widget.card ? .55 : 1.0;
+                final tilt = amount.abs() * strength;
+                final magnify = widget.search
+                    ? 1.0
+                    : 1 - .045 * strength * amount;
+                final matrix = widget.fixed || amount == 0
+                    ? Matrix4.identity()
+                    : (Matrix4.identity()
+                        ..setEntry(3, 2, -.0011)
+                        ..translateByDouble(
+                          _aim.dx * 5 * tilt,
+                          _aim.dy * 4 * tilt + 3 * amount,
+                          0,
+                          1,
+                        )
+                        ..rotateX(-_aim.dy * .095 * tilt)
+                        ..rotateY(_aim.dx * .105 * tilt)
+                        ..scaleByDouble(magnify, magnify - .018 * tilt, 1, 1));
+                return Transform(
+                  alignment: Alignment.center,
+                  transform: matrix,
+                  transformHitTests: false,
+                  child: CustomPaint(
+                    painter: _Lift(amount, _aim, widget.card, _focused, rim),
+                    foregroundPainter: _Glint(amount, _aim, widget.card),
+                    child: child,
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),

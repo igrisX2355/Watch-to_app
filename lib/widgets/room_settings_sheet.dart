@@ -43,7 +43,21 @@ Future<void> showRoomSettings(BuildContext context, Room room) {
     useSafeArea: true,
     sheetAnimationStyle: context.sheetMotion,
     backgroundColor: Colors.transparent,
-    builder: (c) => const LivingOverlay(child: _RoomSettingsSheet()),
+    builder: (context) => AppUpdates(
+      select: (state) {
+        final room = state.activeRoom;
+        return (
+          room,
+          state.isHost,
+          room?.name,
+          room?.locked,
+          room?.allowVoice,
+          room?.participants.length,
+          room == null ? null : state.inviteCodeFor(room),
+        );
+      },
+      child: const LivingOverlay(child: _RoomSettingsSheet()),
+    ),
   );
 }
 
@@ -60,158 +74,153 @@ class _RoomSettingsSheet extends StatelessWidget {
     final host = state.isHost;
     final code = state.inviteCodeFor(room);
 
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        return PanelSheet(
-          icon: Icons.meeting_room_outlined,
-          title: host ? 'Room settings' : 'Room info',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const ThemeEntry(room: true),
-              _label(context, 'ROOM'),
-              _row(
-                context,
-                0,
-                'Room name',
-                Flexible(
-                  flex: 2,
-                  child: Text(
-                    room.name,
-                    style: t.body.copyWith(color: p.textPrimary),
-                    textAlign: TextAlign.end,
-                  ),
-                ),
+    return PanelSheet(
+      icon: Icons.meeting_room_outlined,
+      title: host ? 'Room settings' : 'Room info',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const ThemeEntry(room: true),
+          _label(context, 'ROOM'),
+          _row(
+            context,
+            0,
+            'Room name',
+            Flexible(
+              flex: 2,
+              child: Text(
+                room.name,
+                style: t.body.copyWith(color: p.textPrimary),
+                textAlign: TextAlign.end,
               ),
-              const SizedBox(height: Spacing.s3),
-              if (code != null)
-                _row(
-                  context,
-                  1,
-                  state.remote ? 'Code' : 'Local code',
-                  Flexible(
-                    flex: 3,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            code,
-                            style: t.mono.copyWith(color: p.accentStrong),
-                          ),
-                        ),
-                        const SizedBox(width: Spacing.s2),
-                        LivingControl(
-                          child: WtIconButton(
-                            icon: Icons.copy_rounded,
-                            tooltip: 'Copy code',
-                            size: WtSize.target,
-                            filled: false,
-                            onPressed: () => copyRoomCode(context, code),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              const SizedBox(height: Spacing.s3),
-              _row(
-                context,
-                2,
-                'Lock room',
-                WtSwitch(
-                  value: room.locked,
-                  onChanged: host ? state.setRoomLocked : (_) {},
-                ),
-              ),
-              const SizedBox(height: Spacing.s3),
-              _row(
-                context,
-                3,
-                'Allow voice',
-                WtSwitch(
-                  value: room.allowVoice,
-                  onChanged: host ? state.setAllowVoice : (_) {},
-                ),
-              ),
-              const SizedBox(height: Spacing.s5),
-              _label(context, 'PARTICIPANTS'),
-              _row(
-                context,
-                4,
-                '${room.participants.length} in the room',
-                LivingControl(
-                  enabled: host,
-                  child: WtButton(
-                    label: 'Mute all',
-                    size: WtButtonSize.sm,
-                    variant: WtButtonVariant.secondary,
-                    onPressed: host ? () {} : null,
-                  ),
-                ),
-              ),
-              const SizedBox(height: Spacing.s5),
-              if (host) ...[
-                _label(context, 'DANGER ZONE'),
-                Container(
-                  decoration: BoxDecoration(
-                    color: p.signalDanger.withValues(alpha: .075),
-                    border: Border.all(
-                      color: p.signalDanger.withValues(alpha: .25),
-                    ),
-                    borderRadius: BorderRadius.circular(Radii.lg),
-                  ),
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'End the party for everyone.',
-                          style: t.caption.copyWith(color: p.textSecondary),
-                        ),
+            ),
+          ),
+          const SizedBox(height: Spacing.s3),
+          if (code != null)
+            _row(
+              context,
+              1,
+              state.remote ? 'Code' : 'Local code',
+              Flexible(
+                flex: 3,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        code,
+                        style: t.mono.copyWith(color: p.accentStrong),
                       ),
-                      LivingControl(
-                        child: WtButton(
-                          label: 'End room',
-                          variant: WtButtonVariant.danger,
-                          size: WtButtonSize.sm,
-                          icon: Icons.stop_circle_outlined,
-                          onPressed: () => _endRoom(context, state),
-                        ),
+                    ),
+                    const SizedBox(width: Spacing.s2),
+                    LivingControl(
+                      child: WtIconButton(
+                        icon: Icons.copy_rounded,
+                        tooltip: 'Copy code',
+                        size: WtSize.target,
+                        filled: false,
+                        onPressed: () => copyRoomCode(context, code),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: Spacing.s5),
-              ],
-              _label(context, 'DIAGNOSTICS'),
-              Row(
+              ),
+            ),
+          const SizedBox(height: Spacing.s3),
+          _row(
+            context,
+            2,
+            'Lock room',
+            WtSwitch(
+              value: room.locked,
+              onChanged: host ? state.setRoomLocked : (_) {},
+            ),
+          ),
+          const SizedBox(height: Spacing.s3),
+          _row(
+            context,
+            3,
+            'Allow voice',
+            WtSwitch(
+              value: room.allowVoice,
+              onChanged: host ? state.setAllowVoice : (_) {},
+            ),
+          ),
+          const SizedBox(height: Spacing.s5),
+          _label(context, 'PARTICIPANTS'),
+          _row(
+            context,
+            4,
+            '${room.participants.length} in the room',
+            LivingControl(
+              enabled: host,
+              child: WtButton(
+                label: 'Mute all',
+                size: WtButtonSize.sm,
+                variant: WtButtonVariant.secondary,
+                onPressed: host ? () {} : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: Spacing.s5),
+          if (host) ...[
+            _label(context, 'DANGER ZONE'),
+            Container(
+              decoration: BoxDecoration(
+                color: p.signalDanger.withValues(alpha: .075),
+                border: Border.all(
+                  color: p.signalDanger.withValues(alpha: .25),
+                ),
+                borderRadius: BorderRadius.circular(Radii.lg),
+              ),
+              padding: const EdgeInsets.all(12),
+              child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'Simulate a network drop',
+                      'End the party for everyone.',
                       style: t.caption.copyWith(color: p.textSecondary),
                     ),
                   ),
                   LivingControl(
                     child: WtButton(
-                      label: 'Simulate',
-                      variant: WtButtonVariant.ghost,
+                      label: 'End room',
+                      variant: WtButtonVariant.danger,
                       size: WtButtonSize.sm,
-                      icon: Icons.wifi_off_rounded,
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        state.simulateDrop();
-                      },
+                      icon: Icons.stop_circle_outlined,
+                      onPressed: () => _endRoom(context, state),
                     ),
                   ),
                 ],
               ),
+            ),
+            const SizedBox(height: Spacing.s5),
+          ],
+          _label(context, 'DIAGNOSTICS'),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Simulate a network drop',
+                  style: t.caption.copyWith(color: p.textSecondary),
+                ),
+              ),
+              LivingControl(
+                child: WtButton(
+                  label: 'Simulate',
+                  variant: WtButtonVariant.ghost,
+                  size: WtButtonSize.sm,
+                  icon: Icons.wifi_off_rounded,
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    state.simulateDrop();
+                  },
+                ),
+              ),
             ],
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 

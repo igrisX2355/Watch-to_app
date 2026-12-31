@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../models/reaction_catalog.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import 'appearance.dart';
 import 'celebrations.dart';
 import 'living_stage.dart';
@@ -93,7 +94,7 @@ class _LivingChatAtmosphereState extends State<LivingChatAtmosphere> {
     _clock = effects && visible ? stage : null;
     if (_clock?.running != true) _trail.clear();
     final source = effects && (visible || _route?.isCurrent == false)
-        ? AppScope.of(context)
+        ? RoomUpdates.watch(context, RoomPart.layout)
         : null;
     if (source != _source) {
       _events?.cancel();

@@ -17,7 +17,20 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
   useSafeArea: true,
   isScrollControlled: true,
   sheetAnimationStyle: context.sheetMotion,
-  builder: (context) {
+  builder: (context) => AppUpdates(
+    select: (state) {
+      final room = state.activeRoom;
+      return <Object?>[room, room?.video, state.isHost, ...?room?.queue];
+    },
+    child: const _QueueContent(),
+  ),
+);
+
+class _QueueContent extends StatelessWidget {
+  const _QueueContent();
+
+  @override
+  Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final room = state.activeRoom;
     if (room == null) return const SizedBox.shrink();
@@ -143,7 +156,7 @@ Future<void> showRoomQueue(BuildContext context) => showModalBottomSheet<void>(
       ),
     );
     return context.appearance?.living == true
-        ? PrismRoomSheet(title: 'Queue', child: content)
+        ? PrismRoomSheet(title: 'Queue', scrollableChild: true, child: content)
         : content;
-  },
-);
+  }
+}

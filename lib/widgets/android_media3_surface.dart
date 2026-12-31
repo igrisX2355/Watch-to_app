@@ -9,6 +9,7 @@ import '../models/models.dart';
 import '../services/playback_source.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import 'fluid_switcher.dart';
 import 'misc.dart';
 
@@ -58,7 +59,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.surface);
     _state = state;
     if (state.activeRoom != widget.room || state.resolver == null) return;
     if (_revision != state.sourceRevision) {
@@ -330,7 +331,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.surface);
     final error = state.playbackError;
     return Stack(
       fit: StackFit.expand,

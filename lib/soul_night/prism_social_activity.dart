@@ -124,12 +124,23 @@ class LivingChange extends StatelessWidget {
 }
 
 class PrismRoomSheet extends StatelessWidget {
-  const PrismRoomSheet({super.key, required this.title, required this.child});
+  const PrismRoomSheet({
+    super.key,
+    required this.title,
+    required this.child,
+    this.scrollableChild = false,
+  });
   final String title;
+  final bool scrollableChild;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => PrismSocialActivity(
-    child: PrismSheet(title: title, backed: true, child: child),
+    child: PrismSheet(
+      title: title,
+      backed: true,
+      scrollableChild: scrollableChild,
+      child: child,
+    ),
   );
 }

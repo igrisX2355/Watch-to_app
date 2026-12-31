@@ -38,11 +38,14 @@ void main() {
     pool.release(1);
   });
 
-  testWidgets(
-    'resized glass shadows match the original blur and small-pane fallback',
-    (tester) async {
+  for (final cut in [false, true]) {
+    testWidgets('resized glass shadows match the original blur for cut=$cut', (
+      tester,
+    ) async {
       await tester.pumpWidget(
-        const MaterialApp(home: PrismPane(child: SizedBox.expand())),
+        MaterialApp(
+          home: PrismPane(cut: cut, child: const SizedBox.expand()),
+        ),
       );
       final decoration = tester
           .widgetList<DecoratedBox>(
@@ -84,6 +87,9 @@ void main() {
           for (final size in const [
             Size(351, 297),
             Size(192, 80),
+            Size(116.5, 42.5),
+            Size(298, 39),
+            Size(60, 300),
             Size(444, 170),
           ]) {
             final actual = await pixels(cached, size);
@@ -104,8 +110,8 @@ void main() {
         }
       });
       expect(tester.takeException(), isNull);
-    },
-  );
+    });
+  }
 
   testWidgets('perspective exists during motion, not after a cancelled press', (
     tester,

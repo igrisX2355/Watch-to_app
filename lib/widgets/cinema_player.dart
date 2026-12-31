@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../theme/tokens.dart';
 import '../utils/utils.dart';
 import 'player_settings_sheet.dart';
@@ -47,7 +48,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final state = AppScope.of(context);
+    final state = widget.fullscreen
+        ? AppScope.of(context)
+        : RoomUpdates.watch(context, RoomPart.controls);
     final accessible = MediaQuery.accessibleNavigationOf(context);
     final changed = accessible != _accessible;
     _accessible = accessible;
@@ -81,7 +84,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = widget.fullscreen
+        ? AppScope.of(context)
+        : RoomUpdates.watch(context, RoomPart.controls);
     final room = widget.room;
     final full = widget.fullscreen;
     final liveMic = state.self?.voiceState == VoiceState.live;

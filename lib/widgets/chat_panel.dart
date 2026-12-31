@@ -5,6 +5,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import 'avatar.dart';
 import 'glass_surface.dart';
 import 'reaction_picker.dart';
@@ -46,6 +47,7 @@ class _ChatPanelState extends State<ChatPanel> {
   TextEditingController get _controller => _draft.controller;
   final _scroll = ScrollController();
   final _focus = FocusNode();
+  final _rows = Expando<Widget>();
   ChatMessage? get _reply => _draft.reply;
   set _reply(ChatMessage? message) => _draft.reply = message;
   String? _latestId;
@@ -62,8 +64,8 @@ class _ChatPanelState extends State<ChatPanel> {
   void _send() {
     final text = _controller.text;
     if (text.trim().isEmpty) return;
-    AppScope.of(context).sendMessage(text, replyTo: _reply);
-    setState(() => _reply = null);
+    AppScope.read(context).sendMessage(text, replyTo: _reply);
+    if (_reply != null) setState(() => _reply = null);
     _controller.clear();
     _scrollToLatest();
   }
@@ -71,7 +73,7 @@ class _ChatPanelState extends State<ChatPanel> {
   Future<void> _react() async {
     final sent = await showReactions(context, replyTo: _reply);
     if (!mounted || !sent) return;
-    setState(() => _reply = null);
+    if (_reply != null) setState(() => _reply = null);
     _scrollToLatest();
   }
 
@@ -93,6 +95,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
   @override
   Widget build(BuildContext context) {
+    RoomUpdates.watch(context, RoomPart.chat);
     final messages = widget.room.messages;
     final arriving =
         messages.isNotEmpty &&
@@ -241,6 +244,8 @@ class _ChatPanelState extends State<ChatPanel> {
                       : null,
                   itemBuilder: (context, index) {
                     final message = messages[messages.length - 1 - index];
+                    final cached = prism ? _rows[message] : null;
+                    if (cached != null) return cached;
                     final previous = index + 1 < messages.length
                         ? messages[messages.length - 2 - index]
                         : null;
@@ -260,7 +265,7 @@ class _ChatPanelState extends State<ChatPanel> {
                       },
                     );
                     if (!prism) return row;
-                    return LivingEntry(
+                    return _rows[message] = LivingEntry(
                       key: ValueKey(identity(message)),
                       index: index,
                       travel: index == 0 && arriving ? 26 : 11,
@@ -282,7 +287,7 @@ class _ChatPanelState extends State<ChatPanel> {
               ),
             ),
           ),
-        if (AppScope.of(context).reactionFailed)
+        if (AppScope.read(context).reactionFailed)
           Semantics(
             liveRegion: true,
             child: Padding(
@@ -330,7 +335,11 @@ class _ChatPanelState extends State<ChatPanel> {
         Padding(
           padding: EdgeInsets.symmetric(
             horizontal: 12,
-            vertical: short ? 3 : prism && widget.embedded ? 5 : 10,
+            vertical: short
+                ? 3
+                : prism && widget.embedded
+                ? 5
+                : 10,
           ),
           child: Row(
             children: [
@@ -774,15 +783,21 @@ class _MessageRow extends StatelessWidget {
       if (choice == 'react') await showReactions(context, target: message);
     }
 
-    final row = Semantics(
+    final body = Semantics(
       hint: 'Tap for reply and reactions',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: actions,
         onLongPress: actions,
-        onDoubleTap: () => AppScope.of(context).toggleReaction(message, '💜'),
+        onDoubleTap: () => AppScope.read(context).toggleReaction(message, '💜'),
         child: Padding(
-          padding: EdgeInsets.symmetric(vertical: grouped ? 1 : prism ? 4 : 6),
+          padding: EdgeInsets.symmetric(
+            vertical: grouped
+                ? 1
+                : prism
+                ? 4
+                : 6,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: mine
@@ -860,30 +875,6 @@ class _MessageRow extends StatelessWidget {
                       LivingEntry(index: 1, travel: 7, child: _Quote(target)),
                     const SizedBox(height: 3),
                     reactionStickerFor(message.text) ?? _MessageText(message),
-                    if (message.reactions.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Wrap(
-                          spacing: 5,
-                          alignment: mine
-                              ? WrapAlignment.end
-                              : WrapAlignment.start,
-                          children: [
-                            for (final entry in message.reactions.entries)
-                              _ReactionCapsule(
-                                key: ValueKey(entry.key),
-                                symbol: entry.key,
-                                count: entry.value.length,
-                                selected: entry.value.contains(
-                                  AppScope.of(context).self?.id ?? 'you',
-                                ),
-                                onToggle: () =>
-                                    AppScope.of(context)
-                                        .toggleReaction(message, entry.key),
-                              ),
-                          ],
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -892,13 +883,32 @@ class _MessageRow extends StatelessWidget {
         ),
       ),
     );
-    if (prism) {
-      return LivingControl(
-        card: true,
-        child: _PrismMessageFocus(onActivate: actions, child: row),
-      );
-    }
-    if (!latest || context.reduceMotion) return row;
+    final row = Column(
+      crossAxisAlignment: mine
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        if (prism)
+          LivingControl(
+            card: true,
+            child: _PrismMessageFocus(onActivate: actions, child: body),
+          )
+        else
+          body,
+        AppUpdates(
+          select: (state) {
+            if (message.reactions.isEmpty) return const <Object?>[];
+            final viewer = state.self?.id ?? 'you';
+            return <Object?>[
+              for (final entry in message.reactions.entries)
+                (entry.key, entry.value.length, entry.value.contains(viewer)),
+            ];
+          },
+          child: _MessageReactions(message),
+        ),
+      ],
+    );
+    if (prism || !latest || context.reduceMotion) return row;
     return TweenAnimationBuilder<double>(
       key: ValueKey(message.id),
       duration: context.soulNight
@@ -980,6 +990,38 @@ class _MessageText extends StatelessWidget {
             : null,
       ),
       child: body,
+    );
+  }
+}
+
+class _MessageReactions extends StatelessWidget {
+  const _MessageReactions(this.message);
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    if (message.reactions.isEmpty) return const SizedBox.shrink();
+    final viewer = state.self?.id ?? 'you';
+    return Padding(
+      padding: EdgeInsetsDirectional.only(
+        start: message.isOwn ? 0 : 44,
+        bottom: 4,
+      ),
+      child: Wrap(
+        spacing: 5,
+        alignment: message.isOwn ? WrapAlignment.end : WrapAlignment.start,
+        children: [
+          for (final entry in message.reactions.entries)
+            _ReactionCapsule(
+              key: ValueKey(entry.key),
+              symbol: entry.key,
+              count: entry.value.length,
+              selected: entry.value.contains(viewer),
+              onToggle: () => state.toggleReaction(message, entry.key),
+            ),
+        ],
+      ),
     );
   }
 }
