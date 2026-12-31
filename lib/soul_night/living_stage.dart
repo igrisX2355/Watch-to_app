@@ -3,9 +3,11 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/scheduler.dart';
 
 import 'appearance.dart';
+import 'frame_profile.dart';
 
 class LivingGovernor {
   LivingTier tier = LivingTier.balanced;
@@ -90,21 +92,15 @@ class _FrameHub {
 
   void _tick(Duration stamp) {
     _frame = null;
-    var delay = 33000;
+    int? delay;
     for (final clock in _batch) {
       if (!clock.running || !clock._observed) continue;
-      clock._advance(stamp);
-      delay = math.min(delay, clock._delay);
+      final remaining = clock._advance(stamp);
+      delay = delay == null ? remaining : math.min(delay, remaining);
     }
-    if (_active.isNotEmpty && _frame == null) {
+    if (delay != null && _active.isNotEmpty && _frame == null) {
       _wake = Timer(Duration(microseconds: delay), _request);
     }
-  }
-
-  void expedite() {
-    if (_wake == null) return;
-    _wake!.cancel();
-    _request();
   }
 }
 
@@ -122,11 +118,7 @@ class LivingClock extends ChangeNotifier {
   VoidCallback? _tierChanged;
   Duration? _previous;
   bool get _observed => hasListeners;
-  bool _playbackScene = false;
-  int get _delay {
-    if (!_playbackScene && (_down || pressure > .1)) return 0;
-    return math.max(0, tier.delayMs * 1000 - _interval - 500);
-  }
+  int get _period => tier.delayMs * 1000;
 
   @override
   void addListener(VoidCallback listener) {
@@ -151,9 +143,6 @@ class LivingClock extends ChangeNotifier {
     _target = target;
     _down = down ?? _down;
     if (_down) pressure = math.max(.45, pressure);
-    if (hasListeners && (!_playbackScene || down == true)) {
-      _FrameHub.instance.expedite();
-    }
   }
 
   void setActive(bool active, {bool freeze = false}) {
@@ -184,12 +173,13 @@ class LivingClock extends ChangeNotifier {
     }
   }
 
-  void _advance(Duration stamp) {
+  int _advance(Duration stamp) {
     final micros = _previous == null
         ? _interval
         : (stamp - _previous!).inMicroseconds;
-    if (_previous != null && _delay > 0 && micros < _delay + _interval ~/ 2) {
-      return;
+    final delay = math.max(0, _period - _interval - 500);
+    if (_previous != null && micros + _interval ~/ 2 < _period) {
+      return math.max(0, delay - micros);
     }
     _previous = stamp;
     final elapsed = (micros / 1e6).clamp(0.0, .08);
@@ -197,6 +187,7 @@ class LivingClock extends ChangeNotifier {
     light += (_target - light) * (1 - math.exp(-elapsed * 11));
     pressure += ((_down ? 1 : 0) - pressure) * (1 - math.exp(-elapsed * 7));
     notifyListeners();
+    return delay;
   }
 
   @override
@@ -212,11 +203,13 @@ class LivingStage extends StatefulWidget {
     required this.child,
     this.requested,
     this.playbackScene = false,
+    this.profileScene,
     this.enabled = true,
   });
   final Widget child;
   final LivingTier? requested;
   final bool playbackScene;
+  final String? profileScene;
   final bool enabled;
 
   static LivingClock? of(BuildContext context) =>
@@ -269,6 +262,14 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
       active,
       freeze: !active && widget.enabled && clock.tier != LivingTier.reduced,
     );
+    if (kProfileMode) {
+      profileScene(
+        clock,
+        active ? widget.profileScene : null,
+        widget.playbackScene,
+        clock.tier.name,
+      );
+    }
   }
 
   @override
@@ -281,6 +282,7 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     clock._tierChanged = null;
+    if (kProfileMode) profileScene(clock, null, false, '');
     clock.dispose();
     super.dispose();
   }
@@ -301,7 +303,6 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     clock._interval = _interval;
-    clock._playbackScene = widget.playbackScene;
     _visible =
         TickerMode.valuesOf(context).enabled &&
         ModalRoute.isCurrentOf(context) != false;

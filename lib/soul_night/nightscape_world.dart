@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import 'appearance.dart';
+import 'frame_profile.dart';
 import 'living_stage.dart';
 
 part 'nightscape_atmosphere.dart';
@@ -147,6 +148,7 @@ class _WorldPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
+    profilePaint();
     scene.draw(canvas, size, clock, arrival);
   }
 

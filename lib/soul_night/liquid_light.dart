@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
+import 'frame_profile.dart';
 import 'liquid_mesh.dart';
 import 'living_stage.dart';
 
@@ -95,6 +96,7 @@ class _Environment extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final source = clock;
     if (source == null || size.isEmpty) return;
+    profilePaint();
     final time = source.seconds;
     final light = source.light;
     final pressure = source.pressure;
@@ -208,7 +210,19 @@ class _Environment extends CustomPainter {
 }
 
 class LiquidRim extends CustomPainter {
-  LiquidRim(this.clock, this.shape) : super(repaint: clock);
+  LiquidRim(this.clock, this.shape, {this.radius}) : super(repaint: clock);
+  final double? radius;
+  RRect? _round;
+
+  void _stroke(Canvas canvas, Paint paint) {
+    final round = _round;
+    if (round != null) {
+      canvas.drawRRect(round, paint);
+    } else {
+      canvas.drawPath(_outline!, paint);
+    }
+  }
+
   final LivingClock? clock;
   final ShapeBorder shape;
   Path? _outline;
@@ -219,8 +233,18 @@ class LiquidRim extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final source = clock;
     if (source == null || size.shortestSide < 6) return;
+    profilePaint(rim: true);
     if (size != _size) {
-      _outline = shape.getOuterPath((Offset.zero & size).deflate(2));
+      final rect = (Offset.zero & size).deflate(2);
+      if (radius != null) {
+        _round = RRect.fromRectAndRadius(rect, Radius.circular(radius!));
+      } else if (shape is RoundedRectangleBorder) {
+        _round = (shape as RoundedRectangleBorder).borderRadius
+            .resolve(null)
+            .toRRect(rect);
+      } else {
+        _outline = shape.getOuterPath(rect);
+      }
       _size = size;
     }
     final phase = source.seconds * .84 + source.light.dx * 1.2;
@@ -231,16 +255,20 @@ class LiquidRim extends CustomPainter {
       height: size.height,
     );
     canvas.save();
-    canvas.clipPath(_outline!);
+    if (_round != null) {
+      canvas.clipRRect(_round!);
+    } else {
+      canvas.clipPath(_outline!);
+    }
     _paint
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2 + 2 * source.pressure
       ..shader = null;
     final offset = .8 + source.pressure * 1.6;
     canvas.translate(-offset, offset);
-    canvas.drawPath(_outline!, _paint..color = const Color(0x6895eaff));
+    _stroke(canvas, _paint..color = const Color(0x6895eaff));
     canvas.translate(offset * 2, -offset * 2);
-    canvas.drawPath(_outline!, _paint..color = const Color(0x63ffb5de));
+    _stroke(canvas, _paint..color = const Color(0x63ffb5de));
     canvas.translate(-offset, offset);
     if (source.tier.index >= LivingTier.balanced.index) {
       final bend = Offset((.5 - shift) * size.width * .34, source.light.dy * 8);
@@ -249,17 +277,17 @@ class LiquidRim extends CustomPainter {
         ..shader = _spectrum.createShader(lens)
         ..color = const Color(0x30ffffff)
         ..strokeWidth = 20 + 9 * source.pressure;
-      canvas.drawPath(_outline!, _paint);
+      _stroke(canvas, _paint);
     }
     _paint.shader = _spectrum.createShader(band);
-    canvas.drawPath(
-      _outline!,
+    _stroke(
+      canvas,
       _paint
         ..strokeWidth = 11
         ..color = const Color(0x55ffffff),
     );
-    canvas.drawPath(
-      _outline!,
+    _stroke(
+      canvas,
       _paint
         ..strokeWidth = 4
         ..color = Colors.white,
@@ -269,5 +297,7 @@ class LiquidRim extends CustomPainter {
 
   @override
   bool shouldRepaint(LiquidRim oldDelegate) =>
-      oldDelegate.clock != clock || oldDelegate.shape != shape;
+      oldDelegate.clock != clock ||
+      oldDelegate.shape != shape ||
+      oldDelegate.radius != radius;
 }

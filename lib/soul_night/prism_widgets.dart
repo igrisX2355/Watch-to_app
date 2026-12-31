@@ -47,6 +47,7 @@ class PrismScene extends StatelessWidget {
     return active
         ? LivingStage(
             playbackScene: stationary,
+            profileScene: sky ? 'night' : 'prism',
             requested: context.prismStill
                 ? LivingTier.reduced
                 : context.appearance?.livingTier,
@@ -213,7 +214,11 @@ class PrismPane extends StatelessWidget {
                   Positioned.fill(
                     child: IgnorePointer(
                       child: LivingPaint(
-                        painter: (clock) => LiquidRim(clock, shape),
+                        painter: (clock) => LiquidRim(
+                          clock,
+                          shape,
+                          radius: shape.cut ? null : PrismTokens.radius,
+                        ),
                       ),
                     ),
                   ),
