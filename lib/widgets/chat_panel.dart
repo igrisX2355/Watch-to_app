@@ -330,7 +330,7 @@ class _ChatPanelState extends State<ChatPanel> {
         Padding(
           padding: EdgeInsets.symmetric(
             horizontal: 12,
-            vertical: short ? 3 : 10,
+            vertical: short ? 3 : prism && widget.embedded ? 5 : 10,
           ),
           child: Row(
             children: [

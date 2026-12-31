@@ -27,6 +27,7 @@ class _VoicePanelState extends State<VoicePanel> {
     final t = context.type;
     final state = AppScope.of(context);
     final prism = context.appearance?.living == true;
+    final compact = prism && widget.embedded;
     final me = state.self;
     final muted =
         me?.voiceState == VoiceState.muted ||
@@ -57,24 +58,27 @@ class _VoicePanelState extends State<VoicePanel> {
           ),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.all(Spacing.s3),
+            padding: EdgeInsets.all(compact ? 6 : Spacing.s3),
             children: [
               if (state.remote) ...[
                 Padding(
                   padding: const EdgeInsets.all(8),
-                  child: Text(
-                    state.media.error ??
-                        (widget.room.allowVoice
-                            ? '${state.media.status} · ${state.media.rtt} ms'
-                            : 'Voice disabled by host'),
-                    style: t.label.copyWith(
-                      color: state.media.error != null
-                          ? p.signalDanger
-                          : !widget.room.allowVoice
-                          ? p.textSecondary
-                          : state.media.connected
-                          ? p.signalSync
-                          : p.signalWarning,
+                  child: VoiceMeterRegion(
+                    enabled: prism,
+                    builder: (context) => Text(
+                      state.media.error ??
+                          (widget.room.allowVoice
+                              ? '${state.media.status} · ${state.media.rtt} ms'
+                              : 'Voice disabled by host'),
+                      style: t.label.copyWith(
+                        color: state.media.error != null
+                            ? p.signalDanger
+                            : !widget.room.allowVoice
+                            ? p.textSecondary
+                            : state.media.connected
+                            ? p.signalSync
+                            : p.signalWarning,
+                      ),
                     ),
                   ),
                 ),
@@ -203,12 +207,12 @@ class _VoicePanelState extends State<VoicePanel> {
           ),
         ),
         Container(
-          padding: const EdgeInsets.all(Spacing.s3),
+          padding: EdgeInsets.all(compact ? 6 : Spacing.s3),
           decoration: BoxDecoration(
             color: p.glassThin,
             borderRadius: BorderRadius.circular(Radii.desktopPanel),
           ),
-          margin: const EdgeInsets.all(8),
+          margin: EdgeInsets.all(compact ? 4 : 8),
           child: Row(
             children: [
               Expanded(
@@ -218,14 +222,18 @@ class _VoicePanelState extends State<VoicePanel> {
                   child: TextButton.icon(
                     onPressed: canMute ? state.toggleSelfMute : null,
                     icon: prism
-                        ? LivingVoiceSignal(
-                            speaking:
+                        ? VoiceMeterRegion(
+                            enabled:
                                 me != null && livingSpeaker(widget.room, me),
-                            level: me?.level ?? 0,
-                            child: LivingChange(
-                              value: muted,
-                              direction: muted ? -1 : 1,
-                              child: mic,
+                            builder: (context) => LivingVoiceSignal(
+                              speaking:
+                                  me != null && livingSpeaker(widget.room, me),
+                              level: me?.level ?? 0,
+                              child: LivingChange(
+                                value: muted,
+                                direction: muted ? -1 : 1,
+                                child: mic,
+                              ),
                             ),
                           )
                         : mic,
@@ -305,19 +313,22 @@ class _VoicePanelState extends State<VoicePanel> {
       child: Row(
         children: [
           if (prism)
-            PrismPresence(
-              level: person.level,
-              name: person.name,
-              seed: person.avatarSeed,
-              status: person.blocked
-                  ? 'Mic locked'
-                  : switch (person.voiceState) {
-                      VoiceState.connecting => 'Connecting',
-                      VoiceState.deafened => 'Deafened',
-                      VoiceState.muted => 'Muted',
-                      VoiceState.live => speaking ? 'Speaking' : 'In voice',
-                    },
-              speaking: speaking && !muted && !person.blocked,
+            VoiceMeterRegion(
+              enabled: speaking,
+              builder: (context) => PrismPresence(
+                level: person.level,
+                name: person.name,
+                seed: person.avatarSeed,
+                status: person.blocked
+                    ? 'Mic locked'
+                    : switch (person.voiceState) {
+                        VoiceState.connecting => 'Connecting',
+                        VoiceState.deafened => 'Deafened',
+                        VoiceState.muted => 'Muted',
+                        VoiceState.live => speaking ? 'Speaking' : 'In voice',
+                      },
+                speaking: speaking && !muted && !person.blocked,
+              ),
             )
           else
             WtAvatar(

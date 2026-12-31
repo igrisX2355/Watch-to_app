@@ -122,9 +122,11 @@ class LivingClock extends ChangeNotifier {
   VoidCallback? _tierChanged;
   Duration? _previous;
   bool get _observed => hasListeners;
-  int get _delay => _down || pressure > .1
-      ? 0
-      : math.max(0, tier.delayMs * 1000 - _interval - 500);
+  bool _playbackScene = false;
+  int get _delay {
+    if (!_playbackScene && (_down || pressure > .1)) return 0;
+    return math.max(0, tier.delayMs * 1000 - _interval - 500);
+  }
 
   @override
   void addListener(VoidCallback listener) {
@@ -149,7 +151,9 @@ class LivingClock extends ChangeNotifier {
     _target = target;
     _down = down ?? _down;
     if (_down) pressure = math.max(.45, pressure);
-    if (hasListeners) _FrameHub.instance.expedite();
+    if (hasListeners && (!_playbackScene || down == true)) {
+      _FrameHub.instance.expedite();
+    }
   }
 
   void setActive(bool active, {bool freeze = false}) {
@@ -207,10 +211,12 @@ class LivingStage extends StatefulWidget {
     super.key,
     required this.child,
     this.requested,
+    this.playbackScene = false,
     this.enabled = true,
   });
   final Widget child;
   final LivingTier? requested;
+  final bool playbackScene;
   final bool enabled;
 
   static LivingClock? of(BuildContext context) =>
@@ -295,6 +301,7 @@ class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     clock._interval = _interval;
+    clock._playbackScene = widget.playbackScene;
     _visible =
         TickerMode.valuesOf(context).enabled &&
         ModalRoute.isCurrentOf(context) != false;

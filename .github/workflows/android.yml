@@ -85,6 +85,10 @@ jobs:
             fi
           done
           mv build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/Watchto-${GITHUB_SHA:0:7}-arm64.apk"
+          cd build/app/outputs/flutter-apk
+          apk="Watchto-${GITHUB_SHA:0:7}-arm64.apk"
+          sha256sum "$apk" | tee "$apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum -c "$apk.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Watchto-Android-symbols-${{ github.run_number }}
@@ -94,6 +98,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Watchto-Android-arm64-${{ github.run_number }}
-          path: build/app/outputs/flutter-apk/Watchto-*-arm64.apk
+          path: |
+            build/app/outputs/flutter-apk/Watchto-*-arm64.apk
+            build/app/outputs/flutter-apk/Watchto-*-arm64.apk.sha256
           if-no-files-found: error
           retention-days: 14

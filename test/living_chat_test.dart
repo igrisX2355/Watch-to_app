@@ -282,6 +282,35 @@ void main() {
           .first;
       expect(presence.level, .32);
       expect(presence.speaking, isTrue);
+      final media = state.media
+        ..room = room.id
+        ..connected = true;
+      addTearDown(() => media.room = null);
+      media.updateVoiceLevels({'peer': .6, person.id: .4});
+      media.changed();
+      await tester.pump();
+      var broadcasts = 0;
+      state.addListener(() => broadcasts++);
+      media.updateVoiceLevels({'peer': .6, person.id: .8});
+      media.changed();
+      await tester.pump();
+      expect(broadcasts, 0);
+      expect(
+        tester
+            .widgetList<PrismPresence>(find.byType(PrismPresence))
+            .first
+            .level,
+        .8,
+      );
+      expect(media.duckVideo, isTrue);
+      for (var tick = 0; tick < 3; tick++) {
+        media.updateVoiceLevels({});
+        media.changed();
+      }
+      expect(media.duckVideo, isFalse);
+      expect(broadcasts, 1);
+      media.room = null;
+      await tester.pump();
       expect(
         (Canvas canvas) => _overlay(
           tester,

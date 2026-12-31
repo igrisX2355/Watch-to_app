@@ -181,15 +181,18 @@ class _ParticipantRow extends StatelessWidget {
       child: Row(
         children: [
           if (context.appearance?.living == true)
-            PrismPresence(
-              name: participant.name,
-              seed: participant.avatarSeed,
-              status: participant.blocked
-                  ? 'Mic locked'
-                  : _status(context, participant),
-              speaking: livingSpeaker(room, participant),
-              level: participant.level,
-              size: 34,
+            VoiceMeterRegion(
+              enabled: livingSpeaker(room, participant),
+              builder: (context) => PrismPresence(
+                name: participant.name,
+                seed: participant.avatarSeed,
+                status: participant.blocked
+                    ? 'Mic locked'
+                    : _status(context, participant),
+                speaking: livingSpeaker(room, participant),
+                level: participant.level,
+                size: 34,
+              ),
             )
           else
             WtAvatar(

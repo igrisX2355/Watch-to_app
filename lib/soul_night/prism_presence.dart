@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../state/app_state.dart';
 import 'appearance.dart';
 import 'living_stage.dart';
 import 'prism_widgets.dart';
@@ -14,6 +15,28 @@ bool livingSpeaker(Room room, Participant person) =>
     !person.blocked &&
     person.voiceState == VoiceState.live &&
     person.speaking;
+
+class VoiceMeterRegion extends StatelessWidget {
+  const VoiceMeterRegion({
+    super.key,
+    required this.builder,
+    this.enabled = true,
+  });
+  final WidgetBuilder builder;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled ||
+        !TickerMode.valuesOf(context).enabled ||
+        ModalRoute.isCurrentOf(context) == false)
+      return builder(context);
+    return ListenableBuilder(
+      listenable: AppScope.of(context).voiceMeters,
+      builder: (context, _) => builder(context),
+    );
+  }
+}
 
 class PrismPresence extends StatelessWidget {
   const PrismPresence({
@@ -102,19 +125,22 @@ class LivingVoiceSignal extends StatelessWidget {
         LivingStage.of(context)?.running == true &&
         TickerMode.valuesOf(context).enabled &&
         !PrismEffects.of(context).solid;
-    return LivingVoiceSignal(
-      speaking: speaker != null,
-      level: speaker?.level ?? 0,
-      wave: true,
-      child: SizedBox.square(
-        dimension: size,
-        child: moving
-            ? Semantics(label: 'Speaking')
-            : Icon(
-                Icons.graphic_eq_rounded,
-                size: math.min(size, 24),
-                semanticLabel: speaker == null ? null : 'Speaking',
-              ),
+    return VoiceMeterRegion(
+      enabled: moving,
+      builder: (context) => LivingVoiceSignal(
+        speaking: speaker != null,
+        level: speaker?.level ?? 0,
+        wave: true,
+        child: SizedBox.square(
+          dimension: size,
+          child: moving
+              ? Semantics(label: 'Speaking')
+              : Icon(
+                  Icons.graphic_eq_rounded,
+                  size: math.min(size, 24),
+                  semanticLabel: speaker == null ? null : 'Speaking',
+                ),
+        ),
       ),
     );
   }

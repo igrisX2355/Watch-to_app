@@ -250,6 +250,12 @@ class _ReactionPicker extends StatefulWidget {
 class _ReactionPickerState extends State<_ReactionPicker>
     with SingleTickerProviderStateMixin {
   static const packs = reactionPacks;
+  static final _names = packs.keys.toList(growable: false);
+  static final _badges = {
+    for (final name in _names)
+      name: _Badge.values.where((badge) => badge.pack == name).toList(growable: false),
+  };
+  static final _symbols = <String, List<String>>{};
   final _selection = ValueNotifier('Stickers');
   String get selected => _selection.value;
   double _direction = 1;
@@ -275,8 +281,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
 
   void _select(String name) {
     if (selected == name) return;
-    final names = packs.keys.toList();
-    _direction = names.indexOf(name) < names.indexOf(selected) ? -1 : 1;
+    _direction = _names.indexOf(name) < _names.indexOf(selected) ? -1 : 1;
     _selection.value = name;
     if (_active) _glide?.forward(from: 0);
   }
@@ -317,8 +322,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
 
   Widget _content(BuildContext context, {Widget? tabs}) {
     final palette = context.palette;
-    final badges = _Badge.values.where((badge) => badge.pack == selected);
-    final custom = badges.map((badge) => badge.emoji).toSet();
+    final badges = _badges[selected]!;
     final reacted = widget.target?.reactions;
     final viewer = AppScope.of(context).self?.id ?? 'you';
     var cellIndex = 0;
@@ -382,9 +386,10 @@ class _ReactionPickerState extends State<_ReactionPicker>
       );
     }
 
-    final emoji = packs[selected]!
-        .split(' ')
-        .where((emoji) => !custom.contains(emoji));
+    final emoji = _symbols.putIfAbsent(selected, () {
+      final custom = badges.map((badge) => badge.emoji).toSet();
+      return packs[selected]!.split(' ').where((symbol) => !custom.contains(symbol)).toList(growable: false);
+    });
     return SafeArea(
       top: false,
       child: SingleChildScrollView(

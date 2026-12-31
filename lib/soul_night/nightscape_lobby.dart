@@ -162,11 +162,14 @@ class NightscapeLobby extends StatelessWidget {
                     for (final (person, speaking) in visitors.values.take(
                       count,
                     ))
-                      NightscapeSoul(
-                        identity: person.avatarSeed,
-                        size: 30,
-                        speaking: speaking,
-                        level: speaking ? person.level : 0,
+                      VoiceMeterRegion(
+                        enabled: speaking,
+                        builder: (context) => NightscapeSoul(
+                          identity: person.avatarSeed,
+                          size: 30,
+                          speaking: speaking,
+                          level: speaking ? person.level : 0,
+                        ),
                       ),
                     const SizedBox(width: 10),
                     Expanded(

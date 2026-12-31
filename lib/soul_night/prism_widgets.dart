@@ -46,6 +46,7 @@ class PrismScene extends StatelessWidget {
     );
     return active
         ? LivingStage(
+            playbackScene: stationary,
             requested: context.prismStill
                 ? LivingTier.reduced
                 : context.appearance?.livingTier,
@@ -113,6 +114,7 @@ class PrismPane extends StatelessWidget {
     super.key,
     required this.child,
     this.frosted = false,
+    this.frostHeight,
     this.shielded = false,
     this.cut = false,
     this.backed = false,
@@ -120,6 +122,7 @@ class PrismPane extends StatelessWidget {
   });
   final Widget child;
   final bool frosted;
+  final double? frostHeight;
   final bool cut;
   final bool shielded;
   final bool backed;
@@ -156,7 +159,10 @@ class PrismPane extends StatelessWidget {
                     (color) => backed
                         ? Color.alphaBlend(color, context.glassBase)
                         : shielded
-                        ? Color.alphaBlend(context.glassBase.withValues(alpha: .68), color)
+                        ? Color.alphaBlend(
+                            context.glassBase.withValues(alpha: .68),
+                            color,
+                          )
                         : color,
                   )
                   .toList(),
@@ -186,13 +192,20 @@ class PrismPane extends StatelessWidget {
               fit: StackFit.passthrough,
               children: [
                 if (frosted && effects.blurSigma > 0)
-                  Positioned.fill(
-                    child: BackdropFilter(
-                      filter: ui.ImageFilter.blur(
-                        sigmaX: effects.blurSigma,
-                        sigmaY: effects.blurSigma,
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: frostHeight == null ? 0 : null,
+                    height: frostHeight,
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ui.ImageFilter.blur(
+                          sigmaX: effects.blurSigma,
+                          sigmaY: effects.blurSigma,
+                        ),
+                        child: const SizedBox.expand(),
                       ),
-                      child: const SizedBox.expand(),
                     ),
                   ),
                 content,
@@ -239,7 +252,8 @@ class PrismSheet extends StatelessWidget {
           cut: true,
           frosted: frosted,
           shielded: frosted,
-          backed: backed || (frosted && PrismEffects.of(context).blurSigma == 0),
+          backed:
+              backed || (frosted && PrismEffects.of(context).blurSigma == 0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -374,6 +388,7 @@ class PrismAction extends StatefulWidget {
     required this.onPressed,
     this.icon,
     this.destination,
+    this.compact = false,
     this.primary = false,
     this.selected,
     this.focusNode,
@@ -382,6 +397,7 @@ class PrismAction extends StatefulWidget {
   final VoidCallback? onPressed;
   final IconData? icon;
   final int? destination;
+  final bool compact;
   final bool primary;
   final bool? selected;
   final FocusNode? focusNode;
@@ -401,6 +417,11 @@ class _PrismActionState extends State<PrismAction> {
     final icon = widget.icon;
     final filled = primary || selected == true;
     final sky = context.nightscape;
+    final fill = filled
+        ? context.glassAccent
+        : sky
+        ? const Color(0xb91c1c30)
+        : Colors.white.withValues(alpha: .3);
     return LivingControl(
       enabled: widget.onPressed != null,
       selected: selected,
@@ -413,9 +434,17 @@ class _PrismActionState extends State<PrismAction> {
             onFocusChange: (focused) => setState(() => _focused = focused),
             onPressed: widget.onPressed,
             style: ButtonStyle(
-              minimumSize: const WidgetStatePropertyAll(Size(48, 52)),
+              minimumSize: WidgetStatePropertyAll(
+                Size(48, widget.compact ? 48 : 52),
+              ),
+              tapTargetSize: widget.compact
+                  ? MaterialTapTargetSize.padded
+                  : null,
+              visualDensity: widget.compact ? VisualDensity.standard : null,
               padding: WidgetStatePropertyAll(
-                widget.destination == null
+                widget.compact
+                    ? const EdgeInsets.symmetric(horizontal: 5, vertical: 4)
+                    : widget.destination == null
                     ? const EdgeInsets.symmetric(horizontal: 20, vertical: 14)
                     : const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               ),
@@ -431,12 +460,34 @@ class _PrismActionState extends State<PrismAction> {
                 filled ? context.glassOnAccent : context.glassInk,
               ),
               backgroundColor: WidgetStatePropertyAll(
-                filled
-                    ? context.glassAccent
-                    : sky
-                    ? const Color(0xb91c1c30)
-                    : Colors.white.withValues(alpha: .3),
+                widget.compact ? Colors.transparent : fill,
               ),
+              backgroundBuilder: widget.compact
+                  ? (context, states, child) => Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Positioned.fill(
+                          top: 7,
+                          bottom: 7,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: fill,
+                              shape: StadiumBorder(
+                                side: filled
+                                    ? BorderSide.none
+                                    : BorderSide(
+                                        color: sky
+                                            ? Midnight.rim
+                                            : Colors.white,
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (child != null) child,
+                      ],
+                    )
+                  : null,
               overlayColor: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.pressed)
                     ? PrismTokens.lavender.withValues(alpha: .18)
@@ -448,7 +499,7 @@ class _PrismActionState extends State<PrismAction> {
                       ? filled
                             ? context.glassOnAccent
                             : context.glassInk
-                      : filled
+                      : filled || widget.compact
                       ? Colors.transparent
                       : sky
                       ? Midnight.rim
@@ -482,8 +533,8 @@ class _PrismActionState extends State<PrismAction> {
                     ),
                   ),
                 if (icon != null) ...[
-                  Icon(icon, size: 22),
-                  const SizedBox(width: 8),
+                  Icon(icon, size: widget.compact ? 16 : 22),
+                  SizedBox(width: widget.compact ? 3 : 8),
                 ],
                 Flexible(
                   child: FittedBox(
@@ -492,7 +543,11 @@ class _PrismActionState extends State<PrismAction> {
                       label,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: widget.destination == null ? 16 : 13,
+                        fontSize: widget.compact
+                            ? 12
+                            : widget.destination == null
+                            ? 16
+                            : 13,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
