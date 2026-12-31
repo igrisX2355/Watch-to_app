@@ -4,6 +4,29 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 
+final _scenes = <Object, String>{};
+final _labels = <int, String>{};
+int _background = -1;
+int _rim = -1;
+
+void profileScene(Object owner, String? theme, bool cinema, String tier) {
+  if (theme == null) {
+    _scenes.remove(owner);
+  } else {
+    _scenes[owner] = '$theme-${cinema ? 'cinema' : 'browse'}-$tier';
+  }
+}
+
+void profilePaint({bool rim = false}) {
+  if (!kProfileMode) return;
+  final number = ui.PlatformDispatcher.instance.frameData.frameNumber;
+  if (rim) {
+    _rim = number;
+  } else {
+    _background = number;
+  }
+}
+
 void startFrameProfile() {
   if (!kProfileMode) return;
   final build = <int>[];
@@ -11,6 +34,14 @@ void startFrameProfile() {
   final span = <int>[];
   final vsync = <int>[];
   final scheduler = SchedulerBinding.instance;
+  final groups = <String, List<int>>{};
+  scheduler.addPersistentFrameCallback((_) {
+    final number = ui.PlatformDispatcher.instance.frameData.frameNumber;
+    final scene = _scenes.isEmpty ? 'other' : _scenes.values.last;
+    _labels[number] =
+        '$scene-bg${_background == number ? 1 : 0}-rim${_rim == number ? 1 : 0}';
+    if (_labels.length > 512) _labels.remove(_labels.keys.first);
+  });
   GestureBinding.instance.pointerRouter.addGlobalRoute((event) {
     if (event is! PointerDownEvent && event is! PointerUpEvent) return;
     final phase = event is PointerDownEvent ? 'down' : 'up';
@@ -29,6 +60,7 @@ void startFrameProfile() {
     final budget = (1e6 / view.display.refreshRate.clamp(1, 240)).round();
     if (interval != budget) {
       interval = budget;
+      groups.clear();
       span.clear();
       vsync.clear();
       build.clear();
@@ -40,8 +72,21 @@ void startFrameProfile() {
       raster.add(frame.rasterDuration.inMicroseconds);
       span.add(frame.totalSpan.inMicroseconds);
       vsync.add(frame.vsyncOverhead.inMicroseconds);
+      final label = _labels.remove(frame.frameNumber) ?? 'unknown';
+      final counts = groups.putIfAbsent(label, () => List.filled(5, 0));
+      counts[0]++;
+      if (build.last > budget) counts[1]++;
+      if (raster.last > budget) counts[2]++;
+      if (vsync.last > budget) counts[3]++;
+      counts[4] += raster.last;
       if (build.last > budget || raster.last > budget) overBudget++;
       if (build.length != 240) continue;
+      groups.forEach((label, counts) {
+        debugPrint(
+          'SoulScene $label n=${counts[0]} buildLate=${counts[1]} rasterLate=${counts[2]} vsyncLate=${counts[3]} rasterMeanUs=${counts[4] ~/ counts[0]}',
+        );
+      });
+      groups.clear();
       build.sort();
       raster.sort();
       span.sort();

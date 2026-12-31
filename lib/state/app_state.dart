@@ -124,7 +124,7 @@ class AppState extends ChangeNotifier {
     playbackError = null;
     _youtubeHandoffId = null;
     _resetBuffer();
-    _buffering = resolver != null;
+    _buffering = resolver != null && _activeRoom?.video.id.isNotEmpty == true;
   }
 
   void reportBuffer(
@@ -551,15 +551,17 @@ class AppState extends ChangeNotifier {
           isYou: true,
         ),
       );
-      final initial = await _client.commandPlayback(
-        server.id,
-        videoId: video.id,
-        positionMs: 0,
-        playing: false,
-        expectedRevision: 0,
-      );
-      room.playbackRevision = initial.revision;
-      room.mediaGeneration = initial.mediaGeneration;
+      if (video.id.isNotEmpty) {
+        final initial = await _client.commandPlayback(
+          server.id,
+          videoId: video.id,
+          positionMs: 0,
+          playing: false,
+          expectedRevision: 0,
+        );
+        room.playbackRevision = initial.revision;
+        room.mediaGeneration = initial.mediaGeneration;
+      }
       if (!allowVoice)
         await _client.moderate(room.id, room.hostId, 'end_voice');
       _rooms = [room, ..._rooms];
@@ -757,7 +759,7 @@ class AppState extends ChangeNotifier {
         channel: 'Watchto',
         durationSec: 0,
         posterSeed: playback.videoId ?? server.id,
-        fromYouTube: true,
+        fromYouTube: playback.videoId?.isNotEmpty == true,
       ),
       positionMs: playback.positionMs,
       rate: playback.rate,
@@ -1333,8 +1335,8 @@ class AppState extends ChangeNotifier {
   }
 
   void _selectVideo(Room room, VideoItem video, {required bool play}) {
-    _beginSource();
     room.video = video;
+    _beginSource();
     room.positionSec = 0;
     _fractionalPosition = 0;
     room.playing = play;

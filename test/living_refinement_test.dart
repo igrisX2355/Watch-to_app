@@ -55,6 +55,50 @@ Future<AppState> mount(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadWindowsPrismFonts);
+  for (final cinema in [false, true]) {
+    windowsPrismTestWidgets(
+      '120 Hz drag respects ambient budget cinema=$cinema',
+      (tester) async {
+        tester.view.display.refreshRate = 120;
+        addTearDown(tester.view.display.resetRefreshRate);
+        const target = SizedBox.expand(key: ValueKey('drag-target'));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: LivingStage(
+              requested: LivingTier.performance,
+              playbackScene: cinema,
+              child: target,
+            ),
+          ),
+        );
+        final clock = LivingStage.of(tester.element(find.byWidget(target)))!;
+        var paints = 0;
+        void count() => paints++;
+        clock.addListener(count);
+        final fast = LivingClock()..governor.configure(LivingTier.ultra);
+        var foreground = 0;
+        fast.addListener(() => foreground++);
+        fast.setActive(true);
+        await tester.pump();
+        final drag = await tester.startGesture(const Offset(60, 100));
+        for (var frame = 0; frame < 24; frame++) {
+          await drag.moveBy(const Offset(3, 1));
+          await tester.pump(const Duration(microseconds: 8333));
+        }
+        expect(foreground, 25);
+        expect(paints, 7);
+        expect(clock.light.dx, lessThan(0));
+        expect(clock.pressure, greaterThan(.5));
+        await drag.cancel();
+        fast.dispose();
+        clock.removeListener(count);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(paints, 7);
+      },
+    );
+  }
+
   for (final hz in [60, 90, 120]) {
     windowsPrismTestWidgets('shared frame delivery and teardown at $hz Hz', (
       tester,

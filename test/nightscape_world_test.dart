@@ -57,6 +57,9 @@ int _incandescent(Uint8List bytes) {
 }
 
 void main() {
+  if (const bool.fromEnvironment('NIGHTSCAPE_CAPTURE')) {
+    setUp(() => NightscapeWorld.resetCapture(meteorSeed: 823));
+  }
   testWidgets(
     'arrival ignites on first paint, falls across tier changes and never replays',
     (tester) async {

@@ -41,8 +41,15 @@ class _NightscapeSoulState extends State<NightscapeSoul> {
   void didUpdateWidget(NightscapeSoul oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.identity != oldWidget.identity) {
+      spirit.dispose();
       spirit = _Spirit(_identity(widget.identity));
     }
+  }
+
+  @override
+  void dispose() {
+    spirit.dispose();
+    super.dispose();
   }
 
   @override
@@ -105,8 +112,16 @@ class SoulCompanion {
 
   void react(String identity) {
     final seed = _NightscapeSoulState._identity(identity);
-    if (_spirit?.seed != seed) _spirit = _Spirit(seed);
+    if (_spirit?.seed != seed) {
+      _spirit?.dispose();
+      _spirit = _Spirit(seed);
+    }
     _spirit!._wasExcited = false;
+  }
+
+  void dispose() {
+    _spirit?.dispose();
+    _spirit = null;
   }
 
   void draw(Canvas canvas, LivingClock clock, Offset center, double phase) {
@@ -138,6 +153,21 @@ class _Spirit {
             palette[(seed ~/ 7 + 2) % palette.length],
             (seed % 83) * .006,
           )!;
+    aura.shader = ui.Gradient.radial(
+      Offset.zero,
+      59,
+      [
+        tint,
+        tint.withValues(alpha: .64),
+        tint.withValues(alpha: .16),
+        tint.withValues(alpha: 0),
+      ],
+      const [0, .39, .72, 1],
+    );
+  }
+
+  Path _buildBody() {
+    final body = Path();
     final lobes = 3 + seed % 3;
     final points = List.generate(48, (index) {
       final angle = _tau * index / 48;
@@ -182,17 +212,7 @@ class _Spirit {
       ],
       const [0, .34, .66, 1],
     );
-    aura.shader = ui.Gradient.radial(
-      Offset.zero,
-      59,
-      [
-        tint,
-        tint.withValues(alpha: .64),
-        tint.withValues(alpha: .16),
-        tint.withValues(alpha: 0),
-      ],
-      const [0, .39, .72, 1],
-    );
+    return body;
   }
 
   static const palette = [
@@ -207,9 +227,10 @@ class _Spirit {
   ];
   final int seed;
   late final Color tint;
-  final body = Path();
-  final jelly = Paint(), aura = Paint(), brush = Paint();
-  final rim = Paint()
+  late final body = _buildBody();
+  final aura = Paint(), brush = Paint();
+  late final jelly = Paint();
+  late final rim = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.35;
   final pen = Paint()
@@ -217,6 +238,45 @@ class _Spirit {
     ..strokeCap = StrokeCap.round;
   bool _wasExcited = false;
   double _burst = 0;
+  static final _shells = TexturePool<int>();
+  static const _shellBounds = Rect.fromLTWH(-40, -40, 80, 80);
+  static const _source = Rect.fromLTWH(0, 0, 160, 160);
+  static final _filter = Paint()..filterQuality = FilterQuality.low;
+  ui.Image? _shell;
+
+  ui.Image _bake() {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..scale(2)
+      ..translate(40, 40);
+    _paintShell(canvas);
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(160, 160);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  void dispose() {
+    if (_shell == null) return;
+    _shell = null;
+    _shells.release(seed);
+  }
+
+  void _paintShell(Canvas canvas) {
+    canvas.drawPath(body, jelly);
+    canvas.drawPath(body, rim);
+    canvas.drawArc(
+      const Rect.fromLTWH(-20, -23, 29, 18),
+      3.66,
+      1.31,
+      false,
+      pen
+        ..color = const Color(0xbaffffff)
+        ..strokeWidth = 2,
+    );
+  }
 
   void draw(
     Canvas canvas,
@@ -299,18 +359,16 @@ class _Spirit {
       1 + .047 * voice - .018 * breath,
       1 + .042 * breath + .072 * voice,
     );
-    canvas.drawPath(body, jelly);
-    canvas.drawPath(body, rim);
-    pen
-      ..color = const Color(0xbaffffff)
-      ..strokeWidth = 2;
-    canvas.drawArc(
-      const Rect.fromLTWH(-20, -23, 29, 18),
-      3.66,
-      1.31,
-      false,
-      pen,
-    );
+    if (moving && side <= 80) {
+      canvas.drawImageRect(
+        _shell ??= _shells.acquire(seed, _bake),
+        _source,
+        _shellBounds,
+        _filter,
+      );
+    } else {
+      _paintShell(canvas);
+    }
     if (detailed) {
       canvas.drawCircle(
         const Offset(5, -22),

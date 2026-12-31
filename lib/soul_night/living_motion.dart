@@ -172,7 +172,12 @@ class _LivingControlState extends State<LivingControl>
             animation: _motion,
             child: RepaintBoundary(child: widget.child),
             builder: (context, child) {
-              final amount = active
+              final amount =
+                  active &&
+                      (_pressed ||
+                          _hovered ||
+                          _focused ||
+                          _controller?.isAnimating == true)
                   ? (_controller?.value ?? 0.0).clamp(-.85, 1.2)
                   : 0.0;
               final strength = widget.card ? .55 : 1.0;
@@ -180,20 +185,22 @@ class _LivingControlState extends State<LivingControl>
               final magnify = widget.search
                   ? 1.0
                   : 1 - .045 * strength * amount;
-              final matrix = Matrix4.identity()
-                ..setEntry(3, 2, -.0011)
-                ..translateByDouble(
-                  _aim.dx * 5 * tilt,
-                  _aim.dy * 4 * tilt + 3 * amount,
-                  0,
-                  1,
-                )
-                ..rotateX(-_aim.dy * .095 * tilt)
-                ..rotateY(_aim.dx * .105 * tilt)
-                ..scaleByDouble(magnify, magnify - .018 * tilt, 1, 1);
+              final matrix = widget.fixed || amount == 0
+                  ? Matrix4.identity()
+                  : (Matrix4.identity()
+                      ..setEntry(3, 2, -.0011)
+                      ..translateByDouble(
+                        _aim.dx * 5 * tilt,
+                        _aim.dy * 4 * tilt + 3 * amount,
+                        0,
+                        1,
+                      )
+                      ..rotateX(-_aim.dy * .095 * tilt)
+                      ..rotateY(_aim.dx * .105 * tilt)
+                      ..scaleByDouble(magnify, magnify - .018 * tilt, 1, 1));
               return Transform(
                 alignment: Alignment.center,
-                transform: widget.fixed ? Matrix4.identity() : matrix,
+                transform: matrix,
                 transformHitTests: false,
                 child: CustomPaint(
                   painter: _Lift(amount, _aim, widget.card, _focused, rim),
@@ -305,10 +312,12 @@ class LivingEntry extends StatelessWidget {
       child: child,
       builder: (context, value, body) => Transform(
         alignment: Alignment.center,
-        transform: Matrix4.identity()
-          ..setEntry(3, 2, -.001)
-          ..translateByDouble(0, active ? (1 - value) * travel : 0, 0, 1)
-          ..rotateX(active ? (1 - value) * .095 : 0),
+        transform: !active || value == 1
+            ? Matrix4.identity()
+            : (Matrix4.identity()
+                ..setEntry(3, 2, -.001)
+                ..translateByDouble(0, (1 - value) * travel, 0, 1)
+                ..rotateX((1 - value) * .095)),
         child: body,
       ),
     );
@@ -348,11 +357,13 @@ class LivingRouteMotion extends StatelessWidget {
             : 1 - Curves.easeOutCubic.transform(route.value);
         return Transform(
           alignment: Alignment.bottomCenter,
-          transform: Matrix4.identity()
-            ..setEntry(3, 2, -.0009)
-            ..translateByDouble(phase * 18, phase * 42, 0, 1)
-            ..rotateX(-.085 * phase)
-            ..rotateY(.065 * phase),
+          transform: phase == 0
+              ? Matrix4.identity()
+              : (Matrix4.identity()
+                  ..setEntry(3, 2, -.0009)
+                  ..translateByDouble(phase * 18, phase * 42, 0, 1)
+                  ..rotateX(-.085 * phase)
+                  ..rotateY(.065 * phase)),
           child: body,
         );
       },
@@ -370,6 +381,7 @@ class LivingChrome extends StatelessWidget {
       return child;
     }
     return LivingStage(
+      profileScene: context.nightscape ? 'night-chrome' : 'prism-chrome',
       requested: context.prismStill
           ? LivingTier.reduced
           : context.appearance?.livingTier,
@@ -386,6 +398,7 @@ class LivingOverlay extends StatelessWidget {
       context.appearance?.living != true || LivingStage.of(context) != null
       ? child
       : LivingStage(
+          profileScene: context.nightscape ? 'night-overlay' : 'prism-overlay',
           requested: context.prismStill
               ? LivingTier.reduced
               : context.appearance?.livingTier,

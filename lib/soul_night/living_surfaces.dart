@@ -26,10 +26,12 @@ class LivingPage extends StatelessWidget {
         final phase = animate ? 1 - value : 0.0;
         return Transform(
           alignment: Alignment.center,
-          transform: Matrix4.identity()
-            ..setEntry(3, 2, -.00085)
-            ..translateByDouble(24 * phase, 16 * phase, 0, 1)
-            ..rotateY(.075 * phase),
+          transform: phase == 0
+              ? Matrix4.identity()
+              : (Matrix4.identity()
+                  ..setEntry(3, 2, -.00085)
+                  ..translateByDouble(24 * phase, 16 * phase, 0, 1)
+                  ..rotateY(.075 * phase)),
           child: body,
         );
       },
@@ -54,13 +56,11 @@ class LivingCard extends StatelessWidget {
     if (LivingStage.of(context) == null) return child;
     final surface = panel
         ? PrismPane(padding: const EdgeInsets.all(14), child: child)
-        : LivingPaint(
-            foreground: true,
-            painter: (clock) => LiquidRim(
-              PrismEffects.of(context).solid ? null : clock,
-              const RoundedRectangleBorder(
-                borderRadius: BorderRadius.all(Radius.circular(22)),
-              ),
+        : LiquidEdge(
+            enabled: !PrismEffects.of(context).solid,
+            radius: 22,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(22)),
             ),
             child: RepaintBoundary(child: child),
           );

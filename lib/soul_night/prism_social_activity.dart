@@ -109,11 +109,13 @@ class LivingChange extends StatelessWidget {
         return Transform(
           alignment: Alignment.center,
           transformHitTests: false,
-          transform: Matrix4.identity()
-            ..setEntry(3, 2, -.001)
-            ..rotateY(direction * phase * .52)
-            ..rotateZ(direction * phase * .13)
-            ..scaleByDouble(1 - .24 * phase, 1 - .24 * phase, 1, 1),
+          transform: phase == 0
+              ? Matrix4.identity()
+              : (Matrix4.identity()
+                  ..setEntry(3, 2, -.001)
+                  ..rotateY(direction * phase * .52)
+                  ..rotateZ(direction * phase * .13)
+                  ..scaleByDouble(1 - .24 * phase, 1 - .24 * phase, 1, 1)),
           child: body,
         );
       },

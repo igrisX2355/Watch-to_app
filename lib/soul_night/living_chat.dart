@@ -187,6 +187,9 @@ class _Trail extends ChangeNotifier {
   @override
   void dispose() {
     clear();
+    for (final burst in bursts) {
+      burst.companion?.dispose();
+    }
     super.dispose();
   }
 

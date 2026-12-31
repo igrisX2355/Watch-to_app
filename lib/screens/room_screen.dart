@@ -40,7 +40,8 @@ import '../soul_night/prism_social_activity.dart';
 enum _MobileTab { chat, people, voice }
 
 class RoomScreen extends StatefulWidget {
-  const RoomScreen({super.key});
+  const RoomScreen({super.key, this.promptShare = false});
+  final bool promptShare;
   @override
   State<RoomScreen> createState() => _RoomScreenState();
 }
@@ -114,7 +115,79 @@ class _RoomScreenState extends State<RoomScreen> {
     super.dispose();
   }
 
-  Widget _player(Room room) => CinemaPlayer(
+  bool _prompted = false;
+  bool _requesting = false;
+
+  Future<void> _requestShare(AppState state, Room room) async {
+    if (_requesting ||
+        !mounted ||
+        room != state.activeRoom ||
+        !state.isHost ||
+        !state.remote ||
+        state.connection != ConnectionStatus.connected ||
+        state.media.room != room.id ||
+        room.sharing != 'stopped' ||
+        state.media.publishing ||
+        room.video.id.isNotEmpty)
+      return;
+    setState(() => _requesting = true);
+    try {
+      await startScreen(context, state);
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
+  Widget _player(Room room) {
+    if (room.video.id.isNotEmpty) return _videoPlayer(room);
+    final state = AppScope.of(context);
+    final ready =
+        state.remote &&
+        state.connection == ConnectionStatus.connected &&
+        state.media.room == room.id &&
+        !_requesting &&
+        !state.media.publishing;
+    if (widget.promptShare && !_prompted && state.isHost && ready) {
+      _prompted = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (ModalRoute.isCurrentOf(context) != true ||
+            state.connection != ConnectionStatus.connected ||
+            state.media.room != room.id) {
+          _prompted = false;
+          return;
+        }
+        unawaited(_requestShare(state, room));
+      });
+    }
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (state.isHost) ...[
+              LivingControl(
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.screen_share),
+                  onPressed: ready ? () => _requestShare(state, room) : null,
+                  label: const Text('Share screen'),
+                ),
+              ),
+              LivingControl(
+                child: TextButton(
+                  onPressed: ready ? () => showRoomSearch(context) : null,
+                  child: const Text('Choose YouTube video'),
+                ),
+              ),
+            ] else
+              const Text('Waiting for the host to share…'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _videoPlayer(Room room) => CinemaPlayer(
     room: room,
     fullscreen: _fullscreen,
     barrage: _barrage,

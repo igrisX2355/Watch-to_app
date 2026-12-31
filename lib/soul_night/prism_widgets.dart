@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'v2_tokens.dart';
 import 'appearance.dart';
 import 'living_stage.dart';
+import 'texture_pool.dart';
 import 'living_motion.dart';
 import 'liquid_mesh.dart';
 import 'liquid_light.dart';
@@ -34,9 +35,7 @@ class PrismScene extends StatelessWidget {
             NightscapeWorld(arrival: !stationary)
           else
             const Positioned.fill(
-              child: RepaintBoundary(
-                child: ClipRect(child: CustomPaint(painter: _PrismLight())),
-              ),
+              child: RepaintBoundary(child: ClipRect(child: _PrismBackdrop())),
             ),
           if (active && !sky && !PrismEffects.of(context).solid)
             const Positioned.fill(child: ClipRect(child: LiquidLight())),
@@ -47,6 +46,7 @@ class PrismScene extends StatelessWidget {
     return active
         ? LivingStage(
             playbackScene: stationary,
+            profileScene: sky ? 'night' : 'prism',
             requested: context.prismStill
                 ? LivingTier.reduced
                 : context.appearance?.livingTier,
@@ -56,12 +56,34 @@ class PrismScene extends StatelessWidget {
   }
 }
 
-class _PrismLight extends CustomPainter {
-  const _PrismLight();
+class _PrismBackdrop extends StatefulWidget {
+  const _PrismBackdrop();
+  @override
+  State<_PrismBackdrop> createState() => _PrismBackdropState();
+}
+
+class _PrismBackdropState extends State<_PrismBackdrop> {
+  final light = _PrismLight();
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final bounds = Offset.zero & size;
+  Widget build(BuildContext context) => CustomPaint(painter: light);
+
+  @override
+  void dispose() {
+    light.texture?.dispose();
+    super.dispose();
+  }
+}
+
+class _PrismLight extends CustomPainter {
+  ui.Image? texture;
+  final _filter = Paint()..filterQuality = FilterQuality.low;
+
+  ui.Image _bake(int width, int height) {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final bounds = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+
     canvas.drawRect(bounds, Paint()..color = const Color(0xffecedfb));
     for (final (center, radius, color) in const [
       (Alignment(-.9, -.95), 1.1, Color(0xffb1acf0)),
@@ -79,6 +101,31 @@ class _PrismLight extends CustomPainter {
           ).createShader(bounds),
       );
     }
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(width, height);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final scale = 64 / size.longestSide;
+    final width = math.max(1, (size.width * scale).round()) * 8;
+    final height = math.max(1, (size.height * scale).round()) * 8;
+    if (texture?.width != width || texture?.height != height) {
+      final previous = texture;
+      texture = _bake(width, height);
+      previous?.dispose();
+    }
+    canvas.drawImageRect(
+      texture!,
+      Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+      Offset.zero & size,
+      _filter,
+    );
     final reflection = Path()
       ..moveTo(-size.width * .1, size.height * .84)
       ..cubicTo(
@@ -172,22 +219,11 @@ class PrismPane extends StatelessWidget {
     );
     return RepaintBoundary(
       child: DecoratedBox(
-        decoration: ShapeDecoration(
-          shape: shape,
-          shadows: [
-            BoxShadow(
-              color: sky
-                  ? const Color(0x6000000c)
-                  : PrismTokens.navy.withValues(alpha: .12),
-              blurRadius: 22,
-              offset: const Offset(0, 12),
-            ),
-          ],
-        ),
+        decoration: _PaneShadow(shape, sky),
         child: CustomPaint(
           foregroundPainter: _PrismEdge(shape, sky),
-          child: ClipPath(
-            clipper: ShapeBorderClipper(shape: shape),
+          child: _PaneClip(
+            shape: shape,
             child: Stack(
               fit: StackFit.passthrough,
               children: [
@@ -212,9 +248,14 @@ class PrismPane extends StatelessWidget {
                 if (LivingStage.of(context) != null && !effects.solid)
                   Positioned.fill(
                     child: IgnorePointer(
-                      child: LivingPaint(
-                        painter: (clock) => LiquidRim(clock, shape),
-                      ),
+                      child: shape.cut
+                          ? LivingPaint(
+                              painter: (clock) => LiquidRim(clock, shape),
+                            )
+                          : LiquidEdge(
+                              shape: shape,
+                              radius: PrismTokens.radius,
+                            ),
                     ),
                   ),
               ],
@@ -224,6 +265,103 @@ class PrismPane extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PaneShadow extends ShapeDecoration {
+  _PaneShadow(_PrismShape shape, bool sky)
+    : super(
+        shape: shape,
+        shadows: [
+          BoxShadow(
+            color: sky
+                ? const Color(0x6000000c)
+                : PrismTokens.navy.withValues(alpha: .12),
+            blurRadius: 22,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      );
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) {
+    final fallback = super.createBoxPainter(onChanged);
+    if ((shape as _PrismShape).cut) return fallback;
+    return _ShadowSlices(shadows!.single, fallback);
+  }
+}
+
+class _ShadowSlices extends BoxPainter {
+  _ShadowSlices(this.shadow, this.fallback);
+  final BoxShadow shadow;
+  final BoxPainter fallback;
+  static const _margin = 42.0;
+  static const _corner = PrismTokens.radius + _margin;
+  static const _split = _margin + _corner;
+  static const _center = Rect.fromLTWH(_split, _split, 4, 4);
+  static final _images = TexturePool<BoxShadow>();
+  static final _filter = Paint()..filterQuality = FilterQuality.low;
+  ui.Image? _image;
+
+  ui.Image _bake() {
+    final side = (_split * 2 + _center.width).toInt();
+    final recorder = ui.PictureRecorder();
+    final bounds = Rect.fromLTWH(0, 0, side.toDouble(), side.toDouble());
+    Canvas(recorder).drawRRect(
+      RRect.fromRectAndRadius(
+        bounds.deflate(_margin),
+        const Radius.circular(PrismTokens.radius),
+      ),
+      shadow.toPaint(),
+    );
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(side, side);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final size = configuration.size!;
+    if (size.shortestSide <= 2 * _corner) {
+      fallback.paint(canvas, offset, configuration);
+      return;
+    }
+    final destination = (offset & size).shift(shadow.offset).inflate(_margin);
+    canvas.drawImageNine(
+      _image ??= _images.acquire(shadow, _bake),
+      _center,
+      destination,
+      _filter,
+    );
+  }
+
+  @override
+  void dispose() {
+    if (_image != null) _images.release(shadow);
+    fallback.dispose();
+    super.dispose();
+  }
+}
+
+class _PaneClip extends StatelessWidget {
+  const _PaneClip({required this.shape, required this.child});
+  final _PrismShape shape;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => shape.cut
+      ? ClipPath(
+          clipper: ShapeBorderClipper(shape: shape),
+          child: child,
+        )
+      : ClipRRect(
+          borderRadius: const BorderRadius.all(
+            Radius.circular(PrismTokens.radius),
+          ),
+          child: child,
+        );
 }
 
 class PrismSheet extends StatelessWidget {
