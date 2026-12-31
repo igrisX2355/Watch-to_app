@@ -120,22 +120,29 @@ void main() {
     expect(choreography('💜'), Dance.heart);
   });
 
+  final heights = ValueVariant<double>({844, if (!capture) 560});
   testWidgets('welcome and profile switch experiences and remember settings', (
     tester,
   ) async {
-    await setup(tester, const Size(390, 844));
+    await setup(tester, Size(390, heights.currentValue!));
+    Future<void> tapVisible(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await settle(tester);
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target);
+      await settle(tester);
+    }
+
     await tester.pumpWidget(
       const RepaintBoundary(key: frame, child: WatchtoApp()),
     );
     await settle(tester);
-    await tester.tap(find.text('Themes'));
-    await settle(tester);
-    await tester.tap(find.text('Soul Night'));
-    await settle(tester);
+    await tapVisible('Themes');
+    await tapVisible('Soul Night');
     await shot(tester, 'themes');
-    await tester.tap(find.text('Soul animations'));
-    await tester.tap(find.text('Winter magic'));
-    await settle(tester);
+    await tapVisible('Soul animations');
+    await tapVisible('Winter magic');
     final restored = AppearanceController()
       ..restore(await SharedPreferences.getInstance());
     expect(restored.night, isTrue);
@@ -145,24 +152,19 @@ void main() {
     await settle(tester);
     await shot(tester, 'welcome');
     await tester.enterText(find.byType(TextField), 'Meera');
-    await tester.ensureVisible(find.text('Start watching'));
-    await tester.tap(find.text('Start watching'));
-    await settle(tester);
+    await tapVisible('Start watching');
     await settle(tester);
     await shot(tester, 'lobby');
     await tester.tap(find.text('Profile'));
     await settle(tester);
     await shot(tester, 'profile');
-    await tester.ensureVisible(find.text('Themes'));
-    await tester.tap(find.text('Themes'));
-    await settle(tester);
-    await tester.tap(find.text('Classic'));
-    await settle(tester);
+    await tapVisible('Themes');
+    await tapVisible('Classic');
     await tester.binding.handlePopRoute();
     await settle(tester);
     expect(find.text('Profile & preferences'), findsOneWidget);
     expect(find.byType(NightSky), findsNothing);
-  });
+  }, variant: heights);
 
   testWidgets('celebrations stay in chat while fullscreen allows barrage', (
     tester,
