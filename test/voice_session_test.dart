@@ -353,4 +353,23 @@ void main() {
     expect(media.duckVideo, isTrue);
     expect(commands.where((command) => ['stopScreen', 'pause', 'screen'].contains(command.$1)), isEmpty);
   });
+  testWidgets('service recovery retains voice while headset endpoints reopen', (tester) async {
+    setup();
+    await media.toggleMic();
+    handler = (call) async => call.method == 'voiceStatus'
+        ? {'capture': false, 'output': false, 'recovering': true} : true;
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.connected, isTrue);
+    expect(media.mic, isTrue);
+    expect(media.status, contains('Reconnecting'));
+    expect(native.where((call) => call.method == 'stopVoice'), isEmpty);
+    handler = null;
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(media.connected, isTrue);
+    expect(media.mic, isTrue);
+    expect(media.error, isNull);
+    media.stopVoice();
+    expect(media.mic, isFalse);
+  });
+
 }

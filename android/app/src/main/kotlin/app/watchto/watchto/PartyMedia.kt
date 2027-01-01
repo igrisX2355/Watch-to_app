@@ -13,14 +13,16 @@ object PartyMedia {
     @JvmStatic external fun picture(input:ByteArray)
     @JvmStatic external fun takePicture():ByteArray?
     @JvmStatic external fun screenEnabled():Boolean
+    @JvmStatic external fun voiceState():Int
     @Volatile private var recording:AudioRecord?=null
     @Volatile private var playback:AudioTrack?=null
     @Volatile private var selectedInput:AudioDeviceInfo?=null
+    @Volatile var recovering = false
     @Synchronized
     fun routeInput(device:AudioDeviceInfo?){selectedInput=device;recording?.setPreferredDevice(device)}
 
     @Synchronized
-    fun voiceStatus()=mapOf("capture" to (recording!=null), "output" to (playback!=null), "inputType" to recording?.routedDevice?.type)
+    fun voiceStatus()=mapOf("capture" to (recording!=null), "output" to (playback!=null), "inputType" to recording?.routedDevice?.type, "recovering" to recovering)
 
     @android.annotation.SuppressLint("MissingPermission")
     @Synchronized

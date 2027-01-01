@@ -54,12 +54,14 @@ struct Media {
     rtt: AtomicU32,
     connected: AtomicBool,
     voice_denied: AtomicBool,
+    voice_enabled: AtomicBool,
     voice_publisher: AtomicBool,
     screen_ready: AtomicBool,
 }
 
 impl Media {
     fn stop_voice(&self) {
+        self.voice_enabled.store(false, Ordering::Release);
         if let Some(task) = self.voice_renewal.lock().unwrap().take() { task.abort(); }
         self.mic.store(false, Ordering::Release);
         self.connected.store(false, Ordering::Release);
@@ -139,6 +141,7 @@ fn control(config: Value) -> anyhow::Result<Value> {
             media.stop_voice();
             *media.voice_ticket.lock().unwrap() = config["ticket"].as_str().map(str::to_owned);
             media.voice_publisher.store(config["publisher"] == true, Ordering::Release);
+            media.voice_enabled.store(true, Ordering::Release);
             if let Some(task) = renewal::spawn(media.clone(), &config, false)? {
                 *media.voice_renewal.lock().unwrap() = Some(task);
                 native_renewal = true;
@@ -264,6 +267,16 @@ mod android {
         let Some(media) = MEDIA.lock().unwrap().clone() else { return std::ptr::null_mut(); };
         let Some(frame) = media.frame.lock().unwrap().take() else { return std::ptr::null_mut(); };
         env.byte_array_from_slice(&frame).map(|array| array.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+    #[no_mangle]
+    extern "system" fn Java_app_watchto_watchto_PartyMedia_voiceState(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jint {
+        MEDIA.lock().unwrap().as_ref().map_or(0, |media| {
+            if !media.voice_enabled.load(Ordering::Acquire) || media.voice_denied.load(Ordering::Acquire) { return 0; }
+            1 | if media.mic.load(Ordering::Acquire) { 2 } else { 0 }
+        })
     }
     #[no_mangle]
     extern "system" fn Java_app_watchto_watchto_PartyMedia_screenEnabled(

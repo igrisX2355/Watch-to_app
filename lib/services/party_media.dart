@@ -151,13 +151,20 @@ class PartyMedia {
               .timeout(const Duration(seconds: 2));
           if (epoch != _voiceEpoch || room != id || !_wanted) return;
           if (health is! Map) throw StateError('Invalid voice device status');
-          if (health['output'] != true) {
+          if (health['recovering'] == true) {
+            if (health['output'] != true) {
+              status = 'Reconnecting voice output…';
+            } else if (mic && health['capture'] != true) {
+              status = 'Reconnecting microphone…';
+            }
+          }
+          if (health['output'] != true && health['recovering'] != true) {
             stopVoice();
             error = 'Voice output stopped. Join voice to retry.';
             changed();
             return;
           }
-          if (mic && !_openingMic && request == _micRequest && health['capture'] != true) {
+          if (mic && !_openingMic && request == _micRequest && health['capture'] != true && health['recovering'] != true) {
             mute();
             error = 'Microphone stopped. Tap to retry.';
             changed();

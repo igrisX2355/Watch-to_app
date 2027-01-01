@@ -76,7 +76,7 @@ jobs:
           native="$RUNNER_TEMP/apk-check/lib/arm64-v8a/libwatchto_media.so"
           readelf -h "$native" | grep 'AArch64'
           exports=$(nm -D --defined-only "$native" | awk '{print $NF}')
-          for symbol in watchto_command watchto_free watchto_frame Java_app_watchto_watchto_PartyMedia_{capture,render,picture,takePicture,screenEnabled}; do
+          for symbol in watchto_command watchto_free watchto_frame Java_app_watchto_watchto_PartyMedia_{capture,render,picture,takePicture,screenEnabled,voiceState}; do
             grep -Fx "$symbol" <<< "$exports" || { echo "Missing $symbol" >&2; exit 1; }
           done
           for library in "$RUNNER_TEMP"/apk-check/lib/arm64-v8a/*.so; do
