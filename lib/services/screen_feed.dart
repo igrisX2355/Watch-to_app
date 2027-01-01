@@ -37,10 +37,10 @@ class ScreenFeed {
     server.listen((request) {
       if (_closed || request.method != 'GET' || request.uri.path != path) {
         request.response.statusCode = HttpStatus.notFound;
-        request.response.close().ignore();
+        _closeResponse(request.response);
         return;
       }
-      _output?.close().ignore();
+      _closeResponse(_output);
       _output = request.response;
       request.response.bufferOutput = false;
       request.response.headers.contentType = ContentType('video', 'h264');
@@ -68,15 +68,22 @@ class ScreenFeed {
       }
     } catch (_) {
       if (identical(_output, output)) _output = null;
-      output.close().ignore();
+      _closeResponse(output);
     } finally {
       _writing = false;
+      if (!identical(output, _output)) _closeResponse(output);
       if (!_closed && _output != null && _latest != null) scheduleMicrotask(_flush);
     }
   }
+  void _closeResponse(HttpResponse? response) {
+    if (response == null) return;
+    // Windows may still bind the sink to the pending flush. A replaced
+    // response is closed again after that write; shutdown also closes sockets.
+    try { response.close().ignore(); } on StateError { /* flush still owns it */ }
+  }
   Future<void> close() async {
     _closed = true; _latest = null;
-    _output?.close().ignore(); _output = null;
+    _closeResponse(_output); _output = null;
     await _server?.close(force: true); _server = null;
   }
 }

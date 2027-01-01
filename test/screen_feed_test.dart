@@ -27,4 +27,18 @@ void main() {
     expect(response.headers.contentType!.mimeType,'video/h264');
     expect(await response.first.timeout(const Duration(seconds:2)),[99]);
   });
+  test('closing during a write is safe and idempotent', () async {
+    final feed=ScreenFeed(); await feed.open();
+    final client=HttpClient();
+    addTearDown(() => client.close(force:true));
+    feed.offer(Uint8List(1500000));
+    final response=await (await client.getUrl(Uri.parse(feed.uri))).close();
+    final subscription=response.listen((_) {},onError:(_){ });
+    subscription.pause();
+    feed.offer(Uint8List(1500000));
+    await feed.close();
+    await feed.close();
+    await subscription.cancel();
+  });
+
 }
