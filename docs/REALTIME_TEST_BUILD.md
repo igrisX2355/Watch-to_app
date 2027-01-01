@@ -4,6 +4,15 @@ This test branch includes native media credential renewal and automatic relay
 recovery independent of Flutter's foreground timers. Explicit stop, leaving,
 room destruction and permission revocation must release enabled services.
 
+The January 1 regression follow-up supersedes an incomplete MoQ screen group
+as soon as a newer group arrives, bounds connection attempts to five seconds,
+and restarts a session when its active video subscription ends while another
+codec subscription is still pending. Pair this APK with the updated Windows
+test branch, whose screen decoder consumes directly from its native latest
+slot. The reported Android-host → Windows-viewer 3–8 second delay still needs
+capture-to-display measurement on the original devices; passing the synthetic
+QUIC/WebTransport tests does not establish the 300 ms target.
+
 Android uses MediaProjection into a hardware AVC input surface targeting 60 fps,
 with independent access units and native texture decoding. It keeps microphone
 routing and enabled capture/call services beyond activity destruction. Bluetooth
