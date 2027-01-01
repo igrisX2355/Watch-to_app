@@ -10,6 +10,7 @@ class Recorder extends NavigatorObserver with WidgetsBindingObserver {
   final frames = <List<Object>>[];
   final events = <List<Object>>[];
   final _pending = <int, (int, double, String)>{};
+  final _unmatched = <List<int>>[];
   final _task = TimelineTask();
   int _active = -1;
   bool _recording = false;
@@ -22,17 +23,39 @@ class Recorder extends NavigatorObserver with WidgetsBindingObserver {
     binding.addObserver(this);
     binding.addTimingsCallback(_timings);
     binding.addPersistentFrameCallback((_) {
-      if (!_recording) return;
-      final number = binding.platformDispatcher.frameData.frameNumber;
-      _pending[number] = (
-        _active,
-        view.display.refreshRate,
-        profileFrameLabel(number),
+      if (!_recording || _active < 0) return;
+      labelFrame(
+        binding.platformDispatcher.frameData.frameNumber,
+        binding.currentSystemFrameTimeStamp,
       );
-      if (_pending.length > 512) {
-        if (_pending.remove(_pending.keys.first)!.$1 >= 0) missing++;
-      }
     });
+  }
+
+  void labelFrame(int number, Duration systemStamp) {
+    if (number == -1 &&
+        systemStamp == Duration.zero &&
+        _active == 0 &&
+        actions.first['name'] == 'startup') {
+      mark('preVsyncWarmUp', number);
+      return;
+    }
+    final previous = _pending[number];
+    if (previous != null) _recordMissing(number, previous.$1);
+    _pending[number] = (
+      _active,
+      view.display.refreshRate,
+      profileFrameLabel(number),
+    );
+    if (_pending.length > 512) {
+      final oldest = _pending.keys.first;
+      _recordMissing(oldest, _pending.remove(oldest)!.$1);
+    }
+  }
+
+  void _recordMissing(int number, int action) {
+    if (action < 0) return;
+    missing++;
+    if (_unmatched.length < 32) _unmatched.add([action, number]);
   }
 
   void _timings(List<ui.FrameTiming> batch) {
@@ -108,6 +131,8 @@ class Recorder extends NavigatorObserver with WidgetsBindingObserver {
     _recording = false;
     binding.removeTimingsCallback(_timings);
     binding.removeObserver(this);
+    _pending.forEach((number, stamp) => _recordMissing(number, stamp.$1));
+    _pending.clear();
     return {
       'revision': const String.fromEnvironment('BENCH_REVISION'),
       'actions': actions,
@@ -124,8 +149,8 @@ class Recorder extends NavigatorObserver with WidgetsBindingObserver {
         'span',
       ],
       'frames': frames,
-      'missing':
-          missing + _pending.values.where((stamp) => stamp.$1 >= 0).length,
+      'missing': missing,
+      'unmatchedActionFrames': _unmatched,
     };
   }
 }

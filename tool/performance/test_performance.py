@@ -1,4 +1,8 @@
+import io
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -89,6 +93,48 @@ class TimingTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 device.drive(123, 1, 0, False)
             send.assert_not_called()
+
+    def test_ready_only_accepts_benchmark_cache_directories(self):
+        self.assertEqual(device.CACHE, '/data/user/0/app.watchto.watchto.benchmark/code_cache')
+        for cache in (device.CACHE, f'{device.APP_DIR}/cache', '/data/user/0/app.watchto.watchto/cache',
+                      f'{device.CACHE}/../files', f'{device.CACHE}; echo invalid'):
+            with self.subTest(cache=cache), patch.object(device, 'monitor'), \
+                    patch.object(device, 'messages', return_value=[f'READY {cache}']), \
+                    patch.object(device, 'send') as send:
+                if cache in (device.CACHE, f'{device.APP_DIR}/cache'):
+                    self.assertEqual(device.drive(123, 1, 0, True), cache)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        device.drive(123, 1, 0, True)
+                send.assert_not_called()
+
+    def test_retry_only_if_ready_identifies_other_cache(self):
+        alternate = f'{device.APP_DIR}/cache'
+        for responses, attempts in (([None], 1), ([alternate, None], 2),
+                                    ([device.CACHE], 1), ([alternate, device.CACHE], 2)):
+            with self.subTest(responses=responses), TemporaryDirectory() as directory, \
+                    patch.object(device, 'status', return_value={'level': 80, 'temperature': 320,
+                                                                  'Thermal Status': 0, 'saver': 0}), \
+                    patch.object(device, 'root', side_effect=['package:/data/app/test.apk', 'hash', 'unlocked', 'yes']), \
+                    patch.object(device, 'capture', side_effect=responses) as capture:
+                args = SimpleNamespace(out=Path(directory) / 'out', theme='nightscape', tier='auto',
+                                       media='none', repeats=1, scenarios='keyboard', synthetic=False)
+                if responses[-1] is None:
+                    device.run(args)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        device.run(args)
+                self.assertEqual([call.args[2] for call in capture.call_args_list],
+                                 [device.CACHE, alternate][:attempts])
+
+    def test_startup_failure_is_not_an_input_command(self):
+        trace = io.StringIO()
+        with patch.object(device, 'monitor'), patch.object(device, 'messages', return_value=['FAILED']), \
+                patch.object(device, 'send') as send:
+            with self.assertRaisesRegex(RuntimeError, 'startup'):
+                device.drive(123, 1, 0, True, trace)
+            send.assert_not_called()
+            self.assertIn('received FAILED', trace.getvalue())
 
 
 if __name__ == '__main__':

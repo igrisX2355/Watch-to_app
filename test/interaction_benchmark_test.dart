@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,10 +11,64 @@ import 'package:watchto/widgets/chat_panel.dart';
 import 'package:watchto/widgets/room_video_surface.dart';
 
 import '../tool/benchmark/driver.dart';
+import '../tool/benchmark/main.dart' as benchmark;
 import '../tool/benchmark/recorder.dart';
 import '../tool/benchmark/room.dart';
 
 void main() {
+  testWidgets('only the pre-vsync startup callback is exempt from timing', (
+    tester,
+  ) async {
+    final recorder = Recorder()
+      ..start()
+      ..begin('startup', 0);
+    recorder.labelFrame(-1, Duration.zero);
+    recorder.labelFrame(4, const Duration(milliseconds: 1));
+    recorder.end();
+    recorder.begin('ime.open', 0);
+    recorder.labelFrame(-1, Duration.zero);
+    recorder.end();
+    final pending = recorder.finish();
+    for (var step = 0; step < 20; step++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final output = await pending;
+    expect(
+      recorder.events.where((event) => event[2] == 'preVsyncWarmUp'),
+      hasLength(1),
+    );
+    expect(output['missing'], 2);
+    expect(output['unmatchedActionFrames'], [
+      [0, 4],
+      [1, -1],
+    ]);
+  });
+
+  testWidgets('manual launch explains the idle state without running a room', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 240);
+    addTearDown(tester.view.reset);
+    await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('watchto-ready-');
+      try {
+        await benchmark.runBenchmark(directory);
+        expect(await directory.list().isEmpty, isTrue);
+      } finally {
+        await directory.delete();
+      }
+    });
+    await tester.pump();
+    expect(find.text('Benchmark ready'), findsOneWidget);
+    expect(find.textContaining('open Soul Watch'), findsOneWidget);
+    expect(find.byType(RoomVideoSurface), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const benchmark.BenchmarkStatus(failed: true));
+    expect(find.text('Benchmark stopped'), findsOneWidget);
+    expect(find.text('Benchmark ready'), findsNothing);
+  });
+
   for (final theme in [UiExperience.prismGlass, UiExperience.nightscape]) {
     testWidgets(
       '$theme benchmark reaches settings and handles interrupted insets',
