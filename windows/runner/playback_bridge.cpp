@@ -127,10 +127,10 @@ struct PlaybackBridge::Surface {
       // RGBA copies must not hold the lock used by Flutter's raster thread or
       // by detach on the platform thread. Three reusable slots bound memory.
       int next = -1;
-      for (int index = 0; index < 3; ++index) {
-        if (index != surface->latest && index != surface->acquired &&
-            (!surface->frames[index] || surface->frames[index].use_count() == 1)) {
-          next = index;
+      for (int candidate = 0; candidate < 3; ++candidate) {
+        if (candidate != surface->latest && candidate != surface->acquired &&
+            (!surface->frames[candidate] || surface->frames[candidate].use_count() == 1)) {
+          next = candidate;
           break;
         }
       }
