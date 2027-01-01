@@ -1,5 +1,6 @@
 pub mod audio;
 mod managed;
+mod renewal;
 pub mod screen;
 pub mod voice_transport;
 
@@ -30,6 +31,14 @@ static MEDIA: Mutex<Option<Arc<Media>>> = Mutex::new(None);
 struct Media {
     voice_tokens: Mutex<Option<moq_net::auth::Tokens>>,
     screen_tokens: Mutex<Option<moq_net::auth::Tokens>>,
+    screen_ticket: Mutex<Option<String>>,
+    voice_ticket: Mutex<Option<String>>,
+    screen_renewal: Mutex<Option<JoinHandle<()>>>,
+    voice_renewal: Mutex<Option<JoinHandle<()>>>,
+    screen_enabled: AtomicBool,
+    screen_denied: AtomicBool,
+    screen_width: AtomicU32,
+    screen_height: AtomicU32,
     voice: Mutex<Option<JoinHandle<()>>>,
     video: Mutex<Option<JoinHandle<()>>>,
     mic: AtomicBool,
@@ -45,11 +54,13 @@ struct Media {
     rtt: AtomicU32,
     connected: AtomicBool,
     voice_denied: AtomicBool,
+    voice_publisher: AtomicBool,
     screen_ready: AtomicBool,
 }
 
 impl Media {
     fn stop_voice(&self) {
+        if let Some(task) = self.voice_renewal.lock().unwrap().take() { task.abort(); }
         self.mic.store(false, Ordering::Release);
         self.connected.store(false, Ordering::Release);
         if let Some(task) = self.voice.lock().unwrap().take() {
@@ -62,6 +73,9 @@ impl Media {
         self.levels.lock().unwrap().clear();
     }
     fn stop_screen(&self) {
+        if let Some(task) = self.screen_renewal.lock().unwrap().take() { task.abort(); }
+        self.screen_enabled.store(false, Ordering::Release);
+        self.screen_denied.store(false, Ordering::Release);
         self.active.store(false, Ordering::Release);
         self.screen_ready.store(false, Ordering::Release);
         self.publishing.store(false, Ordering::Release);
@@ -70,6 +84,7 @@ impl Media {
         }
         self.source.lock().unwrap().take();
         self.screen_tokens.lock().unwrap().take();
+        self.screen_ticket.lock().unwrap().take();
         self.frame.lock().unwrap().take();
     }
     fn push(&self, pcm: Vec<i16>) {
@@ -86,6 +101,10 @@ impl Media {
         if !self.active.load(Ordering::Acquire) || data.len() > 2_000_000 {
             return;
         }
+        if data.len() > 8 && data[..4] == *b"WTA1" {
+            self.screen_width.store(u16::from_be_bytes([data[4], data[5]]) as u32, Ordering::Release);
+            self.screen_height.store(u16::from_be_bytes([data[6], data[7]]) as u32, Ordering::Release);
+        }
         if let Some(source) = self.source.lock().unwrap().as_ref() {
             source.send_replace(data);
         }
@@ -93,6 +112,7 @@ impl Media {
 }
 
 fn control(config: Value) -> anyhow::Result<Value> {
+    let mut native_renewal = false;
     let media = MEDIA
         .lock()
         .unwrap()
@@ -100,25 +120,29 @@ fn control(config: Value) -> anyhow::Result<Value> {
         .clone();
     match config["action"].as_str().unwrap_or_default() {
         "renewVoice" | "renewScreen" => {
+            let ticket = config["ticket"].as_str().ok_or_else(|| anyhow::anyhow!("missing ticket"))?;
+            let parsed = ticket.parse::<moq_net::auth::Token>()?;
             let slot = if config["action"] == "renewVoice" {
                 &media.voice_tokens
             } else {
                 &media.screen_tokens
             };
             let tokens = slot.lock().unwrap();
-            let tokens = tokens
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("inactive connection"))?;
-            tokens.set(vec![config["ticket"]
-                .as_str()
-                .unwrap_or_default()
-                .parse()?]);
+            if let Some(tokens) = tokens.as_ref() { tokens.set(vec![parsed]); }
+            let saved = if config["action"] == "renewVoice" { &media.voice_ticket } else { &media.screen_ticket };
+            *saved.lock().unwrap() = Some(ticket.to_owned());
             return Ok(json!({"renewed":true}));
         }
         #[cfg(windows)]
         "devices" => return Ok(windows::devices()),
         "voice" => {
             media.stop_voice();
+            *media.voice_ticket.lock().unwrap() = config["ticket"].as_str().map(str::to_owned);
+            media.voice_publisher.store(config["publisher"] == true, Ordering::Release);
+            if let Some(task) = renewal::spawn(media.clone(), &config, false)? {
+                *media.voice_renewal.lock().unwrap() = Some(task);
+                native_renewal = true;
+            }
             let client = media.clone();
             media.speaker.store(true, Ordering::Release);
             media.volume.store(80, Ordering::Release);
@@ -152,21 +176,35 @@ fn control(config: Value) -> anyhow::Result<Value> {
         }
         "screen" => {
             media.stop_screen();
+            *media.screen_ticket.lock().unwrap() = config["ticket"].as_str().map(str::to_owned);
+            media.screen_width.store(1920, Ordering::Release);
+            media.screen_height.store(1080, Ordering::Release);
+            media.screen_enabled.store(true, Ordering::Release);
+            if let Some(task) = renewal::spawn(media.clone(), &config, true)? {
+                *media.screen_renewal.lock().unwrap() = Some(task);
+                native_renewal = true;
+            }
             let client = media.clone();
             let (sender, receiver) = watch::channel(Vec::new());
             media.active.store(true, Ordering::Release);
             if config["publisher"] == true {
                 media.publishing.store(true, Ordering::Release);
                 *media.source.lock().unwrap() = Some(sender);
+                #[cfg(windows)]
+                windows::screen(media.clone(), config.clone());
             }
             *media.video.lock().unwrap() = Some(RUNTIME.spawn(async move {
                 let _ = screen::run(client.clone(), config, receiver).await;
                 client.screen_ready.store(false, Ordering::Release);
             }));
         }
-        "pause" => media
-            .active
-            .store(config["paused"] != true, Ordering::Release),
+        "pause" => {
+            media.active.store(config["paused"] != true, Ordering::Release);
+            if let (Some(width), Some(height)) = (config["width"].as_u64(), config["height"].as_u64()) {
+                media.screen_width.store(width.min(16384) as u32, Ordering::Release);
+                media.screen_height.store(height.min(16384) as u32, Ordering::Release);
+            }
+        }
         "stopVoice" => media.stop_voice(),
         "stopScreen" => media.stop_screen(),
         "stop" => {
@@ -176,12 +214,12 @@ fn control(config: Value) -> anyhow::Result<Value> {
         }
         "status" => {
             return Ok(
-                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"screen":media.screen_ready.load(Ordering::Acquire),"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
+                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"voicePublisher":media.voice_publisher.load(Ordering::Acquire),"screen":media.screen_ready.load(Ordering::Acquire),"screenDenied":media.screen_denied.load(Ordering::Acquire),"nativeRenewal":true,"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
             )
         }
         _ => anyhow::bail!("unknown action"),
     }
-    Ok(json!({"ok":true}))
+    Ok(json!({"ok":true,"nativeRenewal":native_renewal}))
 }
 
 #[no_mangle]
@@ -218,6 +256,22 @@ mod android {
         objects::{JByteArray, JClass, JShortArray},
         JNIEnv,
     };
+    #[no_mangle]
+    extern "system" fn Java_app_watchto_watchto_PartyMedia_takePicture(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jbyteArray {
+        let Some(media) = MEDIA.lock().unwrap().clone() else { return std::ptr::null_mut(); };
+        let Some(frame) = media.frame.lock().unwrap().take() else { return std::ptr::null_mut(); };
+        env.byte_array_from_slice(&frame).map(|array| array.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+    #[no_mangle]
+    extern "system" fn Java_app_watchto_watchto_PartyMedia_screenEnabled(
+        _env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jboolean {
+        MEDIA.lock().unwrap().as_ref().is_some_and(|media| media.screen_enabled.load(Ordering::Acquire)) as jni::sys::jboolean
+    }
     #[no_mangle]
     extern "system" fn Java_app_watchto_watchto_PartyMedia_capture(
         env: JNIEnv,

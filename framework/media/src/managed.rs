@@ -37,7 +37,7 @@ impl Voice {
                 .broadcast()
                 .create_track(
                     "opus",
-                    moq_net::track::Info::default().with_timescale(Timescale::MILLI),
+                    moq_net::track::Info::default().with_timescale(Timescale::MILLI).with_priority(100),
                 )
                 .ok_or_else(|| anyhow::anyhow!("voice track"))?;
             source = Some((route, track));

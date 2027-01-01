@@ -20,8 +20,10 @@ java -Dkotlin.colors.enabled=false -cp "$compiler:$stdlib:$reflect:$coroutines:$
   -no-stdlib -no-reflect -jvm-target 17 \
   -classpath "$stdlib:$annotations:$androidx:$android:$junit" -d "$output" \
   "$root/android/app/src/main/kotlin/app/watchto/watchto/PartyMedia.kt" \
+  "$root/android/app/src/main/kotlin/app/watchto/watchto/ScreenPacket.kt" \
+  "$root/android/app/src/test/kotlin/app/watchto/watchto/ScreenPacketTest.kt" \
   "$root/android/app/src/test/kotlin/app/watchto/watchto/VoiceFramesTest.kt"
-java -cp "$output:$stdlib:$junit:$hamcrest" org.junit.runner.JUnitCore app.watchto.watchto.VoiceFramesTest
+java -cp "$output:$stdlib:$junit:$hamcrest" org.junit.runner.JUnitCore app.watchto.watchto.VoiceFramesTest app.watchto.watchto.ScreenPacketTest
 if [ -n "${VOICE_RUST_CACHE:-}" ]; then
   test -d "$VOICE_RUST_CACHE"
   set -- --test --cfg watchto_voice_frames --edition=2021 --crate-name watchto_voice_frames "$root/framework/media/src/voice_frames.rs" -o "$output/voice-readers"

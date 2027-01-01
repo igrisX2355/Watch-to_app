@@ -52,6 +52,7 @@ Future<void> showRoomSettings(BuildContext context, Room room) {
           room?.name,
           room?.locked,
           room?.allowVoice,
+          room?.preserveHistory,
           room?.participants.length,
           room == null ? null : state.inviteCodeFor(room),
         );
@@ -145,6 +146,31 @@ class _RoomSettingsSheet extends StatelessWidget {
               value: room.allowVoice,
               onChanged: host ? state.setAllowVoice : (_) {},
             ),
+          ),
+          const SizedBox(height: Spacing.s5),
+          _row(
+            context,
+            4,
+            'Preserve chat history',
+            WtSwitch(
+              value: room.preserveHistory,
+              onChanged: host ? (enabled) async {
+                try {
+                  await state.setPreserveHistory(enabled);
+                } catch (_) {
+                  if (context.mounted) {
+                    showWtToast(context, 'Could not update chat history setting', icon: Icons.error_outline);
+                  }
+                }
+              } : (_) {},
+            ),
+          ),
+          const SizedBox(height: Spacing.s2),
+          Text(
+            room.preserveHistory
+                ? 'New members can see earlier messages until this room ends. Turning this off clears saved chat.'
+                : 'Messages are live only. Turning this on saves new messages until this room ends.',
+            style: t.caption.copyWith(color: p.textSecondary),
           ),
           const SizedBox(height: Spacing.s5),
           _label(context, 'PARTICIPANTS'),

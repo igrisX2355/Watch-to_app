@@ -82,7 +82,7 @@ class _ShareStageState extends State<ShareStage>{
       setState(()=>bubbles[id]=emoji);
     });
     frames??=Timer.periodic(const Duration(milliseconds:80),(_){
-      if(widget.room.sharing!='live')return;
+      if(widget.room.sharing!='live' || app.media.screenTexture!=null)return;
       final next=app.media.frame();
       if(next!=null && mounted)setState(()=>image=next);
     });
@@ -136,8 +136,9 @@ class _ShareStageState extends State<ShareStage>{
       button(Icons.logout,app.isHost?'Close room':'Leave room',(){app.leaveRoom();Navigator.pop(context);}),
     ];
     return MouseRegion(onHover:(_)=>wake(),child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:wake,child:ColoredBox(color:Colors.black,child:Stack(fit:StackFit.expand,children:[
-      if(!paused && image!=null)Image.memory(image!,gaplessPlayback:true,fit:BoxFit.contain,filterQuality:FilterQuality.low,errorBuilder:(_,_,_)=>const Center(child:Text('Waiting for next frame…'))),
-      if(image==null||paused)Center(child:GlassSurface(tier:GlassTier.cinema,padding:const EdgeInsets.all(16),child:Text(paused?'Sharing paused':app.isHost?'Sharing your screen':media.error??'Waiting for screen…',style:const TextStyle(color:Colors.white)))),
+      if(!paused && media.screenTexture!=null)Center(child:AspectRatio(aspectRatio:media.screenAspectRatio,child:Texture(textureId:media.screenTexture!))),
+      if(!paused && media.screenTexture==null && image!=null)Image.memory(image!,gaplessPlayback:true,fit:BoxFit.contain,filterQuality:FilterQuality.low,errorBuilder:(_,_,_)=>const Center(child:Text('Waiting for next frame…'))),
+      if((image==null && media.screenTexture==null)||paused)Center(child:GlassSurface(tier:GlassTier.cinema,padding:const EdgeInsets.all(16),child:Text(paused?'Sharing paused':app.isHost?'Sharing your screen':media.error??'Waiting for screen…',style:const TextStyle(color:Colors.white)))),
       for(final entry in bubbles.entries) IgnorePointer(
         key: ValueKey(entry.key),
         child: _SharedReaction(

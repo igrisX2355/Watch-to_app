@@ -15,6 +15,8 @@ class MainActivity : FlutterActivity() {
     private var share: MethodChannel.Result? = null
     private lateinit var media: MethodChannel
     private lateinit var video: Media3ViewFactory
+    private var screenTexture: ScreenTexture? = null
+    private var captureCallback: ((List<Int>?) -> Unit)? = null
     private val projection by lazy { getSystemService(android.media.projection.MediaProjectionManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
     private var fullscreen = false
@@ -38,16 +40,24 @@ class MainActivity : FlutterActivity() {
         media.setMethodCallHandler { call,result ->
             try {
                 when(call.method){
-                    "speaker" -> { PartyMedia.listen(); result.success(null) }
+                    "speaker" -> { VoiceService.start(this, false); PartyMedia.listen(); result.success(null) }
+                    "screenTexture" -> {
+                        screenTexture?.close()
+                        System.loadLibrary("watchto_media")
+                        val texture = ScreenTexture(flutterEngine.renderer) { width, height -> main.post { media.invokeMethod("screenSize", listOf(width, height)) } }
+                        screenTexture = texture
+                        result.success(texture.id)
+                    }
+                    "closeScreenTexture" -> { screenTexture?.close(); screenTexture = null; result.success(null) }
                     "voiceStatus" -> result.success(PartyMedia.voiceStatus())
                     "mic" -> {
-                        if(call.arguments != true){PartyMedia.mute();result.success(true)}
-                        else if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED){PartyMedia.talk();result.success(true)}
+                        if(call.arguments != true){PartyMedia.mute();VoiceService.mute(this);result.success(true)}
+                        else if(microphonePermissions().isEmpty()){VoiceService.start(this, true);PartyMedia.talk();result.success(true)}
                         else if(permission!=null){result.success(false)}
-                        else {permission=result;requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO),801)}
+                        else {permission=result;requestPermissions(microphonePermissions(),801)}
                     }
-                    "stopVoice" -> { PartyMedia.stop();result.success(null) }
-                    "share" -> if(share!=null) result.success(false) else {
+                    "stopVoice" -> { stopService(android.content.Intent(this,VoiceService::class.java));PartyMedia.stop();result.success(null) }
+                    "share" -> if(ShareService.running) result.success(true) else if(share!=null) result.success(false) else {
                         share=result
                         startActivityForResult(projection.createScreenCaptureIntent(),802)
                     }
@@ -56,7 +66,8 @@ class MainActivity : FlutterActivity() {
                 }
             } catch(error:Exception){result.error("device",error.message,null)}
         }
-        ShareService.event={size->main.post{media.invokeMethod("projection",size)}}
+        captureCallback={size->main.post{media.invokeMethod("projection",size)}}
+        ShareService.event=captureCallback
         MethodChannel(messenger, "watchto/player").setMethodCallHandler { call, result ->
             if (call.method == "createTexture") {
                 result.success(video.createTexture(this, flutterEngine.renderer))
@@ -116,11 +127,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun microphonePermissions(): Array<String> = buildList {
+        add(android.Manifest.permission.RECORD_AUDIO)
+        if(android.os.Build.VERSION.SDK_INT>=31)add(android.Manifest.permission.BLUETOOTH_CONNECT)
+    }.filter { checkSelfPermission(it)!=android.content.pm.PackageManager.PERMISSION_GRANTED }.toTypedArray()
+
     override fun onRequestPermissionsResult(requestCode:Int, permissions:Array<out String>, grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==801){
-            val allowed=grantResults.firstOrNull()==android.content.pm.PackageManager.PERMISSION_GRANTED
-            permission?.success(allowed && runCatching { PartyMedia.talk() }.isSuccess)
+            val allowed=checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
+            permission?.success(allowed && runCatching { VoiceService.start(this, true);PartyMedia.talk() }.isSuccess)
             permission=null
         }
     }
@@ -138,11 +154,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy(){
         if (::video.isInitialized) video.closeTextures()
+        screenTexture?.close(); screenTexture = null
         stopService(android.content.Intent(this, PlaybackService::class.java))
-        ShareService.event=null
-        stopService(android.content.Intent(this,ShareService::class.java))
+        if(ShareService.event===captureCallback)ShareService.event=null
+        // Enabled capture/call services own their lifetime beyond this activity.
         if(::media.isInitialized) media.setMethodCallHandler(null)
-        PartyMedia.stop()
         super.onDestroy()
     }
 

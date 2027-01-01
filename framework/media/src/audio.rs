@@ -70,17 +70,41 @@ async fn connect(
     ))
 }
 
-pub(super) async fn run(media: Arc<Media>, config: Value) -> anyhow::Result<()> {
+pub(super) async fn run(media: Arc<Media>, mut config: Value) -> anyhow::Result<()> {
+    Uuid::parse_str(config["room"].as_str().unwrap_or_default())?;
+    Uuid::parse_str(config["user"].as_str().unwrap_or_default())?;
+    #[cfg(windows)]
+    super::windows::audio(media.clone(), config.clone());
+    media.voice_publisher.store(config["publisher"] == true, Ordering::Release);
+    let mut failures = 0u32;
+    loop {
+        if media.voice_denied.load(Ordering::Acquire) { anyhow::bail!("voice access ended"); }
+        if config["transport"] == "moq" { config["publisher"] = json!(media.voice_publisher.load(Ordering::Acquire)); }
+        if let Some(ticket) = media.voice_ticket.lock().unwrap().clone() { config["ticket"] = ticket.into(); }
+        let result = session(media.clone(), config.clone()).await;
+        if config["transport"] != "moq" { return result; }
+        if media.connected.swap(false, Ordering::AcqRel) { failures = 0; }
+        media.voice_tokens.lock().unwrap().take();
+        media.capture.lock().unwrap().clear();
+        media.output.lock().unwrap().clear();
+        media.levels.lock().unwrap().clear();
+        tokio::time::sleep(Duration::from_millis(250 << failures.min(4))).await;
+        failures = failures.saturating_add(1);
+    }
+}
+
+async fn session(media: Arc<Media>, config: Value) -> anyhow::Result<()> {
     let room = Uuid::parse_str(config["room"].as_str().unwrap_or_default())?;
     let user = Uuid::parse_str(config["user"].as_str().unwrap_or_default())?;
     let mut client = connect(&media, &config, room, user).await?;
     let mut codec = OpusCodec::new()?;
+    codec.set_bitrate(48000)?;
     let mut peers = HashMap::<Uuid, Peer>::new();
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     media.connected.store(true, Ordering::Release);
-    #[cfg(windows)]
-    super::windows::audio(media.clone(), config);
+    let managed = config["transport"] == "moq";
+    let publisher = config["publisher"] == true;
     loop {
         tokio::select! {
             packet=client.recv()=>{
@@ -91,13 +115,15 @@ pub(super) async fn run(media: Arc<Media>, config: Value) -> anyhow::Result<()> 
                 peer.last=Instant::now();peer.queue.push(packet.sequence,packet.payload);
             }
             _=tick.tick()=>{
+                if media.voice_denied.load(Ordering::Acquire) || (managed && publisher != media.voice_publisher.load(Ordering::Acquire)) {
+                    anyhow::bail!("voice authorization changed");
+                }
                 let mut levels=HashMap::new();
                 let rtt=match &client {Transport::Quinn(session)=>session.connection().rtt().as_millis() as u32,Transport::Moq(_)=>0};
                 media.rtt.store(rtt,Ordering::Relaxed);
                 if media.mic.load(Ordering::Acquire){
                     if let Some(pcm)=media.capture.lock().unwrap().pop_front(){
                         levels.insert(user.to_string(),frame_level(&pcm));
-                        codec.set_bitrate(if rtt>200{12000}else{24000})?;
                         client.send(codec.encode(&pcm)?)?;
                     }
                 }

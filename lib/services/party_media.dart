@@ -57,7 +57,11 @@ class PartyMedia {
   }
 
   int _retries = 0;
+  bool _screenPaused = false, _startingVideo = false;
+  bool _nativeVoiceRenewal = false;
   List<int> _size=[1920,1080];
+  int? screenTexture;
+  double get screenAspectRatio => _size.first / _size.last;
 
   Map<String,dynamic> _call(String action,[Map<String,dynamic> fields=const {}]){
     if (nativeCommand != null) {
@@ -72,11 +76,14 @@ class PartyMedia {
   Map<String,dynamic> devices()=>Platform.isWindows?_call('devices'):{};
   void attach(String id){
     room=id;error=null;
-    if(Platform.isAndroid)channel.setMethodCallHandler((call)async{
+    if(_androidCapture)channel.setMethodCallHandler((call)async{
+      if(call.method=='screenSize' && room==id && viewing){
+        _size=List<int>.from(call.arguments as List);changed();return;
+      }
       if(call.method!='projection' || room!=id || !publishing)return;
       if(call.arguments==null){await stopVideo();return;}
       _size=List<int>.from(call.arguments as List);
-      try{await sharing(false);}catch(_){await stopVideo();}
+      try{await sharing(_screenPaused);}catch(_){/* Renew the lease after a transient outage. */}
     });
   }
   void _poll() {
@@ -90,10 +97,19 @@ class PartyMedia {
       final request = _micRequest;
       try {
         final state = _call('status');
+        if ((publishing || viewing) && state['screenDenied'] == true) {
+          await stopVideo(signal: false);
+          error = 'Screen access ended.';
+          changed();
+        }
         final previous = (connected, status, rtt ~/ 10, duckVideo, _speaking);
         final oldLevels = levels;
         if (_wanted) {
           connected = state['connected'] == true;
+          if (_managedVoice && state['voicePublisher'] is bool) {
+            _canPublish = state['voicePublisher'] == true;
+            if (!_canPublish && mic) mute();
+          }
           if (!_connecting && state['voiceDenied'] == true) {
             error = 'Voice relay rejected access. Check the relay project and signing key.';
             stopVoice();
@@ -124,7 +140,7 @@ class PartyMedia {
                 }),
               );
             }
-          } else if (!_connecting && ++_ticks >= 45) {
+          } else if (!_connecting && !_nativeVoiceRenewal && ++_ticks >= 45) {
             unawaited(_retryVoice());
           } else if (!_connecting) {
             status = 'Connecting voice…';
@@ -202,9 +218,9 @@ class PartyMedia {
       }catch(_){if(epoch==_voiceEpoch)await _retryVoice();}
     });
   }
-  void _scheduleScreenRenewal(String id,int epoch,bool publish){
+  void _scheduleScreenRenewal(String id,int epoch,bool publish,{Duration delay=const Duration(seconds:12),int failures=0}){
     _screenRenewal?.cancel();
-    _screenRenewal=Timer(const Duration(seconds:12),()async{
+    _screenRenewal=Timer(delay,()async{
       if(epoch!=_videoEpoch || room!=id)return;
       try{
         final grant=await api.screen(id);
@@ -213,9 +229,19 @@ class PartyMedia {
         if(_call('renewScreen',{'ticket':grant['ticket']})['renewed']!=true){
           throw StateError('Screen session ended');
         }
-        _scheduleScreenRenewal(id,epoch,publish);
-      }catch(_){
-        if(epoch==_videoEpoch){await stopVideo();error='Screen authorization expired.';changed();}
+        if(publish)await sharing(_screenPaused);
+        if(epoch!=_videoEpoch || room!=id)return;
+        error=null;
+        final lifetime=(grant['expires_in'] as num?)?.toInt() ?? 30;
+        _scheduleScreenRenewal(id,epoch,publish,delay:Duration(seconds:(lifetime~/3).clamp(1,12)));
+      }catch(failure){
+        if(epoch!=_videoEpoch || room!=id)return;
+        if(failure is ApiException && [401,403,404].contains(failure.status)){
+          await stopVideo(signal:false);error='Screen access ended.';changed();
+          return;
+        }
+        // Keep the OS capture permission and native reconnect loop alive.
+        _scheduleScreenRenewal(id,epoch,publish,delay:Duration(milliseconds:500 << failures.clamp(0,3)),failures:failures+1);
       }
     });
   }
@@ -252,9 +278,10 @@ class PartyMedia {
       _managedVoice=relay['transport']=='moq';
       _canPublish=relay['publisher']==true;
       if(_managedVoice && !_canPublish && mic)mute();
-      final result = _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'room':id,'user':api.userId,'input':input,'output':output});
+      final result = _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'api_url':api.baseUrl,'api_token':api.token,'room':id,'user':api.userId,'input':input,'output':output});
       if (result['ok'] == false) throw StateError('Voice engine rejected session');
-      if(_managedVoice)_scheduleVoiceRenewal(id,epoch);
+      _nativeVoiceRenewal=result['nativeRenewal']==true;
+      if(_managedVoice && !_nativeVoiceRenewal)_scheduleVoiceRenewal(id,epoch);
       if(_androidCapture)await channel.invokeMethod('speaker');
       if(epoch!=_voiceEpoch)return;
       _controls();_poll();
@@ -315,7 +342,7 @@ class PartyMedia {
     if(!_wanted)return;
     _micRequest++;_openingMic=false;_voiceJoin=null;
     _silence = _peerSilence = _quietTicks;
-    _timer?.cancel();_timer=null;
+    if(!publishing && !viewing){_timer?.cancel();_timer=null;}
     _voiceRenewal?.cancel();_managedVoice=false;_canPublish=false;
     _retries = 0;
     _voiceEpoch++;_connecting=false;mic=false;_speaking=false;connected=false;_wanted=false;levels={};status='Voice off';
@@ -325,17 +352,24 @@ class PartyMedia {
     changed();
   }
   Future<void> video(bool publish)async{
-    final id=room;if(id==null || viewing || publishing)return;
+    final id=room;if(id==null || viewing || publishing || _startingVideo)return;
     final epoch=++_videoEpoch;
-    error=null;
+    error=null;_startingVideo=true;_screenPaused=false;
     try{
       final credentials=await api.screen(id);
       if(epoch!=_videoEpoch || room!=id || credentials['publisher']!=publish)return;
-      _call('screen',credentials);
-      if(credentials['transport']=='moq')_scheduleScreenRenewal(id,epoch,publish);
+      final started=_call('screen',{...credentials,if(publish && _androidCapture)'codec':'avc','api_url':api.baseUrl,'api_token':api.token,'room':id});
+      if(started['ok']!=true)throw StateError('Native screen unavailable');
+      if(credentials['transport']=='moq' && started['nativeRenewal']!=true)_scheduleScreenRenewal(id,epoch,publish);
       publishing=publish;viewing=!publish;
+      if(!publish && _androidCapture){
+        final texture=await channel.invokeMethod<int>('screenTexture');
+        if(epoch!=_videoEpoch || room!=id){await channel.invokeMethod('closeScreenTexture');return;}
+        screenTexture=texture;
+      }
+      _poll();
       if(publish){
-        if(Platform.isAndroid){
+        if(_androidCapture){
           if(await channel.invokeMethod<bool>('share')!=true){await stopVideo();return;}
         }else{await sharing(false);}
       }
@@ -344,21 +378,29 @@ class PartyMedia {
         if(_call('status')['screen']==true){changed();return;}
         await Future<void>.delayed(const Duration(milliseconds:200));
       }
-      throw StateError('Relay timeout');
+      // Native transport keeps recovering without making the user grant capture again.
+      if(epoch==_videoEpoch){error='Reconnecting screen…';changed();}
     }catch(_){if(epoch==_videoEpoch){await stopVideo();error='Screen unavailable. Check MoQ relay and capture permission.';changed();}}
+    finally{if(epoch==_videoEpoch)_startingVideo=false;}
   }
   Future<void> sharing(bool pause)async{
     if(room==null||!publishing)return;
-    _call('pause',{'paused':pause});
+    _screenPaused=pause;
+    _call('pause',{'paused':pause,'width':_size.first,'height':_size.last});
     await api.setSharing(room!,{'status':pause?'paused':'live','width':_size.first,'height':_size.last});
   }
   Future<void> stopVideo({bool signal=true})async{
     _screenRenewal?.cancel();
     final id=room;final host=publishing;
-    _videoEpoch++;publishing=false;viewing=false;
+    _videoEpoch++;publishing=false;viewing=false;_startingVideo=false;
+    if(screenTexture!=null){
+      screenTexture=null;
+      await channel.invokeMethod('closeScreenTexture');
+    }
+    if(!_wanted){_timer?.cancel();_timer=null;}
     try{_call('stopScreen');}catch(_){}
     if(_buffer!=null){malloc.free(_buffer!);_buffer=null;}
-    if(host && Platform.isAndroid)await channel.invokeMethod('stopScreen');
+    if(host && _androidCapture)await channel.invokeMethod('stopScreen');
     if(host && signal && id!=null){try{await api.setSharing(id,{'status':'stopped'});}catch(_){error='Could not update sharing state';}}
     changed();
   }
@@ -372,7 +414,7 @@ class PartyMedia {
     _timer?.cancel();_timer=null;
     if(room==null)return;
     room=null;
-    if(Platform.isAndroid)channel.setMethodCallHandler(null);
+    if(_androidCapture)channel.setMethodCallHandler(null);
     stopVoice();if(publishing||viewing)unawaited(stopVideo(signal:false));
     _videoEpoch++;
     try{_call('stop');}catch(_){}

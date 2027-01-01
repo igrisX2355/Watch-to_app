@@ -211,6 +211,7 @@ class Room {
     this.isPublic = false,
     this.locked = false,
     this.allowVoice = true,
+    this.preserveHistory = true,
     this.playing = false,
     int positionSec = 0,
     int? positionMs,
@@ -245,6 +246,7 @@ class Room {
   bool isPublic;
   bool locked;
   bool allowVoice;
+  bool preserveHistory;
 
   // ---- playback -----------------------------------------------------------
   bool playing;

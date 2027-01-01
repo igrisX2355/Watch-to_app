@@ -688,6 +688,7 @@ class AppState extends ChangeNotifier {
       name: server.name,
       code: server.invite,
       hostId: server.hostId,
+      preserveHistory: server.preserveHistory,
       video: VideoItem(
         id: playback.videoId ?? '',
         title: server.name,
@@ -944,7 +945,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _trim(Room room) {
-    if (room.messages.length > 130)
+    if (!room.preserveHistory && room.messages.length > 130)
       room.messages.removeRange(0, room.messages.length - 130);
   }
 
@@ -980,6 +981,9 @@ class AppState extends ChangeNotifier {
     final host = room.hostId;
     room.hostId = snapshot['host_id'];
     room.allowVoice = snapshot['allow_voice'];
+    final preserve = snapshot['preserve_history'] as bool? ?? true;
+    if (room.preserveHistory != preserve) room.messages.clear();
+    room.preserveHistory = preserve;
     room.sharing = snapshot['sharing']['status'];
     room.participants.clear();
     for (final data in snapshot['members'] as List) {
@@ -1845,6 +1849,24 @@ class AppState extends ChangeNotifier {
   void setRoomLocked(bool locked) {
     _activeRoom?.locked = locked;
     notifyListeners();
+  }
+
+  bool _updatingHistory = false;
+  Future<void> setPreserveHistory(bool enabled) async {
+    final room = _activeRoom;
+    if (room == null || !isHost || _updatingHistory || room.preserveHistory == enabled) return;
+    _updatingHistory = true;
+    try {
+      final preserve = remote
+          ? (await _client.setPreserveHistory(room.id, enabled)).preserveHistory
+          : enabled;
+      if (_activeRoom != room || _disposed) return;
+      if (room.preserveHistory != preserve) room.messages.clear();
+      room.preserveHistory = preserve;
+      notifyListeners();
+    } finally {
+      _updatingHistory = false;
+    }
   }
 
   void setAllowVoice(bool allow) {

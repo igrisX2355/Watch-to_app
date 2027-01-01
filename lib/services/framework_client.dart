@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -44,6 +45,7 @@ class ServerRoom {
     required this.hostId,
     required this.createdAt,
     required this.sharing,
+    this.preserveHistory = true,
   });
   final String id;
   final String invite;
@@ -51,12 +53,14 @@ class ServerRoom {
   final String hostId;
   final DateTime createdAt;
   final String sharing;
+  final bool preserveHistory;
 
   factory ServerRoom.fromJson(Map<String, dynamic> json) => ServerRoom(
     id: json['id'] as String,
     invite: json['invite'] as String,
     name: json['name'] as String,
     hostId: json['host_id'] as String,
+    preserveHistory: json['preserve_history'] as bool? ?? true,
     createdAt: DateTime.parse(json['created_at'] as String),
     sharing: (json['sharing'] as Map<String, dynamic>)['status'] as String,
   );
@@ -358,6 +362,10 @@ class FrameworkClient {
   Future<void> setSharing(String roomId, Map<String, dynamic> sharing) =>
       _send('POST', '/api/rooms/$roomId/sharing', body: sharing, json: true);
 
+  Future<ServerRoom> setPreserveHistory(String roomId, bool enabled) async =>
+      ServerRoom.fromJson(await _send('PATCH', '/api/rooms/$roomId/settings',
+        body: {'preserve_history': enabled}, json: true) as Map<String, dynamic>);
+
   Future<List<ServerChat>> chatHistory(String roomId) async {
     final list = await _send('GET', '/api/rooms/$roomId/chat') as List<dynamic>;
     return list
@@ -389,20 +397,27 @@ class FrameworkClient {
     String? messageId,
     required String emoji,
     bool active = true,
-  }) => _send(
-    'POST',
-    '/api/rooms/$roomId/reactions',
-    body: {
-      'emoji': emoji,
+  }) async {
+    // A socket bootstrap/reconnect is independent of an authenticated HTTP intent.
+    // Reuse the command ID if an acknowledgement is lost or the server is busy.
+    final body = {
+      'emoji': emoji == '❤' ? '❤️' : emoji,
       'message_id': messageId,
-      if (_roomSession?.room == roomId) ...{
-        'active': active,
-        'command_id': newMessageId(),
-      },
-    },
-    json: true,
-    expect: 204,
-  );
+      'active': active,
+      'command_id': newMessageId(),
+    };
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await _send('POST', '/api/rooms/$roomId/reactions', body: body, json: true, expect: 204);
+        return;
+      } catch (failure) {
+        final retryable = failure is TimeoutException || failure is http.ClientException ||
+            failure is ApiException && [408,429,500,502,503,504].contains(failure.status);
+        if (!retryable || attempt >= 2) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 250 << attempt));
+      }
+    }
+  }
 
   Future<List<FriendRequest>> friendRequests() async {
     final list = await _send('GET', '/api/friends/request') as List<dynamic>;

@@ -11,11 +11,16 @@ object PartyMedia {
     @JvmStatic external fun capture(input:ShortArray)
     @JvmStatic external fun render(output:ShortArray)
     @JvmStatic external fun picture(input:ByteArray)
+    @JvmStatic external fun takePicture():ByteArray?
+    @JvmStatic external fun screenEnabled():Boolean
     @Volatile private var recording:AudioRecord?=null
     @Volatile private var playback:AudioTrack?=null
+    @Volatile private var selectedInput:AudioDeviceInfo?=null
+    @Synchronized
+    fun routeInput(device:AudioDeviceInfo?){selectedInput=device;recording?.setPreferredDevice(device)}
 
     @Synchronized
-    fun voiceStatus()=mapOf("capture" to (recording!=null), "output" to (playback!=null))
+    fun voiceStatus()=mapOf("capture" to (recording!=null), "output" to (playback!=null), "inputType" to recording?.routedDevice?.type)
 
     @android.annotation.SuppressLint("MissingPermission")
     @Synchronized
@@ -26,6 +31,7 @@ object PartyMedia {
         val encoding=AudioFormat.ENCODING_PCM_16BIT
         val recorder=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,channel,encoding,maxOf(5760,AudioRecord.getMinBufferSize(48000,channel,encoding)))
         if(recorder.state!=AudioRecord.STATE_INITIALIZED){recorder.release();error("Microphone unavailable")}
+        selectedInput?.let { recorder.setPreferredDevice(it) }
         val session=recorder.audioSessionId
         val effects=listOfNotNull(runCatching{AcousticEchoCanceler.create(session)}.getOrNull(),runCatching{NoiseSuppressor.create(session)}.getOrNull(),runCatching{AutomaticGainControl.create(session)}.getOrNull())
         effects.forEach{runCatching{it.enabled=true}}
