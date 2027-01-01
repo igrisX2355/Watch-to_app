@@ -134,6 +134,9 @@ mod tests {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => { std::thread::sleep(Duration::from_millis(5)); continue; }
                     Err(error) => panic!("{error}"),
                 };
+                // Windows inherits the listener's nonblocking mode on accept.
+                // Poll accept only; request reads must wait for the client.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                 let mut data = [0; 4096];
                 let size = stream.read(&mut data).unwrap();
@@ -174,6 +177,8 @@ mod tests {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while std::time::Instant::now() < deadline {
                 let Ok((mut stream, _)) = listener.accept() else { std::thread::sleep(Duration::from_millis(5)); continue; };
+                // Accepted sockets may inherit nonblocking mode on Windows.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                 let mut data = [0;4096];
                 let size = stream.read(&mut data).unwrap();
