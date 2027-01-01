@@ -8,9 +8,9 @@ import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
 import 'glass_surface.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_choice.dart';
 import '../soul_night/living_motion.dart';
 import '../soul_night/living_stage.dart';
-import '../soul_night/prism_widgets.dart';
 import '../soul_night/prism_social_activity.dart';
 import '../soul_night/v2_tokens.dart';
 
@@ -818,20 +818,8 @@ class _PrismPackTab extends StatefulWidget {
   State<_PrismPackTab> createState() => _PrismPackTabState();
 }
 
-class _PrismPackTabState extends State<_PrismPackTab>
-    with SingleTickerProviderStateMixin {
+class _PrismPackTabState extends State<_PrismPackTab> {
   late bool _selected;
-  AnimationController? _indicator;
-  bool _active = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _active =
-        LivingStage.of(context)?.running == true &&
-        TickerMode.valuesOf(context).enabled;
-    if (!_active) _indicator?.value = _selected ? 1 : 0;
-  }
 
   @override
   void initState() {
@@ -842,74 +830,24 @@ class _PrismPackTabState extends State<_PrismPackTab>
 
   void _changed() {
     final selected = widget.selection.value == widget.name;
-    if (selected == _selected) return;
-    if (_active) {
-      final indicator = _indicator ??= AnimationController(
-        vsync: this,
-        value: _selected ? 1 : 0,
-      );
-      indicator.animateTo(
-        selected ? 1 : 0,
-        curve: Curves.easeOutCubic,
-        duration: PrismTokens.transition,
-      );
-    }
-    setState(() => _selected = selected);
+    if (selected != _selected) setState(() => _selected = selected);
   }
 
   @override
   void dispose() {
     widget.selection.removeListener(_changed);
-    _indicator?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(right: 6, bottom: 6),
-    child: CustomPaint(
-      foregroundPainter: _PackUnderline(
-        _active ? _indicator : null,
-        _selected,
-        Theme.of(context).colorScheme.onPrimary,
-      ),
-      child: PrismAction(
-        label: widget.name,
-        selected: _selected,
-        onPressed: () => widget.select(widget.name),
-      ),
+    child: LivingChoice(
+      label: widget.name,
+      selected: _selected,
+      onPressed: () => widget.select(widget.name),
     ),
   );
-}
-
-class _PackUnderline extends CustomPainter {
-  _PackUnderline(this.animation, this.selected, this.color)
-    : super(repaint: animation);
-  final Animation<double>? animation;
-  final bool selected;
-  final Color color;
-  late final _paint = Paint()..color = color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final width = 24.0 * (animation?.value ?? (selected ? 1.0 : 0.0));
-    if (width == 0) return;
-    final bounds = Rect.fromCenter(
-      center: Offset(size.width / 2, size.height - 4),
-      width: width,
-      height: 2,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(bounds, const Radius.circular(4)),
-      _paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_PackUnderline old) =>
-      old.animation != animation ||
-      old.selected != selected ||
-      old.color != color;
 }
 
 class _Sticker extends StatelessWidget {

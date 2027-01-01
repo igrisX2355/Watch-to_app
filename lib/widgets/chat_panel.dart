@@ -575,20 +575,7 @@ class _SendButtonState extends State<_SendButton> {
         tooltip: 'Send',
         onPressed: widget.onSend,
         icon: prism
-            ? ValueListenableBuilder(
-                valueListenable: widget.controller,
-                builder: (context, value, _) {
-                  final ready = value.text.trim().isNotEmpty;
-                  return LivingChange(
-                    value: ready,
-                    child: Icon(
-                      ready ? Icons.send_rounded : Icons.send_outlined,
-                      color: scheme.onPrimary,
-                      size: WtSize.glyph,
-                    ),
-                  );
-                },
-              )
+            ? _SendGlyph(widget.controller)
             : const Icon(
                 Icons.send_rounded,
                 color: Colors.white,
@@ -597,6 +584,62 @@ class _SendButtonState extends State<_SendButton> {
       ),
     );
   }
+}
+
+class _SendGlyph extends StatefulWidget {
+  const _SendGlyph(this.controller);
+  final TextEditingController controller;
+
+  @override
+  State<_SendGlyph> createState() => _SendGlyphState();
+}
+
+class _SendGlyphState extends State<_SendGlyph> {
+  late String _text;
+  late bool _ready;
+
+  void _listen() {
+    _text = widget.controller.text;
+    _ready = _text.trim().isNotEmpty;
+    widget.controller.addListener(_edited);
+  }
+
+  void _edited() {
+    if (_text == widget.controller.text) return;
+    _text = widget.controller.text;
+    final ready = _text.trim().isNotEmpty;
+    if (ready != _ready) setState(() => _ready = ready);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  @override
+  void didUpdateWidget(_SendGlyph oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller == oldWidget.controller) return;
+    oldWidget.controller.removeListener(_edited);
+    _listen();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_edited);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LivingChange(
+    value: _ready,
+    child: Icon(
+      _ready ? Icons.send_rounded : Icons.send_outlined,
+      color: Theme.of(context).colorScheme.onPrimary,
+      size: WtSize.glyph,
+    ),
+  );
 }
 
 class _ReplyComposerPreview extends StatelessWidget {

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
+import 'package:watchto/soul_night/living_choice.dart';
 import 'package:watchto/soul_night/prism_widgets.dart';
 
 import 'recorder.dart';
@@ -23,6 +24,9 @@ class Driver {
       if ((widget is PrismAction &&
               widget.label == target &&
               (!selected || widget.selected == true)) ||
+          (widget is LivingChoice &&
+              widget.label == target &&
+              (!selected || widget.selected)) ||
           !selected &&
               (widget is Tooltip && widget.message == target ||
                   widget is Text && widget.data == target ||
@@ -143,8 +147,9 @@ class Driver {
     }
     await action('picker.open', 'Reactions', expect: 'Cinema');
     await action('picker.category', 'Cinema', wait: 400);
-    if (locate('Cinema', selected: true) == null)
+    if (locate('Cinema', selected: true) == null || locate('Popcorn') == null) {
       throw StateError('Picker did not switch');
+    }
     await action('picker.close', 'Close', expect: 'Reactions');
   }
 

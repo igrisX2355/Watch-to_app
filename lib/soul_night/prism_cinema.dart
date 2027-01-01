@@ -148,6 +148,24 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
       PeoplePanel(room: room),
       VoicePanel(room: room, embedded: true),
     ];
+    final tabs = <(int, bool), Widget>{};
+    final queue = LivingEntry(
+      index: 3,
+      travel: 10,
+      child: PrismAction(
+        compact: true,
+        icon: Icons.queue_play_next_rounded,
+        label: 'Queue',
+        onPressed: () => showRoomQueue(context),
+      ),
+    );
+    final search = LivingControl(
+      child: IconButton(
+        tooltip: 'Search & play in this room',
+        onPressed: () => showRoomSearch(context),
+        icon: const Icon(Icons.search_rounded, size: 19),
+      ),
+    );
     return _DockVisibility(
       enabled: _resumed && !hide,
       child: PrismPane(
@@ -178,7 +196,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                     'People',
                                     'Voice',
                                   ].indexed)
-                                    LivingEntry(
+                                    tabs[(index, tab == index)] ??= LivingEntry(
                                       index: index,
                                       travel: 10,
                                       child: Padding(
@@ -202,61 +220,45 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-                            LivingEntry(
-                              index: 3,
-                              travel: 10,
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 0),
-                                child: PrismAction(
-                                  compact: true,
-                                  icon: Icons.queue_play_next_rounded,
-                                  label: 'Queue',
-                                  onPressed: () => showRoomQueue(context),
-                                ),
-                              ),
-                            ),
+                            queue,
                           ],
                         ),
                       ),
                     ),
-                    LivingControl(
-                      child: IconButton(
-                        tooltip: 'Search & play in this room',
-                        onPressed: () => showRoomSearch(context),
-                        icon: const Icon(Icons.search_rounded, size: 19),
-                      ),
-                    ),
+                    search,
                   ],
                 ),
                 Expanded(
-                  child: IndexedStack(
-                    index: tab,
-                    children: [
-                      for (var index = 0; index < 3; index++)
-                        ExcludeFocus(
-                          excluding: index != tab,
-                          child: LivingPage(
-                            active: tab == index,
-                            child: TickerMode(
-                              enabled: index == tab,
-                              child: !_visited.contains(index)
-                                  ? const SizedBox.shrink()
-                                  : index == 0
-                                  ? panels[index]
-                                  : AppUpdates(
-                                      select: (state) => tab != index || hide
-                                          ? false
-                                          : _participants(
-                                              state,
-                                              room,
-                                              index == 2,
-                                            ),
-                                      child: panels[index],
-                                    ),
+                  child: RepaintBoundary(
+                    child: IndexedStack(
+                      index: tab,
+                      children: [
+                        for (var index = 0; index < 3; index++)
+                          ExcludeFocus(
+                            excluding: index != tab,
+                            child: LivingPage(
+                              active: tab == index,
+                              child: TickerMode(
+                                enabled: index == tab,
+                                child: !_visited.contains(index)
+                                    ? const SizedBox.shrink()
+                                    : index == 0
+                                    ? panels[index]
+                                    : AppUpdates(
+                                        select: (state) => tab != index || hide
+                                            ? false
+                                            : _participants(
+                                                state,
+                                                room,
+                                                index == 2,
+                                              ),
+                                        child: panels[index],
+                                      ),
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -274,6 +276,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
     late final visibleDock = _buildDock(room, false);
     late final hiddenDock = _buildDock(room, true);
+    final headers = <bool, Widget>{};
     final stage = RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
@@ -302,7 +305,7 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
+              headers[wide] ??= Row(
                 children: [
                   const LivingControl(child: BackButton()),
                   Expanded(
