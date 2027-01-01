@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'opening_planner.dart';
+import 'diagnostics.dart';
 
 class LocalHlsServer {
   static HttpServer? _server;
@@ -40,6 +41,7 @@ class LocalHlsServer {
         response.statusCode = HttpStatus.notFound;
       }
     } catch (_) {
+      WindowsDiagnostics.record('hls.serve', {'category': 'RELAY_FAILED'});
       try {
         response.statusCode = HttpStatus.badGateway;
       } on StateError {
@@ -384,6 +386,8 @@ class _VodRelay {
       request.headers.set('Accept-Encoding', 'identity');
       if (range != null) request.headers.set('Range', range);
       final response = await request.close().timeout(_timeout);
+      WindowsDiagnostics.record('hls.upstream', {'status': response.statusCode,
+        'kind': uri.path.contains('m3u8') ? 'playlist' : 'resource'});
       if (!response.isRedirect) return (uri, response);
       final location = response.headers.value('location');
       await response.listen(null).cancel();

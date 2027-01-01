@@ -664,6 +664,14 @@ pub(super) fn run(
         for message in bus.iter() {
             match message.view() {
                 MessageView::Error(error) => {
+                    {
+                        let detail = error.error();
+                        let mut snapshot = status.lock().unwrap();
+                        snapshot.error_domain = Some(detail.domain().as_str().to_string());
+                        snapshot.error_code = Some(unsafe { (*detail.as_ptr()).code });
+                        snapshot.error_element = message.src().and_then(|src| src.downcast_ref::<Element>())
+                            .and_then(|element| element.factory()).map(|factory| factory.name().to_string());
+                    }
                     return Err(
                         if error.error().matches(gst::ResourceError::NotAuthorized) {
                             "DENIED"

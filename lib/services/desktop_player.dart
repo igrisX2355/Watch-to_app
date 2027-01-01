@@ -10,6 +10,7 @@ import '../models/models.dart';
 import 'stream_resolver.dart';
 import 'hls_server_io.dart';
 import 'media_range_proxy.dart';
+import 'diagnostics.dart';
 
 typedef DesktopControl = ({
   bool playing,
@@ -115,11 +116,14 @@ class GstPlayer extends DesktopPlayer {
     int? start,
   ) async {
     clock.start();
+    WindowsDiagnostics.record('playback.resolve', {'phase': 'start', 'mode': mode});
     final data = await resolver.desktopSource(video, quality);
     resolveMs = clock.elapsedMilliseconds;
+    WindowsDiagnostics.record('playback.resolve', {'phase': 'complete', 'durationUs': resolveMs * 1000});
     if (closed) return;
     qualities = (data['qualities'] as List?)?.cast<String>() ?? const [];
     final master = data['hlsMaster'] as String?;
+    WindowsDiagnostics.record('playback.open', {'mode': mode, 'kind': master == null ? 'progressive' : 'hls'});
     final url = data['streamUrl'] as String?;
     var audio = data['audioUrl'] as String?;
     for (final link in [url, ?audio]) {
@@ -205,6 +209,7 @@ class GstPlayer extends DesktopPlayer {
     ]);
     if (values == null) throw StreamFailure.runtime;
     final event = jsonDecode(values.first as String) as Map<String, dynamic>;
+    WindowsDiagnostics.record('playback.status', event.cast<String, Object?>());
     if (event['error'] != null && _proxy?.failure != null) {
       event['error'] = const [401, 403].contains(_proxy!.failure)
           ? 'DENIED'

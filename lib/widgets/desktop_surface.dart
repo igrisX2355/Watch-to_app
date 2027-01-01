@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../models/models.dart';
 import '../services/desktop_player.dart';
+import '../services/diagnostics.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
 import '../state/room_updates.dart';
@@ -164,6 +165,7 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
       _ => failure?.name ?? (error is TimeoutException ? 'TIMEOUT' : 'RUNTIME'),
     };
     state.desktopPhase('Error: $category');
+    WindowsDiagnostics.record('playback.failure', {'category': category});
     final message =
         failure?.message ??
         (error is TimeoutException

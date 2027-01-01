@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'diagnostics.dart';
 
 class MediaRangeProxy {
   MediaRangeProxy._(this._server, this._tracks, this._log) {
@@ -145,6 +146,7 @@ class MediaRangeProxy {
         offset += block.length;
       }
     } on _UpstreamFailure catch (error) {
+      WindowsDiagnostics.record('range.upstream', {'status': error.status});
       if (!_closed && !cancelled) {
         _log('proxy failure=${error.status} offset=$offset');
         if (error.status != 416) failure ??= error.status;

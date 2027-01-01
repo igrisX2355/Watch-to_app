@@ -1,5 +1,6 @@
+param([ValidateSet('Release','Profile')][string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
-$out = (Resolve-Path 'build/windows/x64/runner/Release').Path
+$out = (Resolve-Path "build/windows/x64/runner/$Configuration").Path
 $gst = "$out/gst"
 New-Item -Type Directory -Force "$gst/bin", "$gst/lib/gstreamer-1.0" | Out-Null
 foreach ($file in Get-Content "$PSScriptRoot/windows_gst_runtime.txt") {
@@ -17,6 +18,8 @@ Copy-Item "$env:CARGO_TARGET_DIR/release/watchto_media.dll" $out
 Copy-Item runtime "$out/runtime" -Recurse
 Copy-Item windows/extractor/build/install/watchto-extractor/lib "$out/extractor" -Recurse
 Copy-Item docs/WINDOWS_NATIVE_OPTIMIZATION.md $out
+Copy-Item docs/WINDOWS_DIAGNOSTICS.md $out
+Copy-Item tool/capture_windows_trace.ps1 $out
 $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
 $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
 Copy-Item "$($crt.FullName)/*.dll" $out

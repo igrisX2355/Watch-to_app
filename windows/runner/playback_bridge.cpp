@@ -5,6 +5,8 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -50,6 +52,8 @@ struct PlaybackBridge::Surface {
   std::mutex mutex;
   std::atomic<bool> closing{false};
   void* session = nullptr;
+  std::atomic<int64_t> present_gap_us{0}, present_max_gap_us{0}, copy_max_us{0};
+  std::chrono::steady_clock::time_point previous_present{};
   using Retained = std::shared_ptr<Surface>;
   using Present = bool (*)(uintptr_t, void*, UINT, UINT, UINT);
   void* (*open)(const char*, uint64_t, int64_t, uintptr_t, Present, void (*)(uintptr_t)) = nullptr;
@@ -123,6 +127,7 @@ struct PlaybackBridge::Surface {
       std::lock_guard<std::mutex> writer(surface->producer);
       std::unique_lock<std::mutex> lock(surface->mutex);
       if (surface->closing.load()) return true;
+      const auto copy_started = std::chrono::steady_clock::now();
       // Never copy into the published or compositor-owned slot. GPU work and
       // RGBA copies must not hold the lock used by Flutter's raster thread or
       // by detach on the platform thread. Three reusable slots bound memory.
@@ -163,6 +168,15 @@ struct PlaybackBridge::Surface {
       }
       lock.lock();
       if (surface->closing.load()) return true;
+      const auto now = std::chrono::steady_clock::now();
+      const auto copy_us = std::chrono::duration_cast<std::chrono::microseconds>(now - copy_started).count();
+      if (copy_us > surface->copy_max_us.load()) surface->copy_max_us.store(copy_us);
+      if (surface->previous_present.time_since_epoch().count() != 0) {
+        const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - surface->previous_present).count();
+        surface->present_gap_us.store(gap);
+        if (gap > surface->present_max_gap_us.load()) surface->present_max_gap_us.store(gap);
+      }
+      surface->previous_present = now;
       if (surface->latest == next) ++surface->skipped;
       surface->latest = next;
     }
@@ -266,6 +280,36 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
   const auto plugin = engine->GetRegistrarForPlugin("WatchtoPlayback");
   channel_.SetMethodCallHandler([this, plugin](const auto& call, auto result) {
     const auto* args = call.arguments();
+    if (call.method_name() == "diagnosticSample") {
+      static ULARGE_INTEGER previous_cpu{}, previous_wall{};
+      FILETIME created{}, exited{}, kernel{}, user{}, wall{};
+      flutter::EncodableMap sample;
+      if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        GetSystemTimeAsFileTime(&wall);
+        ULARGE_INTEGER k{}, u{}, current_wall{};
+        k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
+        u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
+        current_wall.LowPart = wall.dwLowDateTime; current_wall.HighPart = wall.dwHighDateTime;
+        const auto total = k.QuadPart + u.QuadPart;
+        SYSTEM_INFO system{}; GetSystemInfo(&system);
+        if (previous_wall.QuadPart && current_wall.QuadPart > previous_wall.QuadPart) {
+          const double cpu = 100.0 * static_cast<double>(total - previous_cpu.QuadPart) /
+              static_cast<double>(current_wall.QuadPart - previous_wall.QuadPart) /
+              static_cast<double>(system.dwNumberOfProcessors ? system.dwNumberOfProcessors : 1);
+          sample[Value("cpuPercent")] = Value(cpu);
+        }
+        previous_cpu.QuadPart = total; previous_wall = current_wall;
+      }
+      int64_t copy_max = 0, gap_max = 0;
+      for (const auto& entry : surfaces_) {
+        copy_max = (std::max)(copy_max, entry.second->copy_max_us.load());
+        gap_max = (std::max)(gap_max, entry.second->present_max_gap_us.load());
+      }
+      sample[Value("copyMaxUs")] = Value(copy_max);
+      sample[Value("presentMaxGapUs")] = Value(gap_max);
+      result->Success(Value(sample));
+      return;
+    }
     if (call.method_name() == "gstWarm") {
       std::thread([] {
         void (*warm)() = nullptr;

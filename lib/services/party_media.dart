@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'framework_client.dart';
+import 'diagnostics.dart';
+import 'windows_media_worker.dart';
 
 class PartyMedia {
   PartyMedia(this.api,this.changed,{this.nativeCommand, bool? androidCapture})
@@ -63,6 +66,15 @@ class PartyMedia {
     }finally{malloc.free(text);}
   }
   Map<String,dynamic> devices()=>!_androidCapture && (Platform.isWindows || nativeCommand!=null)?_call('devices'):{};
+  Future<Map<String, dynamic>> discoverDevices() async {
+    if (nativeCommand != null || !Platform.isWindows) return devices();
+    return Isolate.run(() => windowsMediaCommand('devices'));
+  }
+  Future<Map<String, dynamic>> diagnosticCommand(String action, [Map<String, Object?> fields = const {}]) async {
+    if (nativeCommand != null) return _call(action, fields.cast<String, dynamic>());
+    if (!Platform.isWindows) return {};
+    return Isolate.run(() => windowsMediaCommand(action, fields));
+  }
   void selectDevice({required bool microphone, required String? name}) {
     if (_androidCapture || (!Platform.isWindows && nativeCommand == null)) return;
     if (microphone) {
@@ -111,6 +123,12 @@ class PartyMedia {
       final id=room;
       if(id==null)return;
       final state=_call('status');
+      if (!_androidCapture) {
+        WindowsDiagnostics.record('voice.poll', state.cast<String, Object?>());
+        if (state['input'] case final Map inputState) {
+          WindowsDiagnostics.record('voice.input', inputState.cast<String, Object?>());
+        }
+      }
       final previous=(connected,status,rtt~/10,_speaking);
       final oldLevels=levels;
       if(_wanted){
@@ -132,6 +150,14 @@ class PartyMedia {
             (false, true) => 'Reconnecting speaker…',
             _ => _managedVoice ? 'MoQ voice' : 'QUIC voice',
           };
+          if (mic && state['input'] is Map) {
+            final inputState = state['input'] as Map;
+            if (inputState['phase'] == 'failed') {
+              status = inputState['category'] == 'ACCESS_DENIED'
+                  ? 'Microphone access denied. Check Windows microphone privacy settings.'
+                  : 'Microphone failed at ${inputState['stage'] ?? 'open'}. Retrying device…';
+            }
+          }
           _ticks=0;
           rtt=state['rtt'];
           levels=(state['levels'] as Map).map((key,value)=>MapEntry(key as String,(value as num).toDouble()));

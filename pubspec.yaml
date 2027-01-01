@@ -59,6 +59,8 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  assets:
+    - assets/diagnostic-av.mp4
   shaders:
     - shaders/liquid_edge.frag
 

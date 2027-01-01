@@ -10,6 +10,7 @@ import 'services/yt_service.dart';
 import 'screens/welcome_screen.dart';
 import 'screens/app_shell.dart';
 import 'soul_night/appearance.dart';
+import 'widgets/windows_diagnostics.dart';
 
 class WatchtoApp extends StatefulWidget {
   const WatchtoApp({super.key, this.youtube});
@@ -79,7 +80,9 @@ class _WatchtoAppState extends State<WatchtoApp> {
         darkTheme: _night ? AppTheme.soulNight() : AppTheme.dark(),
         themeMode: _prism ? ThemeMode.light : _night || _nightscape ? ThemeMode.dark : _theme,
         builder: (context, child) =>
-            AppearanceScope(appearance: _state.appearance, child: child!),
+            AppearanceScope(appearance: _state.appearance,
+              child: WindowsDiagnosticsOverlay(media: _state.media,
+                canTestPlayback: () => _state.activeRoom == null, child: child!)),
         home: _loaded
             ? const _ShellVisibility()
             : const Scaffold(

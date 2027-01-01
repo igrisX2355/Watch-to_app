@@ -82,6 +82,7 @@ pub(super) async fn run(media: Arc<Media>, mut config: Value) -> anyhow::Result<
         if config["transport"] == "moq" { config["publisher"] = json!(media.voice_publisher.load(Ordering::Acquire)); }
         if let Some(ticket) = media.voice_ticket.lock().unwrap().clone() { config["ticket"] = ticket.into(); }
         let result = session(media.clone(), config.clone()).await;
+        if result.is_err() { media.relay_failures.fetch_add(1, Ordering::Relaxed); }
         if config["transport"] != "moq" { return result; }
         if media.connected.swap(false, Ordering::AcqRel) { failures = 0; }
         media.voice_tokens.lock().unwrap().take();
@@ -109,6 +110,7 @@ async fn session(media: Arc<Media>, config: Value) -> anyhow::Result<()> {
         tokio::select! {
             packet=client.recv()=>{
                 let packet=packet?;
+                media.received_frames.fetch_add(1, Ordering::Relaxed);
                 if packet.sender_id==user || packet.room_id!=room || !media.speaker.load(Ordering::Acquire){continue;}
                 if !peers.contains_key(&packet.sender_id) && peers.len()>=16{continue;}
                 let peer=peers.entry(packet.sender_id).or_insert_with(||Peer{codec:OpusCodec::new().unwrap(),queue:JitterBuffer::new(4),last:Instant::now(),started:false});
@@ -125,6 +127,7 @@ async fn session(media: Arc<Media>, config: Value) -> anyhow::Result<()> {
                     if let Some(pcm)=media.capture.lock().unwrap().pop_front(){
                         levels.insert(user.to_string(),frame_level(&pcm));
                         client.send(codec.encode(&pcm)?)?;
+                        media.sent_frames.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 peers.retain(|_,peer|peer.last.elapsed()<Duration::from_millis(500));

@@ -39,6 +39,7 @@ void main() {
   late List<MethodCall> native;
   Future<Object?> Function(MethodCall)? handler;
   bool rejectCommand = false;
+  Map<String, Object?> endpointState = {};
 
   void setup({bool android = true}) {
     api = VoiceApi();
@@ -46,6 +47,7 @@ void main() {
     native = [];
     handler = null;
     rejectCommand = false;
+    endpointState = {};
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(PartyMedia.channel, (call) async {
       native.add(call);
@@ -59,6 +61,7 @@ void main() {
             'connected': true,
             'rtt': 12,
             'levels': {'local': .1, 'peer': .1},
+            ...endpointState,
           },
         'renewVoice' => {'renewed': true},
         _ => {'ok': !rejectCommand},
@@ -91,6 +94,23 @@ void main() {
     expect(api.muted, isFalse);
     expect(commands.where((entry) => entry.$1 == 'voice')
         .map((entry) => entry.$2['publisher']), [false, true]);
+  });
+
+  testWidgets('Windows input failure remains distinct from relay and preserves listening', (tester) async {
+    setup(android: false);
+    await media.joinVoice();
+    await media.toggleMic();
+    endpointState = {'inputMissing': true,
+      'input': {'phase': 'failed', 'category': 'ACCESS_DENIED', 'stage': 'build'}};
+    await tester.pump(const Duration(milliseconds: 201));
+    expect(media.connected, isTrue);
+    expect(media.speaker, isTrue);
+    expect(media.mic, isTrue);
+    expect(media.status, contains('Microphone access denied'));
+    expect(commands.where((c) => c.$1 == 'stopVoice'), isEmpty);
+    endpointState = {'inputMissing': false, 'input': {'phase': 'running'}};
+    await tester.pump(const Duration(milliseconds: 201));
+    expect(media.status, 'MoQ voice');
   });
 
   testWidgets('late permission cannot reopen microphone after leaving', (tester) async {

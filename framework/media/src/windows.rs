@@ -2,35 +2,59 @@ use super::*;
 use super::audio_rate::RateConverter;
 use super::voice_transport::FRAME_SAMPLES;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{FromSample, SampleFormat, SizedSample};
 use std::{thread, time::{Duration, Instant}};
 
 
-pub(super) fn audio(media: Arc<Media>, mut config: Value) {
-    thread::spawn(move || {
-        let mut playback = Endpoint::default();
-        let mut capture = Endpoint::default();
-        while !media.retired.load(Ordering::Acquire) && !media.voice_denied.load(Ordering::Acquire) {
-            {
-                let selected = media.endpoints.lock().unwrap();
-                if config["input"].as_str() != selected.0.as_deref() {
-                    capture = Endpoint::default();
-                    config["input"] = json!(selected.0);
-                    media.capture.lock().unwrap().clear();
+pub(super) fn audio(media: Arc<Media>, _config: Value) {
+    // An output device opening slowly must never prevent microphone capture.
+    for input in [true, false] {
+        let media = media.clone();
+        thread::spawn(move || {
+            let mut endpoint = Endpoint::default();
+            let mut previous: Option<String> = None;
+            while !media.retired.load(Ordering::Acquire) && !media.voice_denied.load(Ordering::Acquire) {
+                let selected = {
+                    let endpoints = media.endpoints.lock().unwrap();
+                    if input { endpoints.0.clone() } else { endpoints.1.clone() }
+                };
+                if selected != previous {
+                    endpoint = Endpoint::default();
+                    previous = selected.clone();
+                    if input { media.capture.lock().unwrap().clear(); }
+                    else { media.output.lock().unwrap().clear(); }
                 }
-                if config["output"].as_str() != selected.1.as_deref() {
-                    playback = Endpoint::default();
-                    config["output"] = json!(selected.1);
-                    media.output.lock().unwrap().clear();
-                }
+                let enabled = if input { &media.mic } else { &media.speaker };
+                let missing = if input { &media.input_missing } else { &media.output_missing };
+                let health = if input { &media.input_health } else { &media.output_health };
+                endpoint.update(enabled.load(Ordering::Acquire), missing, health,
+                    |failure| open_audio(&media, selected.as_deref(), input, failure));
+                thread::sleep(Duration::from_millis(50));
             }
-            playback.update(media.speaker.load(Ordering::Acquire), &media.output_missing,
-                |failure| open_audio(&media, &config, false, failure));
-            capture.update(media.mic.load(Ordering::Acquire), &media.input_missing,
-                |failure| open_audio(&media, &config, true, failure));
-            thread::sleep(Duration::from_millis(50));
-        }
-    });
+            if input { media.input_health.state("off"); }
+            else { media.output_health.state("off"); }
+        });
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn failure_is_observable_retries_are_bounded_and_disable_clears_missing() {
+        let mut endpoint = Endpoint::default();
+        let missing = AtomicBool::new(false);
+        let health = super::super::endpoint_health::Health::default();
+        endpoint.update(true, &missing, &health,
+            |_| Err(stage("build", "HRESULT 0x80070005").into()));
+        assert!(missing.load(Ordering::Acquire));
+        assert_eq!(health.snapshot()["category"], "ACCESS_DENIED");
+        assert_eq!(health.snapshot()["stage"], "build");
+        endpoint.update(true, &missing, &health, |_| panic!("retry loop must back off"));
+        endpoint.update(false, &missing, &health, |_| panic!("disabled input must not open"));
+        assert!(!missing.load(Ordering::Acquire));
+        assert_eq!(health.snapshot()["phase"], "off");
+    }
 }
 
 pub(super) fn devices() -> Value {
@@ -58,12 +82,13 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    fn update(&mut self, enabled: bool, missing: &AtomicBool,
+    fn update(&mut self, enabled: bool, missing: &AtomicBool, health: &super::endpoint_health::Health,
         open: impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<cpal::Stream>) {
         if !enabled {
             self.stream = None;
             self.retry = None;
             missing.store(false, Ordering::Release);
+            health.state("off");
             return;
         }
         if self.failed.swap(false, Ordering::AcqRel) {
@@ -73,23 +98,40 @@ impl Endpoint {
             return;
         }
         self.failed = Arc::new(AtomicBool::new(false));
-        self.stream = open(self.failed.clone()).ok();
+        health.state("opening");
+        self.stream = match open(self.failed.clone()) {
+            Ok(stream) => { health.state("running"); Some(stream) }
+            Err(error) => {
+                let stage = error.downcast_ref::<EndpointError>().map_or("open", |e| e.stage);
+                health.error(stage, &format!("{error:?}"));
+                None
+            }
+        };
         missing.store(self.stream.is_none(), Ordering::Release);
         self.retry = Some(Instant::now() + Duration::from_secs(1));
     }
 }
 
-fn open_audio(media: &Arc<Media>, config: &Value, input: bool, failed: Arc<AtomicBool>) -> anyhow::Result<cpal::Stream> {
+#[derive(Debug)]
+struct EndpointError { stage: &'static str, detail: String }
+impl std::fmt::Display for EndpointError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", self.stage, self.detail) }
+}
+impl std::error::Error for EndpointError {}
+fn stage(stage: &'static str, error: impl std::fmt::Display) -> EndpointError { EndpointError { stage, detail: error.to_string() } }
+
+fn open_audio(media: &Arc<Media>, name: Option<&str>, input: bool, failed: Arc<AtomicBool>) -> anyhow::Result<cpal::Stream> {
     let host = cpal::default_host();
-    let name = config[if input { "input" } else { "output" }].as_str();
     let device = match (input, name) {
         (true, None) => host.default_input_device(),
         (false, None) => host.default_output_device(),
-        (true, Some(_)) => host.input_devices()?.find(|device| device.name().ok().as_deref() == name),
-        (false, Some(_)) => host.output_devices()?.find(|device| device.name().ok().as_deref() == name),
-    }.ok_or_else(|| anyhow::anyhow!("audio endpoint unavailable"))?;
-    let format = if input { device.default_input_config()? } else { device.default_output_config()? };
+        (true, Some(_)) => host.input_devices().map_err(|e| stage("enumerate", e))?.find(|device| device.name().ok().as_deref() == name),
+        (false, Some(_)) => host.output_devices().map_err(|e| stage("enumerate", e))?.find(|device| device.name().ok().as_deref() == name),
+    }.ok_or_else(|| stage("select", "audio endpoint unavailable"))?;
+    let format = if input { device.default_input_config().map_err(|e| stage("format", e))? } else { device.default_output_config().map_err(|e| stage("format", e))? };
     let settings = format.config();
+    let health = if input { &media.input_health } else { &media.output_health };
+    health.configured(settings.sample_rate.0, settings.channels, &format.sample_format().to_string(), name.is_none());
     anyhow::ensure!(settings.channels > 0 && (8000..=384000).contains(&settings.sample_rate.0));
     let stream = match format.sample_format() {
         SampleFormat::F32 => build_stream::<f32>,
@@ -97,9 +139,14 @@ fn open_audio(media: &Arc<Media>, config: &Value, input: bool, failed: Arc<Atomi
         SampleFormat::I16 => build_stream::<i16>,
         SampleFormat::U16 => build_stream::<u16>,
         SampleFormat::I32 => build_stream::<i32>,
+        SampleFormat::U32 => build_stream::<u32>,
+        SampleFormat::I64 => build_stream::<i64>,
+        SampleFormat::U64 => build_stream::<u64>,
+        SampleFormat::I8 => build_stream::<i8>,
+        SampleFormat::U8 => build_stream::<u8>,
         _ => anyhow::bail!("unsupported device sample format"),
-    }(&device, &settings, media.clone(), input, failed)?;
-    stream.play()?;
+    }(&device, &settings, media.clone(), input, failed).map_err(|e| stage("build", e))?;
+    stream.play().map_err(|e| stage("start", e))?;
     Ok(stream)
 }
 
@@ -108,11 +155,19 @@ fn build_stream<SampleType>(device: &cpal::Device, settings: &cpal::StreamConfig
 where SampleType: SizedSample + FromSample<f32>, f32: FromSample<SampleType> {
     let channels = usize::from(settings.channels);
     let rate = settings.sample_rate.0;
-    let on_error = move |_| failed.store(true, Ordering::Release);
+    let errors = media.clone();
+    let on_error = move |error: cpal::StreamError| {
+        let health = if input { &errors.input_health } else { &errors.output_health };
+        health.error("callback", &error.to_string());
+        failed.store(true, Ordering::Release);
+    };
     if input {
         let mut converter = RateConverter::new(rate, 48000);
         let mut frame = Vec::with_capacity(FRAME_SAMPLES);
         device.build_input_stream(settings, move |data: &[SampleType], _| {
+            media.input_health.callbacks.fetch_add(1, Ordering::Relaxed);
+            let peak = data.iter().map(|sample| sample.to_sample::<f32>().abs()).fold(0.0_f32, f32::max);
+            media.input_health.level.store((peak.clamp(0., 1.) * 1000000.) as u32, Ordering::Relaxed);
             if !media.mic.load(Ordering::Acquire) {
                 frame.clear();
                 return;
@@ -131,6 +186,7 @@ where SampleType: SizedSample + FromSample<f32>, f32: FromSample<SampleType> {
         let mut converter = RateConverter::new(48000, rate);
         let mut pending = VecDeque::with_capacity(rate as usize / 50 + 1);
         device.build_output_stream(settings, move |data: &mut [SampleType], _| {
+            media.output_health.callbacks.fetch_add(1, Ordering::Relaxed);
             data.fill(SampleType::EQUILIBRIUM);
             if !media.speaker.load(Ordering::Acquire) {
                 pending.clear();

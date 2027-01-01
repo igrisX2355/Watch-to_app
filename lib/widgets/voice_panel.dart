@@ -24,6 +24,23 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
   double _volume = 0.8;
   Listenable? _meters;
   late bool _resumed;
+  List<String> _inputs = const [], _outputs = const [];
+  bool _deviceLoading = false, _devicesRequested = false;
+
+  Future<void> _refreshDevices() async {
+    if (_deviceLoading) return;
+    _deviceLoading = true;
+    try {
+      final devices = await AppScope.of(context).media.discoverDevices();
+      if (!mounted) return;
+      setState(() {
+        _inputs = (devices['inputs'] as List? ?? const []).whereType<String>().toSet().toList();
+        _outputs = (devices['outputs'] as List? ?? const []).whereType<String>().toSet().toList();
+      });
+    } catch (_) {
+      // Keep cached devices and System default available during hotplug.
+    } finally { _deviceLoading = false; }
+  }
 
   @override
   void initState() {
@@ -50,6 +67,10 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_devicesRequested && isWindowsDesktop) {
+      _devicesRequested = true;
+      _refreshDevices();
+    }
     final meters =
         context.appearance?.living == true &&
             TickerMode.valuesOf(context).enabled &&
@@ -77,16 +98,14 @@ class _VoicePanelState extends State<VoicePanel> with WidgetsBindingObserver {
     return LivingControl(
       card: true,
       child: PopupMenuButton<String>(
+        onOpened: _refreshDevices,
         initialValue: selected ?? '',
         onSelected: (value) => media.selectDevice(
           microphone: mic,
           name: value.isEmpty ? null : value,
         ),
         itemBuilder: (_) {
-          final names =
-              (media.devices()[mic ? 'inputs' : 'outputs'] as List? ?? const [])
-                  .whereType<String>()
-                  .toSet();
+          final names = mic ? _inputs : _outputs;
           return [
             livingRoomMenuItem(
               context,

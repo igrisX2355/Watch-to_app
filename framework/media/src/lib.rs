@@ -3,6 +3,8 @@ pub mod audio;
 mod audio_rate;
 mod managed;
 mod renewal;
+#[cfg(any(windows, test))]
+mod endpoint_health;
 pub mod screen;
 pub mod voice_transport;
 
@@ -29,9 +31,19 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 });
 static MEDIA: Mutex<Option<Arc<Media>>> = Mutex::new(None);
 static SCREEN: Mutex<Option<Arc<Media>>> = Mutex::new(None);
+#[cfg(windows)]
+static MIC_PROBE: Mutex<Option<Arc<Media>>> = Mutex::new(None);
 
 #[derive(Default)]
 struct Media {
+    #[cfg(any(windows, test))]
+    input_health: endpoint_health::Health,
+    #[cfg(any(windows, test))]
+    output_health: endpoint_health::Health,
+    capture_frames: AtomicU32,
+    sent_frames: AtomicU32,
+    received_frames: AtomicU32,
+    relay_failures: AtomicU32,
     #[cfg(windows)]
     endpoints: Mutex<(Option<String>, Option<String>)>,
     session: i64,
@@ -103,6 +115,7 @@ impl Media {
         if !self.mic.load(Ordering::Acquire) || pcm.len() != 960 {
             return;
         }
+        self.capture_frames.fetch_add(1, Ordering::Relaxed);
         let mut input = self.capture.lock().unwrap();
         if input.len() >= 3 {
             input.pop_front();
@@ -155,9 +168,33 @@ fn control(mut config: Value) -> anyhow::Result<Value> {
         }
         #[cfg(windows)]
         "devices" => return Ok(windows::devices()),
+        #[cfg(windows)]
+        "probeInput" => {
+            anyhow::ensure!(!media.mic.load(Ordering::Acquire), "microphone already enabled in voice");
+            if let Some(probe) = MIC_PROBE.lock().unwrap().take() { probe.stop_voice(); }
+            let probe = Arc::new(Media::default());
+            *probe.endpoints.lock().unwrap() = (config["input"].as_str().map(str::to_owned), None);
+            probe.mic.store(true, Ordering::Release);
+            windows::audio(probe.clone(), json!({}));
+            *MIC_PROBE.lock().unwrap() = Some(probe.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                probe.stop_voice();
+            });
+        }
+        #[cfg(windows)]
+        "stopProbe" => {
+            if let Some(probe) = MIC_PROBE.lock().unwrap().take() { probe.stop_voice(); }
+        }
         "voice" => {
+            #[cfg(windows)]
+            if let Some(probe) = MIC_PROBE.lock().unwrap().take() { probe.stop_voice(); }
             media.stop_voice();
             let media = Arc::new(Media::default());
+            #[cfg(windows)]
+            { *media.endpoints.lock().unwrap() = (
+                config["input"].as_str().map(str::to_owned),
+                config["output"].as_str().map(str::to_owned)); }
             *MEDIA.lock().unwrap() = Some(media.clone());
             *media.voice_ticket.lock().unwrap() = config["ticket"].as_str().map(str::to_owned);
             media.voice_publisher.store(config["publisher"] == true, Ordering::Release);
@@ -257,12 +294,23 @@ fn control(mut config: Value) -> anyhow::Result<Value> {
             let ready = screen.as_ref().is_some_and(|session| session.screen_ready.load(Ordering::Acquire));
             let ended = screen.as_ref().is_some_and(|session| session.video.lock().unwrap().as_ref().is_some_and(JoinHandle::is_finished));
             let size = screen.as_ref().and_then(|session| *session.dimensions.lock().unwrap());
-            return Ok(
-                json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"voicePublisher":media.voice_publisher.load(Ordering::Acquire),
+            let mut state = json!({"connected":media.connected.load(Ordering::Acquire),"voiceDenied":media.voice_denied.load(Ordering::Acquire),"voicePublisher":media.voice_publisher.load(Ordering::Acquire),
                     "inputMissing":media.input_missing.load(Ordering::Acquire),
                     "outputMissing":media.output_missing.load(Ordering::Acquire),
-                    "screen":ready,"screenDenied":screen.as_ref().is_some_and(|s|s.screen_denied.load(Ordering::Acquire)),"screenEnded":ended,"size":size,"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed)}),
-            )
+                    "screen":ready,"screenDenied":screen.as_ref().is_some_and(|s|s.screen_denied.load(Ordering::Acquire)),"screenEnded":ended,"size":size,"levels":*media.levels.lock().unwrap(),"rtt":media.rtt.load(Ordering::Relaxed),
+                    "captureFrames":media.capture_frames.load(Ordering::Relaxed),
+                    "sentFrames":media.sent_frames.load(Ordering::Relaxed),
+                    "receivedFrames":media.received_frames.load(Ordering::Relaxed),
+                    "relayFailures":media.relay_failures.load(Ordering::Relaxed)});
+            #[cfg(windows)]
+            {
+                state["input"] = media.input_health.snapshot();
+                state["output"] = media.output_health.snapshot();
+                if let Some(probe) = MIC_PROBE.lock().unwrap().as_ref() {
+                    state["probe"] = probe.input_health.snapshot();
+                }
+            }
+            return Ok(state);
         }
         _ => anyhow::bail!("unknown action"),
     }
