@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
+import 'living_choice.dart';
 import 'living_stage.dart';
 import 'living_motion.dart';
 import 'prism_lobby.dart';
@@ -83,7 +84,7 @@ class PrismSettings extends StatelessWidget {
               (UiExperience.prismGlass, 'Prism'),
               (UiExperience.nightscape, 'Nightscape'),
             ])
-              PrismAction(
+              LivingChoice(
                 label: experience == controller.experience
                     ? '$label / selected'
                     : label,
@@ -184,7 +185,7 @@ class PrismSettings extends StatelessWidget {
               LivingEntry(
                 index: index,
                 travel: 8,
-                child: PrismAction(
+                child: LivingChoice(
                   label: tier == LivingTier.reduced
                       ? 'Still'
                       : tier?.label ?? 'Automatic',

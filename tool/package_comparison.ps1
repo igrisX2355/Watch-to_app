@@ -26,13 +26,14 @@ foreach ($file in 'watchto.exe','watchto_media.dll','flutter_windows.dll','data/
 Set-Content "$out/BUILD.txt" "Soul Watch Native $env:GITHUB_SHA"
 $reply = '{"request":1,"method":"check"}' | & "$out/runtime/bin/java.exe" -cp "$out/extractor/*" app.watchto.watchto.ExtractorKt
 if ($LASTEXITCODE -or !(($reply -join '') -match '"ok":true')) { throw 'Extractor failed' }
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $env:PATH = "$gst/bin;$out;$env:SystemRoot\System32;$env:SystemRoot"
 $env:GST_PLUGIN_SYSTEM_PATH_1_0 = "$gst/lib/gstreamer-1.0"
 $env:GIO_EXTRA_MODULES = "$gst/lib/gio/modules"
 $env:GST_REGISTRY_FORK = 'no'
 $env:GST_REGISTRY = "$env:RUNNER_TEMP/comparison-registry.bin"
 Copy-Item "$env:GST_ROOT/bin/gst-inspect-1.0.exe" "$gst/bin"
-foreach ($plugin in 'playbin3','uridecodebin3','queue2','appsink','hlsdemux2','dashdemux2','souphttpsrc','autoaudiosink','vp9dec','avdec_h264','avdec_aac','videoconvert','qtdemux','matroskademux','tsdemux','dav1ddec','opusdec','audioconvert','audioresample','volume') {
+foreach ($plugin in 'd3d11screencapturesrc','d3d11convert','h264parse','playbin3','uridecodebin3','queue2','appsink','hlsdemux2','dashdemux2','souphttpsrc','autoaudiosink','vp9dec','avdec_h264','avdec_aac','videoconvert','qtdemux','matroskademux','tsdemux','dav1ddec','opusdec','audioconvert','audioresample','volume') {
   & "$gst/bin/gst-inspect-1.0.exe" $plugin | Out-Null
   if ($LASTEXITCODE) { throw "Bundled plugin unavailable: $plugin" }
 }
@@ -42,8 +43,10 @@ function Test-Exports($path, $symbols) {
   foreach ($symbol in $symbols) { [void][Runtime.InteropServices.NativeLibrary]::GetExport($handle, $symbol) }
   [Runtime.InteropServices.NativeLibrary]::Free($handle)
 }
-Test-Exports "$gst/bin/watchto_comparison.dll" @('comparison_warm','comparison_open','comparison_control','comparison_status','comparison_close')
+Test-Exports "$gst/bin/watchto_comparison.dll" @('comparison_warm','comparison_open','comparison_control','comparison_status','comparison_close','comparison_capture_open','comparison_capture_status','comparison_capture_close')
 Test-Exports "$out/watchto_media.dll" @('watchto_command','watchto_free','watchto_frame')
+& $python "$PSScriptRoot/check_packaged_playback.py" $out
+if ($LASTEXITCODE) { throw 'Portable 4K playback failed' }
 $files = Get-ChildItem $out -File -Recurse
 if ($files | Where-Object Extension -In '.pdb','.lib','.exp','.symbols','.obj') { throw 'Development files in release' }
 if ($files | Where-Object Name -In 'yt-dlp.exe','libmpv-2.dll','watchto_playback.dll','webview_flutter_windows_plugin.dll','WebView2Loader.dll') { throw 'Rollback backend in package' }

@@ -67,6 +67,25 @@ class ExtractorTest {
         assertTrue((capped["hlsMaster"] as String).contains("1440.m3u8"))
     }
 
+    @Test fun manualHlsKeepsOnlyEquivalentProfilesForAdapterSelection() {
+        val mixed = master.replace("FRAME-RATE=60,", "FRAME-RATE=60,CODECS=\"vp09.00.51.08\",") + """
+
+            #EXT-X-STREAM-INF:BANDWIDTH=33000000,RESOLUTION=3840x2160,FRAME-RATE=60,CODECS="vp09.02.51.10",AUDIO="234"
+            https://example.googlevideo.com/ten.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=25000000,RESOLUTION=3840x2160,FRAME-RATE=60,CODECS="av01.0.12M.08",AUDIO="other"
+            https://example.googlevideo.com/other-video.m3u8
+        """.trimIndent()
+        val choice = requireNotNull(WindowsHls.select(mixed, 2160))
+        assertTrue((choice["hlsMaster"] as String).contains("ten.m3u8"))
+        val alternative = (choice["alternatives"] as List<*>).single() as Map<*, *>
+        assertEquals("vp09.00.51.08", alternative["codec"])
+        val playlist = alternative["hlsMaster"] as String
+        assertTrue(playlist.contains("fast.m3u8?sig=a%2Fb"))
+        assertTrue(playlist.contains("audio.m3u8"))
+        assertEquals(1, Regex("#EXT-X-STREAM-INF:").findAll(playlist).count())
+        assertTrue((WindowsHls.select(mixed, 0)?.get("alternatives") as List<*>).isEmpty())
+    }
+
     @Test fun manualHlsNeverSubstitutesAMissingResolution() {
         assertNull(WindowsHls.select(master, 1080))
         assertNull(WindowsHls.select(master, 4320))

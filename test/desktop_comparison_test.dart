@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -62,6 +64,182 @@ class Probe extends DesktopPlayer {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('desktop acquisition timeout is not a missing runtime', () async {
+    final resolver = StreamResolver(
+      stream: (id, {maxHeight}) async => throw TimeoutException('timeout'),
+    );
+    await expectLater(
+      resolver.desktopSource(video, '2160p'),
+      throwsA(StreamFailure.timeout),
+    );
+  });
+
+  test('unknown native errors cannot expose a signed URL', () {
+    expect(
+      desktopError('https://example.org/?secret'),
+      'Player initialization failed.',
+    );
+  });
+
+  testWidgets(
+    '4K sink and texture counters stay distinct across resize and detach',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      nativePlayback = true;
+      addTearDown(() => nativePlayback = false);
+      const channel = MethodChannel('watchto/player');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'gstOpen') return 17;
+        if (call.method == 'gstStatus') {
+          return [
+            jsonEncode({
+              'ready': true,
+              'playing': true,
+              'position': 1000,
+              'duration': 90000,
+              'buffered': 31500,
+              'percent': 100,
+              'width': 3840,
+              'height': 2160,
+              'decoder': 'vp9dec',
+              'fps': 59.94,
+              'first_frame_ms': 620,
+              'rendered': 54,
+              'dropped': 6,
+              'seek_ms': 0,
+              'bandwidth': 0,
+            }),
+            'GPU',
+            'driver',
+            52,
+            2,
+          ];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final state = AppState();
+      final room = Room(
+        id: 'room',
+        code: 'code',
+        name: 'Test',
+        hostId: 'host',
+        video: video,
+        playing: true,
+      );
+      state.openRoom(room, solo: true);
+      final resolver = StreamResolver(
+        stream: (id, {maxHeight}) async => {
+          'streamUrl': 'https://example.org/video',
+          'quality': '2160p',
+        },
+      );
+      Widget surface(bool active) => AppScope(
+        state: state,
+        child: TickerMode(
+          enabled: active,
+          child: DesktopSurface(
+            room: room,
+            fit: active ? BoxFit.contain : BoxFit.cover,
+            create: (mode) => GstPlayer(resolver, mode),
+          ),
+        ),
+      );
+      await tester.pumpWidget(surface(true));
+      await tester.pump();
+      expect(state.videoStats?.width, 3840);
+      expect(state.videoStats?.rendered, 54);
+      expect(state.desktopStats['Texture frames'], '52');
+      expect(state.desktopStats['Presentation skips'], '2');
+      final stats = state.desktopStats;
+      await tester.pumpWidget(surface(false));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(state.desktopStats, same(stats));
+      expect(calls.where((name) => name == 'gstOpen'), hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls.last, 'detach');
+      state.dispose();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  test('manual GPU profiles use isolated playlists without changing compatibility', () async {
+    const channel = MethodChannel('watchto/player');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late Map<String, dynamic> source;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'gstOpen') return null;
+      source = jsonDecode(call.arguments[0] as String) as Map<String, dynamic>;
+      return 8;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const primary = {
+      'codec': 'vp09.02.51.10',
+      'width': 3840,
+      'height': 2160,
+      'fps': 59.94,
+      'bitrate': 33000000,
+    };
+    final peer = {...primary, 'codec': 'vp09.00.51.08', 'bitrate': 28000000};
+    final resolver = StreamResolver(
+      stream: (id, {maxHeight}) async => {
+        'streamUrl': 'https://example.org/video',
+        'quality': '2160p',
+        'ladder': [primary],
+        'hlsMaster': '#EXTM3U\nprimary',
+        'alternatives': [
+          {...peer, 'hlsMaster': '#EXTM3U\npeer'},
+        ],
+      },
+    );
+    const control = (
+      playing: true,
+      rate: 1.0,
+      baseRate: 1.0,
+      volume: 1.0,
+      revision: 1,
+    );
+    for (final mode in ['auto', 'software']) {
+      final player = GstPlayer(resolver, mode);
+      try {
+        await player.open(video, '2160p', control, null);
+        expect(jsonEncode(source), isNot(contains('#EXTM3U')));
+        if (mode == 'software') {
+          expect(source.containsKey('alternatives'), isFalse);
+          expect(source.containsKey('ladder'), isFalse);
+          continue;
+        }
+        expect(source['ladder'], [primary]);
+        final alternate = (source['alternatives'] as List).single;
+        expect(alternate['rendition'], peer);
+        final first = Uri.parse(source['uri'] as String);
+        final second = Uri.parse(alternate['uri'] as String);
+        expect(first.host, '127.0.0.1');
+        expect(second.origin, first.origin);
+        expect(second.path, isNot(first.path));
+        for (final (uri, name) in [(first, 'primary'), (second, 'peer')]) {
+          final socket = await Socket.connect(uri.host, uri.port);
+          try {
+            socket.write(
+              'GET ${uri.path} HTTP/1.1\r\nHost: ${uri.authority}\r\nConnection: close\r\n\r\n',
+            );
+            final response = await utf8.decoder.bind(socket).join();
+            expect(response, endsWith('#EXTM3U\n$name'));
+          } finally {
+            socket.destroy();
+          }
+        }
+      } finally {
+        await player.close();
+      }
+    }
+  });
+
   test('manual quality rejects 60 fps at the wrong resolution', () async {
     final resolver = StreamResolver(
       stream: (id, {maxHeight}) async => {'quality': '1440p', 'fps': 59.94},
@@ -137,46 +315,47 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
-  testWidgets('explicit playback denial does not retry or switch decoders', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    nativePlayback = true;
-    addTearDown(() => nativePlayback = false);
-    final state = AppState();
-    final room = Room(
-      id: 'room',
-      code: 'code',
-      name: 'Test',
-      hostId: 'host',
-      video: video,
-      playing: true,
-    );
-    state.openRoom(room, solo: true);
-    final modes = <String>[];
-    final native = Probe();
-    await tester.pumpWidget(
-      AppScope(
-        state: state,
-        child: DesktopSurface(
-          room: room,
-          fit: BoxFit.contain,
-          create: (mode) {
-            modes.add(mode);
-            return native;
-          },
+  for (final reason in ['DENIED', 'TRANSPORT', 'TIMEOUT']) {
+    testWidgets('$reason does not retry or switch decoders', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      nativePlayback = true;
+      addTearDown(() => nativePlayback = false);
+      final state = AppState();
+      final room = Room(
+        id: 'room',
+        code: 'code',
+        name: 'Test',
+        hostId: 'host',
+        video: video,
+        playing: true,
+      );
+      state.openRoom(room, solo: true);
+      final modes = <String>[];
+      final native = Probe();
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: DesktopSurface(
+            room: room,
+            fit: BoxFit.contain,
+            create: (mode) {
+              modes.add(mode);
+              return native;
+            },
+          ),
         ),
-      ),
-    );
-    await tester.pump();
-    native.event.complete({'error': 'DENIED'});
-    await tester.pump();
-    expect(modes, ['auto']);
-    expect(state.playbackError, desktopError('DENIED'));
-    expect(native.closed, isTrue);
-    await tester.pumpWidget(const SizedBox());
-    state.dispose();
-  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+      );
+      await tester.pump();
+      native.event.complete({'error': reason});
+      await tester.pump();
+      expect(modes, ['auto']);
+      expect(state.playbackError, desktopError(reason));
+      expect(state.playbackHistory.last, 'Error: $reason');
+      expect(native.closed, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      state.dispose();
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
 
   testWidgets(
     'compatibility switch releases native, ignores late denial and keeps position and commands',

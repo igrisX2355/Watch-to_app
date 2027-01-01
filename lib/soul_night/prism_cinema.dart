@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../widgets/chat_panel.dart';
 import '../widgets/people_panel.dart';
 import '../widgets/room_queue_sheet.dart';
@@ -147,12 +148,164 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Widget _buildDock(Room room, bool hide) {
+    final panels = [
+      FocusScope(
+        node: _chatFocus,
+        child: ChatPanel(room: room, embedded: true, draft: widget.draft),
+      ),
+      PeoplePanel(room: room),
+      VoicePanel(room: room, embedded: true),
+    ];
+    final tabs = <(int, bool), Widget>{};
+    final queue = LivingEntry(
+      index: 3,
+      travel: 10,
+      child: PrismAction(
+        compact: true,
+        icon: Icons.queue_play_next_rounded,
+        label: 'Queue',
+        onPressed: () => showRoomQueue(context),
+      ),
+    );
+    final search = LivingControl(
+      child: IconButton(
+        tooltip: 'Search & play in this room',
+        onPressed: () => showRoomSearch(context),
+        icon: const Icon(Icons.search_rounded, size: 19),
+      ),
+    );
+    return _DockVisibility(
+      enabled: _resumed && !hide,
+      child: PrismPane(
+        cut: true,
+        frosted: true,
+        frostHeight: 56,
+        padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
+        child: ValueListenableBuilder<int>(
+          valueListenable: _tab,
+          builder: (context, tab, _) {
+            _visited.add(tab);
+            return Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: ScrollConfiguration(
+                        behavior: ScrollConfiguration.of(context).copyWith(
+                          dragDevices: {
+                            ...ScrollConfiguration.of(context).dragDevices,
+                            PointerDeviceKind.mouse,
+                          },
+                        ),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              TextFieldTapRegion(
+                                child: LivingIndicator(
+                                  index: tab,
+                                  rail: false,
+                                  child: Row(
+                                    children: [
+                                      for (final (index, label) in [
+                                        'Chat',
+                                        'People',
+                                        'Voice',
+                                      ].indexed)
+                                        tabs[(
+                                          index,
+                                          tab == index,
+                                        )] ??= LivingEntry(
+                                          index: index,
+                                          travel: 10,
+                                          child: Padding(
+                                            padding: const EdgeInsets.only(
+                                              right: 2,
+                                              bottom: 0,
+                                            ),
+                                            child: PrismAction(
+                                              compact: true,
+                                              icon: const [
+                                                Icons
+                                                    .chat_bubble_outline_rounded,
+                                                Icons.people_outline_rounded,
+                                                Icons.mic_none_rounded,
+                                              ][index],
+                                              label: label,
+                                              selected: tab == index,
+                                              onPressed: () => _select(index),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              queue,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    search,
+                  ],
+                ),
+                Expanded(
+                  child: RepaintBoundary(
+                    child: IndexedStack(
+                      index: tab,
+                      children: [
+                        for (var index = 0; index < 3; index++)
+                          ExcludeFocus(
+                            excluding: index != tab,
+                            child: LivingPage(
+                              active: tab == index,
+                              child: TickerMode(
+                                enabled: index == tab,
+                                child: !_visited.contains(index)
+                                    ? const SizedBox.shrink()
+                                    : index == 0
+                                    ? panels[index]
+                                    : AppUpdates(
+                                        select: (state) => tab != index || hide
+                                            ? false
+                                            : _participants(
+                                                state,
+                                                room,
+                                                index == 2,
+                                              ),
+                                        child: panels[index],
+                                      ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.layout);
     final room = widget.room;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-
+    late final visibleDock = _buildDock(room, false);
+    late final hiddenDock = _buildDock(room, true);
+    final headers = <bool, Widget>{};
+    final stage = RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: widget.player,
+      ),
+    );
     return LayoutBuilder(
       builder: (context, bounds) {
         final wide =
@@ -169,146 +322,13 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                     : 640);
         final hide = wide && widget.theatre;
         _syncDockFocus(hide);
-        final panels = [
-          FocusScope(
-            node: _chatFocus,
-            child: ChatPanel(room: room, embedded: true, draft: widget.draft),
-          ),
-          PeoplePanel(room: room),
-          VoicePanel(room: room, embedded: true),
-        ];
-        final dock = TickerMode(
-          enabled:
-              _resumed && !hide && ModalRoute.isCurrentOf(context) != false,
-          child: PrismPane(
-            cut: true,
-            frosted: true,
-            frostHeight: 56,
-            padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
-            child: ValueListenableBuilder<int>(
-              valueListenable: _tab,
-              builder: (context, tab, _) {
-                _visited.add(tab);
-                return Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ScrollConfiguration(
-                            behavior: ScrollConfiguration.of(context).copyWith(
-                              dragDevices: {
-                                ...ScrollConfiguration.of(context).dragDevices,
-                                PointerDeviceKind.mouse,
-                              },
-                            ),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  LivingIndicator(
-                                    index: tab,
-                                    rail: false,
-                                    child: Row(
-                                      children: [
-                                        for (final (index, label) in [
-                                          'Chat',
-                                          'People',
-                                          'Voice',
-                                        ].indexed)
-                                          LivingEntry(
-                                            index: index,
-                                            travel: 10,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                right: 2,
-                                                bottom: 0,
-                                              ),
-                                              child: TextFieldTapRegion(
-                                                child: PrismAction(
-                                                  compact: true,
-                                                  icon: const [
-                                                    Icons
-                                                        .chat_bubble_outline_rounded,
-                                                    Icons
-                                                        .people_outline_rounded,
-                                                    Icons.mic_none_rounded,
-                                                  ][index],
-                                                  label: label,
-                                                  selected: tab == index,
-                                                  onPressed: () =>
-                                                      _select(index),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  LivingEntry(
-                                    index: 3,
-                                    travel: 10,
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(bottom: 0),
-                                      child: PrismAction(
-                                        compact: true,
-                                        icon: Icons.queue_play_next_rounded,
-                                        label: 'Queue',
-                                        onPressed: () => showRoomQueue(context),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        LivingControl(
-                          child: IconButton(
-                            tooltip: 'Search & play in this room',
-                            onPressed: () => showRoomSearch(context),
-                            icon: const Icon(Icons.search_rounded, size: 19),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Expanded(
-                      child: IndexedStack(
-                        index: tab,
-                        children: [
-                          for (var index = 0; index < 3; index++)
-                            TickerMode(
-                              enabled: index == tab,
-                              child: !_visited.contains(index)
-                                  ? const SizedBox.shrink()
-                                  : ExcludeFocus(
-                                      excluding: index != tab,
-                                      child: LivingPage(
-                                        active: index == tab,
-                                        child: panels[index],
-                                      ),
-                                    ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        );
-        final stage = RepaintBoundary(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: widget.player,
-          ),
-        );
+        final dock = hide ? hiddenDock : visibleDock;
         final frame = Padding(
           padding: EdgeInsets.fromLTRB(wide ? 24 : 10, 4, wide ? 24 : 10, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
+              headers[wide] ??= Row(
                 children: [
                   const LivingControl(child: BackButton()),
                   Expanded(
@@ -416,7 +436,15 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
                                 ),
                                 child: CinemaTitle(room.video.title),
                               ),
-                            if (wide && !compact) _PrismRoomStatus(room: room),
+                            if (wide && !compact)
+                              AppUpdates(
+                                select: (_) => (
+                                  room.participants.length,
+                                  room.playing,
+                                  _currentSpeaker(room),
+                                ),
+                                child: _PrismRoomStatus(room: room),
+                              ),
                           ],
                         ),
                       ),
@@ -471,6 +499,38 @@ class _PrismCinemaState extends State<PrismCinema> with WidgetsBindingObserver {
   }
 }
 
+List<Object?> _participants(AppState state, Room room, bool voice) => [
+  state.self,
+  state.canManage,
+  state.isHost,
+  room.allowVoice,
+  room.sharing,
+  if (voice)
+    (
+      state.media.speaker,
+      state.media.voiceJoined,
+      state.media.input,
+      state.media.output,
+      state.media.route,
+      state.media.routes,
+      state.media.error,
+      state.media.connected,
+      state.media.status,
+      state.media.rtt,
+    ),
+  for (final person in room.participants)
+    (
+      person,
+      person.role,
+      person.isYou,
+      person.voiceState,
+      person.speaking,
+      person.blocked,
+      person.online,
+      person.sync,
+    ),
+];
+
 class CinemaTitle extends StatelessWidget {
   const CinemaTitle(this.title, {super.key});
   final String title;
@@ -489,15 +549,30 @@ class CinemaTitle extends StatelessWidget {
   );
 }
 
+class _DockVisibility extends StatelessWidget {
+  const _DockVisibility({required this.enabled, required this.child});
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => TickerMode(
+    enabled: enabled && ModalRoute.isCurrentOf(context) != false,
+    child: child,
+  );
+}
+
+Participant? _currentSpeaker(Room room) => room.participants
+    .where((person) => livingSpeaker(room, person))
+    .firstOrNull;
+
 class _PrismRoomStatus extends StatelessWidget {
   const _PrismRoomStatus({required this.room});
   final Room room;
 
   @override
   Widget build(BuildContext context) {
-    final speaker = room.participants
-        .where((person) => livingSpeaker(room, person))
-        .firstOrNull;
+    AppScope.of(context);
+    final speaker = _currentSpeaker(room);
     return PrismPane(
       padding: const EdgeInsets.all(16),
       child: Row(

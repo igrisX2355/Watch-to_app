@@ -36,7 +36,10 @@ Future<VideoItem?> _searchDialog(BuildContext context, bool picking) {
     pageBuilder: (c, _, _) => SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
-        child: LivingOverlay(child: _RoomSearchDialog(picking)),
+        child: AppUpdates(
+          select: (state) => (state.activeRoom, state.isHost),
+          child: LivingOverlay(child: _RoomSearchDialog(picking)),
+        ),
       ),
     ),
     transitionBuilder: (context, animation, _, child) {

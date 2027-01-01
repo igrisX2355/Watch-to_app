@@ -54,6 +54,7 @@ $cache = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Soul 
 $cachedApp = Join-Path $cache 'watchto.exe'
 $buildStamp = Join-Path $cache 'BUILD.txt'
 $expected = (Get-FileHash "$out/BUILD.txt").Hash
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 Remove-Item Env:GST_PLUGIN_PATH,Env:GST_PLUGIN_SYSTEM_PATH,Env:GST_PLUGIN_PATH_1_0,Env:GST_PLUGIN_SYSTEM_PATH_1_0 -ErrorAction SilentlyContinue
 function Confirm-Launch($phase) {
@@ -81,6 +82,8 @@ function Confirm-Launch($phase) {
 }
 if (Test-Path $cache) { throw 'Expected a clean standalone smoke-test cache' }
 Confirm-Launch 'Cold'
+& $python "$PSScriptRoot/check_packaged_playback.py" $cache
+if ($LASTEXITCODE) { throw 'Standalone 4K playback failed' }
 $reply = '{"request":1,"method":"check"}' | & "$cache/runtime/bin/java.exe" -cp "$cache/extractor/*" app.watchto.watchto.ExtractorKt
 if ($LASTEXITCODE -or !(($reply -join '') -match '"ok":true')) { throw 'Cached extractor failed' }
 $firstWrite = (Get-Item $buildStamp).LastWriteTimeUtc

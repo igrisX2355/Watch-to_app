@@ -41,6 +41,7 @@ class PartyMedia {
   String route='Auto';
   int _silence=0,_ticks=0;
   int _retries = 0;
+  bool _nativeVoiceRenewal=false, _nativeScreenRenewal=false;
   List<int>? _size;
   static int _nextSession = 0;
   int get screenSession => _videoEpoch;
@@ -114,6 +115,10 @@ class PartyMedia {
       final oldLevels=levels;
       if(_wanted){
         connected=state['connected']==true;
+          if (_managedVoice && state['voicePublisher'] is bool) {
+            _canPublish = state['voicePublisher'] == true;
+            if (!_canPublish && mic) mute();
+          }
         if (!_connecting && state['voiceDenied'] == true) {
           error = 'Voice relay rejected access. Check the relay project and signing key.';
           stopVoice();
@@ -139,7 +144,7 @@ class PartyMedia {
               if(epoch==_voiceEpoch && failure is ApiException && [401,403,404].contains(failure.status))mute();
             }));
           }
-        }else if(!_connecting && ++_ticks>=45){
+        }else if(!_connecting && !_nativeVoiceRenewal && ++_ticks>=45){
           unawaited(_retryVoice());
         }else if(!_connecting){status='Connecting voice…';}
       }
@@ -232,9 +237,10 @@ class PartyMedia {
       _managedVoice=relay['transport']=='moq';
       _canPublish=relay['publisher']==true;
       if(_managedVoice && !_canPublish && mic)mute();
-      final result = _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'room':id,'user':api.userId,'input':input,'output':output});
+      final result = _call('voice',{...relay,if(!_managedVoice)...{'host':origin.host,'token':api.token},'api_url':api.baseUrl,'api_token':api.token,'room':id,'user':api.userId,'input':input,'output':output});
       if (result['ok'] == false) throw StateError('Voice engine rejected session');
-      if(_managedVoice)_scheduleVoiceRenewal(id,epoch);
+      _nativeVoiceRenewal=result['nativeRenewal']==true;
+      if(_managedVoice && !_nativeVoiceRenewal)_scheduleVoiceRenewal(id,epoch);
       if(_androidCapture)await channel.invokeMethod('speaker');
       if(epoch!=_voiceEpoch)return;
       _controls();_poll();
@@ -341,8 +347,10 @@ class PartyMedia {
       final credentials=await api.screen(id);
       if(epoch!=_videoEpoch || room!=id)return;
       if(credentials['publisher']!=publish){await stopVideo(signal:false);return;}
-      if(_call('screen',{...credentials,'session':epoch})['ok']!=true)throw StateError('Screen initialization failed');
-      if(credentials['transport']=='moq')_scheduleScreenRenewal(id,epoch,publish);
+      final started=_call('screen',{...credentials,'session':epoch,'api_url':api.baseUrl,'api_token':api.token,'room':id});
+      if(started['ok']!=true)throw StateError('Screen initialization failed');
+      _nativeScreenRenewal=started['nativeRenewal']==true;
+      if(credentials['transport']=='moq' && !_nativeScreenRenewal)_scheduleScreenRenewal(id,epoch,publish);
       if(publish && _androidCapture){
         final allowed=await channel.invokeMethod<bool>('share',epoch);
         if(epoch!=_videoEpoch)return;
@@ -380,6 +388,13 @@ class PartyMedia {
     _screenHealth=Timer.periodic(const Duration(seconds:1),(_){
       if(epoch!=_videoEpoch)return;
       final status=_call('status');
+      if(_nativeScreenRenewal){
+        if(status['screenDenied']==true){unawaited(stopVideo(signal:false,failure:'Screen access ended.'));return;}
+        final reconnecting=status['screen']!=true;
+        final message=reconnecting?'Reconnecting screen…':null;
+        if(screenError!=message){screenError=message;changed();}
+        return;
+      }
       if(status['screen']!=true || status['screenEnded']==true ||
           (viewing && !screenPaused && ++_silentSeconds>=8)){
         unawaited(_screenFailure('Screen connection lost.'));
@@ -417,7 +432,7 @@ class PartyMedia {
     });
     _updates=update.catchError((_){});
     try{await update;}catch(_){
-      if(epoch==_videoEpoch)await _screenFailure('Could not update sharing. Capture stopped.');
+      if(epoch==_videoEpoch && !_nativeScreenRenewal)await _screenFailure('Could not update sharing. Capture stopped.');
     }
   }
 

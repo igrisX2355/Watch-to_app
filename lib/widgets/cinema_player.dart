@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../theme/tokens.dart';
 import '../utils/utils.dart';
 import 'player_settings_sheet.dart';
@@ -69,7 +70,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final state = AppScope.of(context);
+    final state = widget.fullscreen
+        ? AppScope.of(context)
+        : RoomUpdates.watch(context, RoomPart.controls);
     final accessible = MediaQuery.accessibleNavigationOf(context);
     final changed = accessible != _accessible;
     _accessible = accessible;
@@ -103,7 +106,9 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = widget.fullscreen
+        ? AppScope.of(context)
+        : RoomUpdates.watch(context, RoomPart.controls);
     final room = widget.room;
     final full = widget.fullscreen;
     final liveMic = state.self?.voiceState == VoiceState.live;
@@ -116,6 +121,16 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
     final canSeek = state.isHost && duration > 0 && !room.video.isLive;
     final failed = state.playbackError != null;
     final revision = state.sourceRevision;
+    void activate() {
+      if (state.youtubeHandoffId != null) {
+        unawaited(openYouTubeVideo(context, state));
+      } else if (failed) {
+        state.retryPlayback(room);
+      } else {
+        setState(() => _visible = !_visible || !room.playing);
+      }
+    }
+
     final accent = context.soulNight
         ? WatchtoPalette.night
         : WatchtoPalette.dark;
@@ -127,15 +142,7 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
         onPointerCancel: (_) => _schedule(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (state.youtubeHandoffId != null) {
-              unawaited(openYouTubeVideo(context, state));
-            } else if (failed) {
-              state.retryPlayback(room);
-            } else {
-              setState(() => _visible = !_visible || !room.playing);
-            }
-          },
+          onTap: activate,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -432,6 +439,34 @@ class _CinemaPlayerState extends State<CinemaPlayer> {
                   ),
                 ),
               ),
+              if (isWindowsDesktop && failed)
+                Center(
+                  child: FractionallySizedBox(
+                    widthFactor: .9,
+                    heightFactor: .45,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: SizedBox(
+                        width: 350,
+                        child: Semantics(
+                          liveRegion: true,
+                          child: TextButton(
+                            onPressed: activate,
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                            ),
+                            child: Text(
+                              state.youtubeHandoffId == null
+                                  ? '${state.playbackError}\nTap to retry'
+                                  : '${state.playbackError}\nOpen in YouTube · Browser playback won’t sync with the room.',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (state.showAuto && state.activeRoom == room)
                 SafeArea(
                   child: Padding(

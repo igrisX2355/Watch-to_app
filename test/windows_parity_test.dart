@@ -222,6 +222,8 @@ void main() {
         ),
       );
       expect(calls, isEmpty);
+      expect(find.textContaining('Open in YouTube'), findsOneWidget);
+      expect(find.textContaining('Tap to retry'), findsNothing);
       await tester.tap(find.byType(CinemaPlayer));
       await tester.pump();
       expect(calls.single.method, 'openYouTube');
@@ -240,7 +242,10 @@ void main() {
       expect(state.youtubeHandoffId, isNull);
       expect(state.playbackError, isNull);
       state.reportPlayback(room, error: 'timeout');
-      state.retryPlayback(room);
+      await tester.pump();
+      expect(find.textContaining('timeout'), findsOneWidget);
+      await tester.tap(find.textContaining('Tap to retry'));
+      await tester.pump();
       expect(state.playbackError, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

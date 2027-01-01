@@ -15,6 +15,33 @@ class _Landscape {
     ),
   );
   final _filter = Paint()..filterQuality = FilterQuality.low;
+  final _glowSource = Float32List.fromList([1, 1, 127, 127]);
+  final _glowTransform = Float32List.fromList([1, 0, -63, -63]);
+  final _glowTint = Int32List(1);
+
+  void _light(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    Color color, {
+    required double aspect,
+  }) {
+    if (radius <= 0 || color.a == 0) return;
+    _glowTint[0] = color.toARGB32();
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(radius / 63, radius * aspect / 63);
+    canvas.drawRawAtlas(
+      _SkyTextures.atlas,
+      _glowTransform,
+      _glowSource,
+      _glowTint,
+      BlendMode.modulate,
+      null,
+      _filter,
+    );
+    canvas.restore();
+  }
 
   static ui.Image bakeRidges() {
     final recorder = ui.PictureRecorder();
@@ -127,9 +154,8 @@ class _Landscape {
         region.shift(scene.camera * depth),
         _filter,
       );
-      _glow(
+      _light(
         canvas,
-        paint,
         Offset(width * .61, height * (.453 + .021 * layer)),
         width * .73,
         const Color(0x254d5a93),
@@ -137,9 +163,8 @@ class _Landscape {
       );
     }
     if (fire != null) {
-      _glow(
+      _light(
         canvas,
-        paint,
         Offset(fire.head.dx, height * .421),
         scene.unit * .53,
         Color(_tint(0xff582f, .27 * heat)),
@@ -152,26 +177,23 @@ class _Landscape {
     canvas.drawRect(const Rect.fromLTWH(0, 0, 1, 1), lake);
     canvas.restore();
     final moonlight = .5 + .5 * math.sin(scene.time * .58);
-    _glow(
+    _light(
       canvas,
-      paint,
       Offset(width * .65, height * .682),
       width * .48,
       const Color(0xc10d2d3f),
       aspect: .78 * height / width,
     );
-    _glow(
+    _light(
       canvas,
-      paint,
       Offset(scene.moon.dx, height * .609),
       width * .13,
       Color(_tint(0x829cdf, .16 + .05 * moonlight)),
       aspect: 1.5 * height / width,
     );
     if (fire != null) {
-      _glow(
+      _light(
         canvas,
-        paint,
         Offset(fire.head.dx, waterline + height * .087),
         width * .18,
         Color(_tint(0xff4516, .42 * heat)),
@@ -184,9 +206,8 @@ class _Landscape {
     facets.draw(canvas);
     for (var index = 0; index < 3; index++) {
       final phase = scene.time * .12 + index * 3.5;
-      _glow(
+      _light(
         canvas,
-        paint,
         Offset(
           width * (.22 + index * .29 + .13 * math.sin(phase)),
           waterline + height * (.008 * math.cos(phase) - .012),

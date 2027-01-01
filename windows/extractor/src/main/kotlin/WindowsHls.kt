@@ -32,6 +32,9 @@ internal object WindowsHls {
         val url: String, val audio: String?, val codecs: String?
     ) {
         val edge = minOf(width, height)
+
+        fun rendition() = mapOf("bitrate" to bandwidth, "width" to width, "height" to height,
+            "fps" to fps, "codec" to codecs.orEmpty())
     }
 
     fun select(text: String, maxHeight: Int): Map<String, Any>? {
@@ -75,8 +78,25 @@ internal object WindowsHls {
                 else -> it == best
             }
         }.sortedBy { it.bandwidth } else listOf(best)
+        val alternatives = if (auto || best.codecs == null || best.fps <= 0) emptyList() else variants
+            .filter { it.width == best.width && it.height == best.height && it.fps == best.fps &&
+                it.codecs != null && it.codecs.substringBefore(',') != best.codecs.substringBefore(',') &&
+                it.audio == best.audio }
+            .sortedByDescending { it.bandwidth }
+            .distinctBy { it.codecs?.substringBefore(',') }
+            .take(4)
+        return mapOf(
+            "streamUrl" to best.url, "hlsMaster" to master(ladder), "hlsAudio" to best.audio.orEmpty(), "fps" to best.fps,
+            "bitrate" to best.bandwidth,
+            "ladder" to ladder.map { it.rendition() },
+            "alternatives" to alternatives.map { it.rendition() + ("hlsMaster" to master(listOf(it))) },
+            "quality" to "${best.edge}p", "qualities" to listOf("Auto") + heights.map { "${it}p" }
+        )
+    }
+
+    private fun master(ladder: List<Variant>): String {
         val audioGroups = ladder.mapNotNull { it.audio }.distinct()
-        val master = buildString {
+        return buildString {
             appendLine("#EXTM3U")
             audioGroups.forEachIndexed { index, uri ->
                 appendLine("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio$index\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"$uri\"")
@@ -90,13 +110,6 @@ internal object WindowsHls {
                 appendLine(variant.url)
             }
         }
-        return mapOf(
-            "streamUrl" to best.url, "hlsMaster" to master, "hlsAudio" to best.audio.orEmpty(), "fps" to best.fps,
-            "bitrate" to best.bandwidth,
-            "ladder" to ladder.map { mapOf("bitrate" to it.bandwidth, "width" to it.width, "height" to it.height,
-                "fps" to it.fps, "codec" to it.codecs.orEmpty()) },
-            "quality" to "${best.edge}p", "qualities" to listOf("Auto") + heights.map { "${it}p" }
-        )
     }
 
     private fun playlist(url: String): String {

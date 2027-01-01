@@ -157,7 +157,12 @@ class StreamResolver {
   Future<Map<String, dynamic>> desktopSource(VideoItem video, String quality) async {
     if (!video.fromYouTube) return {'streamUrl': video.streamUrl};
     final height = video.isLive ? null : int.tryParse(quality.split('p').first);
-    final source = await _desktopRequest(video.id, maxHeight: height);
+    final Map<String, dynamic> source;
+    try {
+      source = await _desktopRequest(video.id, maxHeight: height);
+    } on TimeoutException {
+      throw StreamFailure.timeout;
+    }
     if (height != null && source['quality'] != quality && source['isLive'] != true) {
       throw StreamFailure.qualityUnavailable;
     }

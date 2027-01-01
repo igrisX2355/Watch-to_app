@@ -8,9 +8,9 @@ import '../theme/text_styles.dart';
 import '../theme/tokens.dart';
 import 'glass_surface.dart';
 import '../soul_night/appearance.dart';
+import '../soul_night/living_choice.dart';
 import '../soul_night/living_motion.dart';
 import '../soul_night/living_stage.dart';
-import '../soul_night/prism_widgets.dart';
 import '../soul_night/prism_social_activity.dart';
 import '../soul_night/v2_tokens.dart';
 
@@ -186,8 +186,18 @@ Future<bool> showReactions(
   ChatMessage? replyTo,
   bool floating = false,
 }) async {
-  final room = AppScope.of(context).activeRoom;
+  final room = AppScope.read(context).activeRoom;
   if (room == null) return false;
+  ChatMessage? currentTarget() {
+    if (target == null) return null;
+    final id = target.id.startsWith('pending-')
+        ? target.id.substring(8)
+        : target.id;
+    return room.messages
+        .where((message) => message.id == target.id || message.id == id)
+        .firstOrNull;
+  }
+
   final choice = await showModalBottomSheet<String>(
     context: context,
     useSafeArea: true,
@@ -197,24 +207,54 @@ Future<bool> showReactions(
         ? Colors.transparent
         : context.palette.obsidian,
     sheetAnimationStyle: context.sheetMotion,
-    builder: (context) => context.appearance?.living == true
-        ? PrismRoomSheet(
-            title: target == null
-                ? (floating ? 'Screen reactions' : 'Sticker studio')
-                : 'React to ${target.authorName}',
-            child: _ReactionPicker(target: target, floating: floating, prism: true),
-          )
-        : _ReactionPicker(target: target, floating: floating),
+    builder: (context) {
+      final prism = context.appearance?.living == true;
+      final picker = target == null
+          ? _ReactionPicker(target: null, floating: floating, prism: prism)
+          : AppUpdates(
+              select: (state) {
+                final viewer = state.self?.id ?? 'you';
+                final message = currentTarget();
+                return <Object?>[
+                  message,
+                  viewer,
+                  if (message != null)
+                    for (final entry in message.reactions.entries)
+                      if (entry.value.contains(viewer)) entry.key,
+                ];
+              },
+              child: Builder(
+                builder: (context) {
+                  AppScope.of(context);
+                  return _ReactionPicker(
+                    target: currentTarget() ?? target,
+                    prism: prism,
+                  );
+                },
+              ),
+            );
+      return prism
+          ? PrismRoomSheet(
+              scrollableChild: true,
+              title: target == null
+                  ? (floating ? 'Screen reactions' : 'Sticker studio')
+                  : 'React to ${target.authorName}',
+              child: picker,
+            )
+          : picker;
+    },
   );
   if (choice == null || !context.mounted) return false;
-  final state = AppScope.of(context);
+  final state = AppScope.read(context);
   if (state.activeRoom != room) return false;
   if (floating) {
     await state.floatEmoji(choice);
   } else if (target == null) {
     state.sendMessage(choice, replyTo: replyTo);
   } else {
-    state.toggleReaction(target, choice);
+    final message = currentTarget();
+    if (message == null) return false;
+    state.toggleReaction(message, choice);
   }
   return true;
 }
@@ -242,7 +282,7 @@ Widget? reactionStickerFor(String text, {double size = 88}) {
 }
 
 class _ReactionPicker extends StatefulWidget {
-  const _ReactionPicker({this.target, required this.floating, this.prism = false});
+  const _ReactionPicker({this.target, this.floating = false, this.prism = false});
   final bool floating;
   final ChatMessage? target;
   final bool prism;
@@ -252,18 +292,20 @@ class _ReactionPicker extends StatefulWidget {
 }
 
 class _ReactionPickerState extends State<_ReactionPicker>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const packs = reactionPacks;
   static final _names = packs.keys.toList(growable: false);
   static final _badges = {
     for (final name in _names)
-      name: _Badge.values.where((badge) => badge.pack == name).toList(growable: false),
+      name: _Badge.values
+          .where((badge) => badge.pack == name)
+          .toList(growable: false),
   };
   static final _symbols = <String, List<String>>{};
   final _selection = ValueNotifier('Stickers');
+  SnapshotController? _badgeCache;
   String get selected => _selection.value;
-  double _direction = 1;
-  AnimationController? _glide;
+  _PackGlide? _glide, _entrance;
   bool _active = false;
 
   @override
@@ -274,25 +316,28 @@ class _ReactionPickerState extends State<_ReactionPicker>
         LivingStage.of(context)?.running == true &&
         TickerMode.valuesOf(context).enabled;
     if (active && _glide == null) {
-      _glide = AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 320),
-      )..forward();
+      _glide = _PackGlide(this);
+      _entrance = _PackGlide(this, tabs: true);
     }
-    if (_active && !active) _glide?.value = 1;
+    if (_active && !active) {
+      _glide?.animation.value = 1;
+      _entrance?.animation.value = 1;
+    }
     _active = active;
   }
 
   void _select(String name) {
     if (selected == name) return;
-    _direction = _names.indexOf(name) < _names.indexOf(selected) ? -1 : 1;
+    final reverse = _names.indexOf(name) < _names.indexOf(selected);
     _selection.value = name;
-    if (_active) _glide?.forward(from: 0);
+    if (_active) _glide!.restart(reverse);
   }
 
   @override
   void dispose() {
-    _glide?.dispose();
+    _glide?.animation.dispose();
+    _entrance?.animation.dispose();
+    _badgeCache?.dispose();
     _selection.dispose();
     super.dispose();
   }
@@ -307,9 +352,10 @@ class _ReactionPickerState extends State<_ReactionPicker>
         child: Row(
           children: [
             for (final (index, name) in packs.keys.indexed)
-              LivingEntry(
+              _PackCell(
+                glide: _active ? _entrance : null,
                 index: index,
-                travel: 7,
+                tab: true,
                 child: _PrismPackTab(
                   name: name,
                   selection: _selection,
@@ -326,40 +372,92 @@ class _ReactionPickerState extends State<_ReactionPicker>
 
   Widget _content(BuildContext context, {Widget? tabs}) {
     final palette = context.palette;
+    final pack = selected;
     final badges = _badges[selected]!;
     final reacted = widget.target?.reactions;
-    final viewer = AppScope.of(context).self?.id ?? 'you';
-    var cellIndex = 0;
+    final viewer = reacted == null
+        ? null
+        : AppScope.read(context).self?.id ?? 'you';
     Widget cell(
       String symbol,
       Widget content, {
+      required int index,
       Color? tint,
       bool compact = false,
     }) {
       final chosen = reacted?[symbol]?.contains(viewer) == true;
-      final button = MergeSemantics(
+      void choose() {
+        if (mounted &&
+            selected == pack &&
+            context.mounted &&
+            ModalRoute.isCurrentOf(context) == true) {
+          Navigator.pop(context, symbol);
+        }
+      }
+
+      final fill = chosen ? palette.accentSoft : tint ?? palette.glassThin;
+      final insets = compact
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 4, vertical: 10);
+      final radius = BorderRadius.circular(compact ? 16 : 20);
+      final border = BorderSide(
+        color: chosen ? palette.accentBase : palette.borderHairline,
+        width: chosen ? 2 : 1,
+      );
+      if (widget.prism) {
+        return _PackCell(
+          key: ValueKey((compact, index)),
+          glide: _active ? _glide : null,
+          index: index,
+          child: LivingControl(
+            selected: chosen,
+            onActivate: choose,
+            child: Semantics(
+              button: true,
+              selected: widget.target == null ? null : chosen,
+              child: GestureDetector(
+                key: ValueKey(symbol),
+                behavior: HitTestBehavior.opaque,
+                onTap: choose,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 50,
+                    minHeight: 50,
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: radius,
+                      border: Border.fromBorderSide(border),
+                      color: fill,
+                    ),
+                    child: Padding(
+                      padding: insets,
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: content,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      return MergeSemantics(
         child: Semantics(
           selected: widget.target == null ? null : chosen,
           child: TextButton(
-            onPressed: () {
-              if (!widget.prism || ModalRoute.of(context)?.isCurrent == true) {
-                Navigator.pop(context, symbol);
-              }
-            },
+            onPressed: choose,
             style:
                 TextButton.styleFrom(
                   minimumSize: const Size.square(50),
                   foregroundColor: palette.textPrimary,
                   animationDuration: context.motion(WtMotion.feedback),
-                  backgroundColor: chosen
-                      ? palette.accentSoft
-                      : tint ?? palette.glassThin,
-                  padding: compact
-                      ? EdgeInsets.zero
-                      : const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(compact ? 16 : 20),
-                  ),
+                  backgroundColor: fill,
+                  padding: insets,
+                  shape: RoundedRectangleBorder(borderRadius: radius),
                 ).copyWith(
                   side: WidgetStateProperty.resolveWith((states) {
                     if (states.contains(WidgetState.focused)) {
@@ -368,216 +466,298 @@ class _ReactionPickerState extends State<_ReactionPicker>
                         width: WtSize.focus,
                       );
                     }
-                    return BorderSide(
-                      color: chosen
-                          ? palette.accentBase
-                          : palette.borderHairline,
-                      width: chosen ? 2 : 1,
-                    );
+                    return border;
                   }),
                 ),
             child: content,
           ),
         ),
       );
-      if (!widget.prism) return button;
-      return _PackCell(
-        key: ValueKey((selected, symbol)),
-        animation: _active ? _glide : null,
-        index: cellIndex++,
-        direction: _direction,
-        child: LivingControl(selected: chosen, child: button),
-      );
     }
 
     final emoji = _symbols.putIfAbsent(selected, () {
       final custom = badges.map((badge) => badge.emoji).toSet();
-      return packs[selected]!.split(' ').where((symbol) => !custom.contains(symbol)).toList(growable: false);
+      return packs[selected]!
+          .split(' ')
+          .where((symbol) => !custom.contains(symbol))
+          .toList(growable: false);
     });
+    final stickers = selected == 'Stickers';
+    final header = Column(
+      children: [
+        if (!widget.prism)
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    widget.target == null
+                        ? (widget.floating ? 'Screen reactions' : 'Sticker studio')
+                        : 'React to ${widget.target!.authorName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.type.h2,
+                  ),
+                ),
+              ),
+              const CloseButton(),
+            ],
+          ),
+        tabs ??
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final name in packs.keys)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(name),
+                        selected: selected == name,
+                        showCheckmark: false,
+                        selectedColor: widget.prism
+                            ? context.glassAccent
+                            : context.palette.accentSoft,
+                        padding: widget.prism
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 14,
+                              )
+                            : null,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(Radii.lg),
+                        ),
+                        labelStyle: context.type.label.copyWith(
+                          color: widget.prism
+                              ? selected == name
+                                    ? context.glassOnAccent
+                                    : context.glassInk
+                              : selected == name
+                              ? palette.accentStrong
+                              : palette.textSecondary,
+                        ),
+                        side: BorderSide(
+                          color: selected == name
+                              ? context.palette.accentBase
+                              : context.palette.borderHairline,
+                        ),
+                        onSelected: (_) {
+                          if (widget.prism) {
+                            _selection.value = name;
+                          } else {
+                            setState(() => _selection.value = name);
+                          }
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        const SizedBox(height: Spacing.s4),
+        if (badges.isNotEmpty) ...[
+          GlassSurface(
+            gradient: palette.panel,
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                for (final (index, badge) in badges.indexed)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: cell(
+                        badge.emoji,
+                        index: index,
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_active)
+                              SnapshotWidget(
+                                autoresize: true,
+                                key: ValueKey((
+                                  badge,
+                                  MediaQuery.devicePixelRatioOf(context),
+                                )),
+                                controller: _badgeCache ??= SnapshotController()
+                                  ..allowSnapshotting = true,
+                                child: _BadgeArt(badge, 50),
+                              )
+                            else
+                              _BadgeArt(badge, 50),
+                            Text(
+                              badge.label,
+                              textAlign: TextAlign.center,
+                              style: context.type.caption,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: Spacing.s3),
+        ],
+      ],
+    );
+    Widget item(int index, double width) {
+      if (!stickers) {
+        final symbol = emoji[index];
+        return cell(
+          symbol,
+          Text(symbol, style: const TextStyle(fontSize: 26)),
+          index: badges.length + index,
+          compact: true,
+        );
+      }
+      final reaction = _Reaction.values[index];
+      return SizedBox(
+        width: width,
+        child: cell(
+          reaction.emoji,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RepaintBoundary(
+                child: _Sticker(reaction, size: (width - 12).clamp(48, 76)),
+              ),
+              Text(
+                reaction.label,
+                semanticsLabel: widget.target == null
+                    ? 'Send ${reaction.label} reaction'
+                    : '${reaction.label} reaction',
+                style: context.type.label,
+              ),
+            ],
+          ),
+          index: index,
+          tint: Color(reaction.deep).withValues(alpha: .12),
+        ),
+      );
+    }
+
     return SafeArea(
       top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        child: Column(
-          children: [
-            if (!widget.prism)
-              Row(
-                children: [
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: Text(
-                        widget.target == null
-                            ? (widget.floating ? 'Screen reactions' : 'Sticker studio')
-                            : 'React to ${widget.target!.authorName}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.type.h2,
-                      ),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final available = (bounds.maxWidth - 32).clamp(0.0, double.infinity);
+          final scaler = MediaQuery.textScalerOf(context);
+          final gap = stickers ? Spacing.s3 : 5.0;
+          final count = stickers ? _Reaction.values.length : emoji.length;
+          final columns = stickers
+              ? (available < 148
+                    ? 1
+                    : scaler.scale(14) > 19 || available < 280
+                    ? 2
+                    : 3)
+              : ((available + gap) /
+                        (scaler.scale(26).clamp(50, double.infinity) + gap))
+                    .floor()
+                    .clamp(1, count);
+          final width = (available - (columns - 1) * gap) / columns;
+          return CustomScrollView(
+            primary: false,
+            shrinkWrap: true,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(24),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverToBoxAdapter(child: header),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                sliver: SliverList.builder(
+                  itemCount: (count / columns).ceil(),
+                  itemBuilder: (context, row) => Padding(
+                    padding: EdgeInsets.only(
+                      top: row == 0
+                          ? 0
+                          : stickers
+                          ? gap
+                          : 6,
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: gap,
+                      runSpacing: 6,
+                      children: [
+                        for (
+                          var index = row * columns;
+                          index < count && index < (row + 1) * columns;
+                          index++
+                        )
+                          item(index, width),
+                      ],
                     ),
                   ),
-                  const CloseButton(),
-                ],
-              ),
-            tabs ??
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final name in packs.keys)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(name),
-                            selected: selected == name,
-                            showCheckmark: false,
-                            selectedColor: widget.prism
-                                ? context.glassAccent
-                                : context.palette.accentSoft,
-                            padding: widget.prism
-                                ? const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 14,
-                                  )
-                                : null,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(Radii.lg),
-                            ),
-                            labelStyle: context.type.label.copyWith(
-                              color: widget.prism
-                                  ? selected == name
-                                        ? context.glassOnAccent
-                                        : context.glassInk
-                                  : selected == name
-                                  ? palette.accentStrong
-                                  : palette.textSecondary,
-                            ),
-                            side: BorderSide(
-                              color: selected == name
-                                  ? context.palette.accentBase
-                                  : context.palette.borderHairline,
-                            ),
-                            onSelected: (_) {
-                              if (widget.prism) {
-                                _selection.value = name;
-                              } else {
-                                setState(() => _selection.value = name);
-                              }
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-            const SizedBox(height: Spacing.s4),
-            if (badges.isNotEmpty) ...[
-              GlassSurface(
-                gradient: palette.panel,
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  children: [
-                    for (final badge in badges)
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: cell(
-                            badge.emoji,
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _BadgeArt(badge, 50),
-                                Text(
-                                  badge.label,
-                                  textAlign: TextAlign.center,
-                                  style: context.type.caption,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
                 ),
               ),
-              const SizedBox(height: Spacing.s3),
             ],
-            if (selected != 'Stickers')
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 5,
-                runSpacing: 6,
-                children: [
-                  for (final symbol in emoji)
-                    cell(
-                      symbol,
-                      Text(symbol, style: const TextStyle(fontSize: 26)),
-                      compact: true,
-                    ),
-                ],
-              )
-            else
-              LayoutBuilder(
-                builder: (context, bounds) {
-                  final columns =
-                      MediaQuery.textScalerOf(context).scale(14) > 19 ||
-                          bounds.maxWidth < 280
-                      ? 2
-                      : 3;
-                  final width =
-                      (bounds.maxWidth - (columns - 1) * Spacing.s3) / columns;
-                  return Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: Spacing.s3,
-                    runSpacing: Spacing.s3,
-                    children: [
-                      for (final reaction in _Reaction.values)
-                        SizedBox(
-                          width: width,
-                          child: cell(
-                            reaction.emoji,
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                RepaintBoundary(
-                                  child: _Sticker(
-                                    reaction,
-                                    size: (width - 12).clamp(48, 76),
-                                  ),
-                                ),
-                                Text(
-                                  reaction.label,
-                                  semanticsLabel: widget.target == null
-                                      ? 'Send ${reaction.label} reaction'
-                                      : '${reaction.label} reaction',
-                                  style: context.type.label,
-                                ),
-                              ],
-                            ),
-                            tint: Color(reaction.deep).withValues(alpha: .12),
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-          ],
-        ),
+          );
+        },
       ),
     );
+  }
+}
+
+class _PackGlide {
+  _PackGlide(TickerProvider vsync, {this.tabs = false})
+    : animation = AnimationController(
+        vsync: vsync,
+        duration: Duration(milliseconds: tabs ? 470 : 320),
+      )..forward();
+
+  final bool tabs;
+  final AnimationController animation;
+  final _matrices = List.generate(7, (_) => Matrix4.identity());
+  final _samples = List.filled(7, -1.0);
+  late final _curves = List.generate(
+    7,
+    (index) =>
+        Interval(index * (tabs ? .065 : .05), 1, curve: Curves.easeOutBack),
+  );
+  double _direction = 1;
+
+  void restart(bool reverse) {
+    _direction = reverse ? -1 : 1;
+    _samples.fillRange(0, _samples.length, -1);
+    animation.forward(from: 0);
+  }
+
+  Matrix4 sample(int index) {
+    final slot = index % 7;
+    final value = animation.value;
+    final matrix = _matrices[slot];
+    if (_samples[slot] == value) return matrix;
+    _samples[slot] = value;
+    final phase = 1 - _curves[slot].transform(value);
+    matrix.setIdentity();
+    if (phase == 0) return matrix;
+    matrix.setEntry(3, 2, -.001);
+    if (tabs) {
+      return matrix
+        ..translateByDouble(0, phase * 7, 0, 1)
+        ..rotateX(phase * .095);
+    }
+    return matrix
+      ..translateByDouble(phase * _direction * 14, phase * 5, 0, 1)
+      ..rotateY(phase * _direction * .42)
+      ..scaleByDouble(1 - phase * .14, 1 - phase * .14, 1, 1);
   }
 }
 
 class _PackCell extends SingleChildRenderObjectWidget {
   const _PackCell({
     super.key,
-    required this.animation,
+    required this.glide,
     required this.index,
-    required this.direction,
+    this.tab = false,
     required super.child,
   });
-  final Animation<double>? animation;
+  final _PackGlide? glide;
   final int index;
-  final double direction;
+  final bool tab;
 
   @override
   _CellTransform createRenderObject(BuildContext context) =>
@@ -595,44 +775,35 @@ class _CellTransform extends RenderTransform {
         alignment: Alignment.center,
         transformHitTests: false,
       );
-  Animation<double>? _animation;
-  late Interval _interval;
-  late double _direction;
-  final _matrix = Matrix4.identity();
+  _PackGlide? _glide;
+  int _index = -1;
 
   void configure(_PackCell cell) {
-    if (attached) _animation?.removeListener(_update);
-    _animation = cell.animation;
-    _interval = Interval((cell.index % 7) * .05, 1, curve: Curves.easeOutBack);
-    _direction = cell.direction;
-    if (attached) _animation?.addListener(_update);
-    _update();
+    transformHitTests = cell.tab;
+    if (_glide == cell.glide && _index == cell.index) return;
+    if (attached) _glide?.animation.removeListener(_update);
+    _glide = cell.glide;
+    _index = cell.index;
+    if (attached) {
+      _glide?.animation.addListener(_update);
+      _update();
+    }
   }
 
   void _update() {
-    final phase = 1 - _interval.transform(_animation?.value ?? 1);
-    if (phase == 0) {
-      transform = _matrix..setIdentity();
-      return;
-    }
-    transform = _matrix
-      ..setIdentity()
-      ..setEntry(3, 2, -.001)
-      ..translateByDouble(phase * _direction * 14, phase * 5, 0, 1)
-      ..rotateY(phase * _direction * .42)
-      ..scaleByDouble(1 - phase * .14, 1 - phase * .14, 1, 1);
+    transform = _glide?.sample(_index) ?? Matrix4.identity();
   }
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _animation?.addListener(_update);
+    _glide?.animation.addListener(_update);
     _update();
   }
 
   @override
   void detach() {
-    _animation?.removeListener(_update);
+    _glide?.animation.removeListener(_update);
     super.detach();
   }
 }
@@ -675,35 +846,10 @@ class _PrismPackTabState extends State<_PrismPackTab> {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(right: 6, bottom: 6),
-    child: Stack(
-      children: [
-        PrismAction(
-          label: widget.name,
-          selected: _selected,
-          onPressed: () => widget.select(widget.name),
-        ),
-        Positioned(
-          bottom: 3,
-          left: 0,
-          right: 0,
-          child: IgnorePointer(
-            child: Center(
-              child: AnimatedContainer(
-                curve: Curves.easeOutCubic,
-                duration: LivingStage.of(context)?.running == true
-                    ? PrismTokens.transition
-                    : Duration.zero,
-                width: _selected ? 24 : 0,
-                height: 2,
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.onPrimary,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    child: LivingChoice(
+      label: widget.name,
+      selected: _selected,
+      onPressed: () => widget.select(widget.name),
     ),
   );
 }

@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../services/desktop_player.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 
 class DesktopSurface extends StatefulWidget {
   const DesktopSurface({
@@ -34,6 +35,9 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
   bool recovered = false;
   final frameWait = Stopwatch();
   int acquired = 0;
+  int decoded = 0;
+  int nextStatsMs = 0;
+  bool painting = true;
   final opening = Stopwatch();
   final low = Stopwatch();
   Room get room => widget.room;
@@ -56,7 +60,8 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    state = AppScope.of(context);
+    state = RoomUpdates.watch(context, RoomPart.surface);
+    painting = TickerMode.valuesOf(context).enabled;
     _sync();
   }
 
@@ -91,6 +96,8 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
     final engine = widget.create?.call(mode) ?? GstPlayer(resolver, mode);
     player = engine;
     acquired = 0;
+    decoded = 0;
+    nextStatsMs = 0;
     frameWait
       ..stop()
       ..reset();
@@ -135,15 +142,28 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
     };
     if (!recovered &&
         state.acceleration == 'auto' &&
-        const {'DECODER', 'RENDERER', 'TIMEOUT'}.contains(reason)) {
+        const {'DECODER', 'RENDERER'}.contains(reason)) {
       recovered = true;
       state.desktopPhase('Compatibility recovery: $reason');
       _start(state.resolver!, 'software');
       setState(() {});
       return;
     }
-    state.desktopPhase('Error');
     final failure = error is StreamFailure ? error : null;
+    final category = switch (reason) {
+      'DECODER' ||
+      'RENDERER' ||
+      'DENIED' ||
+      'TRANSPORT' ||
+      'TIMEOUT' ||
+      'SEEK' ||
+      'PLUGIN' ||
+      'AUDIO' ||
+      'OPEN' ||
+      'STATE' => reason,
+      _ => failure?.name ?? (error is TimeoutException ? 'TIMEOUT' : 'RUNTIME'),
+    };
+    state.desktopPhase('Error: $category');
     final message =
         failure?.message ??
         (error is TimeoutException
@@ -168,6 +188,10 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
         if (!current(engine)) return;
         if (seek != null) {
           ended = false;
+          frameWait
+            ..stop()
+            ..reset();
+          nextStatsMs = 0;
           opening
             ..reset()
             ..start();
@@ -226,9 +250,16 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
     }
     if (engine is GstPlayer && event['width'] > 0 && event['height'] > 0) {
       final received = event['acquired'] as int;
+      final rendered = event['rendered'] as int;
       if (received != acquired ||
+          decoded == rendered ||
+          percent < 100 ||
           !playing ||
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.hidden) {
+          !painting ||
+          const {
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+          }.contains(WidgetsBinding.instance.lifecycleState)) {
         acquired = received;
         frameWait
           ..stop()
@@ -237,35 +268,42 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
         frameWait.start();
         if (frameWait.elapsed.inSeconds >= 5) throw StateError('RENDERER');
       }
-      final decoder = event['decoder'] as String;
-      state.desktopStats = {
-        'Renderer': engine.mode == 'software' ? 'CPU / RGBA' : 'D3D11',
-        if (event['adapter'] != '') 'GPU': event['adapter'] as String,
-        if (event['driver'] != '') 'Driver': event['driver'] as String,
-        'Resolve': '${engine.resolveMs} ms',
-        if (event['first_frame_ms'] != null)
-          'First sample': '${event['first_frame_ms']} ms',
-        if (engine.acquiredMs != null)
-          'First texture': '${engine.acquiredMs} ms',
-        if (engine.advancingMs != null) 'Playing': '${engine.advancingMs} ms',
-        if (event['seek_ms'] > 0) 'Last seek': '${event['seek_ms']} ms',
-        if (event['bandwidth'] > 0)
-          'Download':
-              '${(event['bandwidth'] / 1000000).toStringAsFixed(1)} Mbps',
-        'Texture reads': '$received',
-      };
+      decoded = rendered;
       final width = event['width'] as int;
       final height = event['height'] as int;
       final size = Size(width.toDouble(), height.toDouble());
-      if (engine.size != size) setState(() => engine.size = size);
-      state.videoStats = (
-        width: width,
-        height: height,
-        fps: (event['fps'] as num).toDouble(),
-        rendered: event['rendered'] as int,
-        dropped: event['dropped'] as int,
-        codec: decoder.isEmpty ? null : decoder,
-      );
+      final resized = engine.size != size;
+      if (resized) setState(() => engine.size = size);
+      final now = engine.clock.elapsedMilliseconds;
+      if (resized || now >= nextStatsMs || event['ended'] == true) {
+        nextStatsMs = now + 1000;
+        final decoder = event['decoder'] as String;
+        state.desktopStats = {
+          'Renderer': engine.mode == 'software' ? 'CPU / RGBA' : 'D3D11',
+          if (event['adapter'] != '') 'GPU': event['adapter'] as String,
+          if (event['driver'] != '') 'Driver': event['driver'] as String,
+          'Resolve': '${engine.resolveMs} ms',
+          if (event['first_frame_ms'] != null)
+            'First sample': '${event['first_frame_ms']} ms',
+          if (engine.acquiredMs != null)
+            'First texture': '${engine.acquiredMs} ms',
+          if (engine.advancingMs != null) 'Playing': '${engine.advancingMs} ms',
+          if (event['seek_ms'] > 0) 'Last seek': '${event['seek_ms']} ms',
+          if (event['bandwidth'] > 0)
+            'Download':
+                '${(event['bandwidth'] / 1000000).toStringAsFixed(1)} Mbps',
+          'Texture frames': '$received',
+          'Presentation skips': '${event['skipped']}',
+        };
+        state.videoStats = (
+          width: width,
+          height: height,
+          fps: (event['fps'] as num).toDouble(),
+          rendered: rendered,
+          dropped: event['dropped'] as int,
+          codec: decoder.isEmpty ? null : decoder,
+        );
+      }
     }
     state.reportBuffer(
       room,

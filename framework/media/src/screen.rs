@@ -24,6 +24,27 @@ pub(super) fn client(config: &Value) -> anyhow::Result<(moq_tokio::Client, url::
 
 pub(super) async fn run(
     media: Arc<Media>,
+    mut config: Value,
+    input: watch::Receiver<Vec<u8>>,
+) -> anyhow::Result<()> {
+    // Reuse OS capture and the latest credential after relay/network loss.
+    let mut failures = 0u32;
+    loop {
+        if media.screen_denied.load(Ordering::Acquire) { anyhow::bail!("screen access ended"); }
+        #[cfg(windows)]
+        if media.capture_failed.load(Ordering::Acquire) { anyhow::bail!("hardware screen capture unavailable"); }
+        if let Some(ticket) = media.screen_ticket.lock().unwrap().clone() { config["ticket"] = ticket.into(); }
+        let _ = session(media.clone(), config.clone(), input.clone()).await;
+        if media.screen_ready.swap(false, Ordering::AcqRel) { failures = 0; }
+        media.screen_tokens.lock().unwrap().take();
+        media.frame.lock().unwrap().take();
+        tokio::time::sleep(std::time::Duration::from_millis(250 << failures.min(4))).await;
+        failures = failures.saturating_add(1);
+    }
+}
+
+async fn session(
+    media: Arc<Media>,
     config: Value,
     mut input: watch::Receiver<Vec<u8>>,
 ) -> anyhow::Result<()> {
@@ -34,28 +55,24 @@ pub(super) async fn run(
         let mut track = route
             .broadcast()
             .create_track(
-                "jpeg",
+                if config["codec"] == "avc" { "avc" } else { "jpeg" },
                 moq_net::track::Info::default().with_timescale(Timescale::MILLI),
             )
             .ok_or_else(|| anyhow::anyhow!("track"))?;
         let connection = client.with_publisher(&origin).connect(url).await?;
         *media.screen_tokens.lock().unwrap() = Some(connection.tokens());
-        #[cfg(windows)]
-        super::windows::screen(media.clone(), config);
         let start = std::time::Instant::now();
         loop {
+            #[cfg(windows)]
+            if media.capture_failed.load(Ordering::Acquire) { anyhow::bail!("hardware screen capture unavailable"); }
             tokio::select! {
                 _=connection.closed()=>break,
-                next=input.changed()=>next?,
-                _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}
-            }
-            let frame = input.borrow_and_update().clone();
-            if !frame.is_empty() && media.active.load(Ordering::Acquire) {
-                track.write_frame(Frame::new(
-                    Timestamp::from_millis(start.elapsed().as_millis() as u64)?,
-                    bytes::Bytes::from(frame),
-                ))?;
-                media.screen_ready.store(true, Ordering::Release);
+                _=tokio::time::sleep(std::time::Duration::from_millis(250))=>{},
+                next=input.changed()=>{
+                    next?;
+                    let frame=input.borrow_and_update().clone();
+                    if !frame.is_empty() && media.active.load(Ordering::Acquire){track.write_frame(Frame::new(Timestamp::from_millis(start.elapsed().as_millis() as u64)?,bytes::Bytes::from(frame)))?;media.screen_ready.store(true, Ordering::Release);}
+                }
             }
         }
     } else {
@@ -63,29 +80,47 @@ pub(super) async fn run(
         let mut announcements = consumer.routes();
         let session = client.with_subscriber(origin).connect(url).await?;
         *media.screen_tokens.lock().unwrap() = Some(session.tokens());
-        while let Some(event) = announcements.next().await {
-            if !matches!(
-                event.kind,
-                moq_net::origin::RouteKind::Start | moq_net::origin::RouteKind::Restart
-            ) || event.announce.prefix.to_string() != "screen"
-            {
-                continue;
-            }
-            let broadcast = consumer.request("screen", None).await?;
-            let mut track = broadcast.track("jpeg")?.subscribe(None).await?;
-            media.screen_ready.store(true, Ordering::Release);
-            while let Some(mut group) = tokio::select! {
-                _ = session.closed() => None,
-                group = track.recv_group() => group?,
-            } {
-                while let Some(frame) = group.read_frame().await? {
-                    let mut latest = media.frame.lock().unwrap();
-                    if frame.payload.len() <= 2_000_000 && media.active.load(Ordering::Acquire) {
-                        *latest = Some(frame.payload.to_vec());
+        let mut readers = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = session.closed() => break,
+                result = readers.join_next(), if !readers.is_empty() => {
+                    let _ = result;
+                    if readers.is_empty() { anyhow::bail!("screen subscriptions ended"); }
+                }
+                event = announcements.next() => {
+                    let Some(event) = event else { break };
+                    if event.announce.prefix.to_string() != "screen" { continue; }
+                    if matches!(event.kind, moq_net::origin::RouteKind::End | moq_net::origin::RouteKind::Offline) {
+                        anyhow::bail!("screen publisher offline");
+                    }
+                    if !matches!(event.kind, moq_net::origin::RouteKind::Start | moq_net::origin::RouteKind::Restart) { continue; }
+                    // New AVC and existing JPEG senders share room authorization.
+                    // An absent codec track cannot block subscribing to the other.
+                    readers = tokio::task::JoinSet::new();
+                    for name in ["avc", "jpeg"] {
+                        let consumer = consumer.clone();
+                        let media = media.clone();
+                        readers.spawn(async move {
+                            let result: anyhow::Result<()> = async {
+                                let broadcast = consumer.request("screen", None).await?;
+                                let mut track = broadcast.track(name)?.subscribe(None).await?;
+                                media.screen_ready.store(true, Ordering::Release);
+                                while let Some(mut group) = track.recv_group().await? {
+                                    if let Ok(Ok(Some(frame))) = tokio::time::timeout(
+                                        std::time::Duration::from_millis(100), group.read_frame()).await {
+                                        if !frame.payload.is_empty() && frame.payload.len() <= 2_000_000 && media.active.load(Ordering::Acquire) {
+                                            *media.frame.lock().unwrap() = Some(frame.payload.to_vec());
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            }.await;
+                            result
+                        });
                     }
                 }
             }
-            break;
         }
     }
     Ok(())

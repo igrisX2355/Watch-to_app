@@ -36,6 +36,7 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     debugOnRebuildDirtyWidget = null;
+    expect(builds.values.fold<int>(0, (sum, count) => sum + count), lessThanOrEqualTo(1000));
     expect(builds['_ReactionPicker'] ?? 0, 0);
     expect(builds['ChatPanel'] ?? 0, 0);
     expect(builds['PrismCinema'] ?? 0, 0);
@@ -53,6 +54,7 @@ void main() {
     await press.cancel();
     await tester.pumpAndSettle();
     debugOnProfilePaint = null;
+    expect(facePaints, 0);
     debugPrint(
       'REACTION_SAMPLE input_to_debug_pump_us=$samples picker_builds=${builds['_ReactionPicker'] ?? 0} total_builds=${builds.values.fold(0, (total, count) => total + count)} header_text_builds=${builds['Text'] ?? 0} press_face_paints=$facePaints',
     );

@@ -1,6 +1,5 @@
 use super::{buffer::Buffer, Control, Source, Status, Target};
 use gst::{prelude::*, ClockTime, Element, MessageView, State};
-#[cfg(any(windows, test))]
 use gst_video::{VideoFormat, VideoInfo, VideoMeta};
 use std::{
     collections::HashMap,
@@ -10,7 +9,6 @@ use std::{
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[cfg(any(windows, test))]
 fn with_rgba_frame<T>(sample: &gst::Sample, consume: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
     let info = VideoInfo::from_caps(sample.caps()?).ok()?;
     if info.format() != VideoFormat::Rgba || info.width() == 0 || info.height() == 0 {
@@ -79,7 +77,6 @@ fn present(
         .get::<gst::Fraction>("framerate")
         .map(|fps| fps.numer() as f64 / fps.denom() as f64)
         .unwrap_or_default();
-    #[cfg(windows)]
     let shown = if software {
         with_rgba_frame(&sample, |bytes, stride| {
             (target.present)(
@@ -92,6 +89,7 @@ fn present(
         })
         .unwrap_or(false)
     } else {
+        #[cfg(windows)]
         unsafe {
             let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
             let memory = gst::ffi::gst_buffer_peek_memory(buffer.as_mut_ptr(), 0);
@@ -111,17 +109,11 @@ fn present(
                 copied
             }
         }
+        #[cfg(not(windows))]
+        {
+            (target.present)(target.context, std::ptr::null_mut(), 0, width as u32, height as u32)
+        }
     };
-    #[cfg(not(windows))]
-    let _ = software;
-    #[cfg(not(windows))]
-    let shown = (target.present)(
-        target.context,
-        std::ptr::null_mut(),
-        0,
-        width as u32,
-        height as u32,
-    );
     if !shown {
         status.lock().unwrap().error = Some("RENDERER");
         return Err(gst::FlowError::Error);
@@ -137,6 +129,33 @@ fn present(
     Ok(gst::FlowSuccess::Ok)
 }
 
+fn skip_conversion(pad: &gst::Pad, buffer: &gst::BufferRef, last: Option<Instant>) -> bool {
+    let Some(last) = last else { return false };
+    let Some(pts) = buffer.pts() else {
+        return false;
+    };
+    let Some(element) = pad.parent_element() else {
+        return false;
+    };
+    if element.current_state() != State::Playing {
+        return false;
+    }
+    let Some(now) = element.current_running_time() else {
+        return false;
+    };
+    let Some(segment) = pad.sticky_event::<gst::event::Segment>(0) else {
+        return false;
+    };
+    let Some(segment) = segment.segment().downcast_ref::<ClockTime>() else {
+        return false;
+    };
+    let end = pts.saturating_add(buffer.duration().unwrap_or(ClockTime::from_mseconds(40)));
+    segment.to_running_time(end).is_some_and(|deadline| {
+        let late = now.saturating_sub(deadline).mseconds();
+        late > 0 && last.elapsed() < Duration::from_millis(late.clamp(80, 250))
+    })
+}
+
 fn video_sink(
     target: Arc<Target>,
     status: &Status,
@@ -144,13 +163,39 @@ fn video_sink(
     opened: Instant,
 ) -> Result<gst::Bin> {
     let description = if software {
-        "videoconvert ! video/x-raw,format=RGBA ! appsink name=frames sync=true qos=true max-lateness=40000000 max-buffers=2"
+        "queue max-size-buffers=1 max-size-time=0 max-size-bytes=0 ! videoconvert name=rgba qos=false ! video/x-raw,format=RGBA ! appsink name=frames sync=true qos=false max-buffers=2"
     } else if cfg!(windows) {
         "d3d11upload ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=BGRA ! appsink name=frames sync=true qos=true max-lateness=40000000 max-buffers=2"
     } else {
         "videoconvert ! appsink name=frames sync=true max-buffers=2"
     };
     let bin = gst::parse::bin_from_description(description, true).map_err(|_| "RENDERER")?;
+    if software {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let converter = bin.by_name("rgba").ok_or("RENDERER")?;
+        converter.set_property("n-threads", cores.div_ceil(2).min(4) as u32);
+        let last = Mutex::new(None);
+        let counts = status.clone();
+        converter.static_pad("sink").ok_or("RENDERER")?.add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+            move |pad, info| {
+                let mut previous = last.lock().unwrap();
+                if let Some(buffer) = info.buffer() {
+                    if skip_conversion(pad, buffer, *previous) {
+                        counts.lock().unwrap().dropped += 1;
+                        return gst::PadProbeReturn::Drop;
+                    }
+                    *previous = Some(Instant::now());
+                } else if info
+                    .event()
+                    .is_some_and(|event| event.type_() == gst::EventType::Segment)
+                {
+                    *previous = None;
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+    }
     let sink = bin
         .by_name("frames")
         .unwrap()
@@ -307,6 +352,48 @@ mod frame_tests {
     use super::*;
 
     #[test]
+    fn manual_profile_requires_matching_dimensions_rate_and_decoder() {
+        gst::init().unwrap();
+        let mut source: Source = serde_json::from_value(serde_json::json!({
+            "uri":"primary", "live":false, "mode":"auto", "bitrate":33000000,
+            "control":{"playing":true,"rate":1,"volume":1},
+            "ladder":[{"width":3840,"height":2160,"fps":59.94,"bitrate":33000000,"codec":"vp09.02.51.10"}],
+            "alternatives":[
+                {"uri":"smaller","rendition":{"width":2560,"height":1440,"fps":59.94,"bitrate":12000000,"codec":"vp09.00.51.08"}},
+                {"uri":"slower","rendition":{"width":3840,"height":2160,"fps":30,"bitrate":13000000,"codec":"vp09.00.51.08"}},
+                {"uri":"equivalent","rendition":{"width":3840,"height":2160,"fps":59.94,"bitrate":28000000,"codec":"vp09.00.51.08"}}
+            ]
+        })).unwrap();
+        let profile_zero: gst::Caps = "video/x-vp9,profile=(string)0".parse().unwrap();
+        select_profile(&mut source, |_| true);
+        assert_eq!(source.uri, "primary");
+        select_profile(&mut source, |_| false);
+        assert_eq!(source.uri, "primary");
+        source.mode = "software".into();
+        select_profile(&mut source, |variant| supports_rendition(&profile_zero, variant));
+        assert_eq!(source.uri, "primary");
+        source.mode = "auto".into();
+        select_profile(&mut source, |variant| supports_rendition(&profile_zero, variant));
+        assert_eq!(source.uri, "equivalent");
+        assert_eq!(source.bitrate, 28_000_000);
+    }
+
+    #[test]
+    fn stalled_buffer_must_reach_a_new_high_and_cannot_wait_forever() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = StallWatch::new(start);
+        assert!(!watch.stalled(at(5), 1000));
+        assert!(!watch.stalled(at(16), 700));
+        assert!(watch.stalled(at(20), 1000));
+        let mut slow = StallWatch::new(start);
+        assert!(!slow.stalled(at(12), 100));
+        assert!(!slow.stalled(at(24), 200));
+        assert!(slow.stalled(at(28), 300));
+        assert!(StallWatch::new(start).stalled(at(15), 0));
+    }
+
+    #[test]
     fn maps_offset_and_padded_rgba_rows() {
         gst::init().unwrap();
         let caps = VideoInfo::builder(VideoFormat::Rgba, 2, 2).build().unwrap().to_caps().unwrap();
@@ -325,7 +412,7 @@ mod frame_tests {
 }
 
 #[cfg(windows)]
-fn decoder_policy(source: &Source, adapter: i64) -> Vec<u32> {
+fn decoder_policy(source: &mut Source, adapter: i64) -> Vec<u32> {
     let mut hardware = Vec::new();
     let decoders = gst::ElementFactory::factories_with_type(
         gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
@@ -353,7 +440,27 @@ fn decoder_policy(source: &Source, adapter: i64) -> Vec<u32> {
             }));
         }
     }
-    safe_ladder(source, |variant| hardware.iter().any(|caps| supports_rendition(caps, variant)))
+    let supported = |variant: &super::Rendition| hardware.iter().any(|caps| supports_rendition(caps, variant));
+    select_profile(source, supported);
+    safe_ladder(source, supported)
+}
+
+#[cfg(any(windows, test))]
+fn select_profile(source: &mut Source, supported: impl Fn(&super::Rendition) -> bool) {
+    let [primary] = source.ladder.as_slice() else { return };
+    if source.mode == "software" || source.live || source.alternatives.is_empty() || supported(primary) {
+        return;
+    }
+    if let Some(index) = source.alternatives.iter().position(|route| {
+        let candidate = &route.rendition;
+        candidate.width == primary.width && candidate.height == primary.height
+            && candidate.fps == primary.fps && supported(candidate)
+    }) {
+        let route = source.alternatives.swap_remove(index);
+        source.uri = route.uri;
+        source.bitrate = u64::from(route.rendition.bitrate);
+        source.ladder[0] = route.rendition;
+    }
 }
 
 pub(super) fn safe_ladder(
@@ -378,6 +485,31 @@ pub(super) fn safe_ladder(
     ladder
 }
 
+struct StallWatch {
+    since: Instant,
+    progress: Instant,
+    high_water: u64,
+}
+
+impl StallWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            progress: now,
+            high_water: 0,
+        }
+    }
+
+    fn stalled(&mut self, now: Instant, ahead: u64) -> bool {
+        if ahead > self.high_water {
+            self.high_water = ahead;
+            self.progress = now;
+        }
+        now.duration_since(self.since) >= Duration::from_secs(28)
+            || now.duration_since(self.progress) >= Duration::from_secs(15)
+    }
+}
+
 fn observed_level(element: &Element, audio_expected: bool) -> u64 {
     let video = element.property::<u64>("current-level-time-video");
     let audio = element.property::<u64>("current-level-time-audio");
@@ -397,10 +529,13 @@ pub(super) fn run(
 ) -> Result<()> {
     let opened = Instant::now();
     gst::init().map_err(|_| "RUNTIME")?;
+    if source.screen { return run_screen(source, rx, status, target); }
     let software = source.mode == "software";
     let adapter = target.adapter;
     #[cfg(windows)]
-    let ladder = decoder_policy(&source, adapter);
+    let mut source = source;
+    #[cfg(windows)]
+    let ladder = decoder_policy(&mut source, adapter);
     #[cfg(not(windows))]
     let ladder = safe_ladder(&source, |_| false);
     let (guard, volume) = build(&source, video_sink(target, status, software, opened)?)?;
@@ -485,7 +620,7 @@ pub(super) fn run(
     let mut instant_rates = true;
     let mut dropped = 0;
     let mut pending = HashMap::new();
-    let mut last_progress = Instant::now();
+    let mut watch = StallWatch::new(Instant::now());
     let mut last_position = 0;
     let mut finished = false;
     loop {
@@ -507,7 +642,7 @@ pub(super) fn run(
                 if control.seek.is_some() {
                     finished = false;
                     verify_position = None;
-                    last_progress = Instant::now();
+                    watch = StallWatch::new(Instant::now());
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -583,11 +718,12 @@ pub(super) fn run(
                 if pipeline.query(&mut seekable) && !seekable.result().0 {
                     return Err("SEEK");
                 }
-                let fast = requested.is_some() && position.abs_diff(at) > 5000;
+                let adaptive_seek = requested.is_some() && adaptive.lock().unwrap().is_some();
+                let fast = !adaptive_seek && requested.is_some() && position.abs_diff(at) > 5000;
                 let flags = if fast {
                     verify_position = Some(at);
                     gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_BEFORE
-                } else if refine.is_some() {
+                } else if adaptive_seek || refine.is_some() {
                     gst::SeekFlags::ACCURATE
                 } else {
                     gst::SeekFlags::empty()
@@ -600,7 +736,7 @@ pub(super) fn run(
                     gst::SeekType::None,
                     ClockTime::NONE,
                 );
-                if result.is_err() && fast {
+                if result.is_err() && (fast || adaptive_seek) {
                     verify_position = None;
                     pipeline
                         .seek(
@@ -619,8 +755,8 @@ pub(super) fn run(
                 rate = base_rate;
                 ready = false;
                 finished = false;
-                last_progress = Instant::now();
-                seek_start.get_or_insert(last_progress);
+                watch = StallWatch::new(Instant::now());
+                seek_start.get_or_insert(watch.since);
                 pending.clear();
                 let mut snapshot = status.lock().unwrap();
                 snapshot.ready = false;
@@ -690,13 +826,6 @@ pub(super) fn run(
         if volume.property::<f64>("volume") != control.volume {
             volume.set_property("volume", control.volume);
         }
-        if position != last_position || (ready && !control.playing) || finished {
-            last_progress = Instant::now();
-        }
-        if last_progress.elapsed() > Duration::from_secs(15) {
-            return Err("TIMEOUT");
-        }
-        last_position = position;
         let mut query = gst::query::Buffering::new(gst::Format::Time);
         let buffered = if let Some(ahead) = ahead {
             position.saturating_add(ahead)
@@ -708,13 +837,24 @@ pub(super) fn run(
         } else {
             position
         };
+        let now = Instant::now();
+        if position != last_position || (ready && !control.playing) || finished {
+            watch = StallWatch::new(now);
+        } else if watch.stalled(now, buffered.saturating_sub(position)) {
+            return Err("TIMEOUT");
+        }
+        last_position = position;
         if initial_bitrate > 0
             && started
             && control.playing
             && last_evaluation.elapsed() >= Duration::from_secs(6)
         {
             if let (Some(element), Some(level)) = (demux.as_ref(), ahead) {
-                let rendered = status.lock().unwrap().rendered;
+                let rendered = {
+                    let snapshot = status.lock().unwrap();
+                    dropped = dropped.max(snapshot.dropped);
+                    snapshot.rendered
+                };
                 let lost = dropped.saturating_sub(last_frames.1);
                 let frames = rendered.saturating_sub(last_frames.0);
                 let overloaded = lost > 2 && lost * 25 > frames;
@@ -760,12 +900,80 @@ pub(super) fn run(
         snapshot.ready = ready;
         snapshot.playing = playing;
         snapshot.buffered = buffered;
-        snapshot.dropped = dropped;
+        snapshot.dropped = snapshot.dropped.max(dropped);
         snapshot.low = started
             && buffered > position
             && buffered - position < limits.low
             && duration > position + limits.low;
         snapshot.percent = if ready { percent } else { percent.min(99) };
         snapshot.ended = finished;
+    }
+}
+
+// Screen frames are already at the live edge. Keep this path independent of
+// the multi-second startup/resume policy required by on-demand playback.
+fn run_screen(source: Source, rx: mpsc::Receiver<Control>, status: &Status, target: Arc<Target>) -> Result<()> {
+    if !source.uri.starts_with("http://127.0.0.1:") { return Err("DENIED"); }
+    let opened = Instant::now();
+    let adapter = target.adapter;
+    let sink = video_sink(target, status, false, opened)?;
+    let frames = sink.by_name("frames").ok_or("RENDERER")?;
+    frames.set_property("sync", false);
+    frames.set_property("max-buffers", 1u32);
+    frames.set_property("drop", true);
+    let input = gst::ElementFactory::make("souphttpsrc")
+        .property("location", &source.uri).property("do-timestamp", true)
+        .build().map_err(|_| "PLUGIN")?;
+    let parser = gst::ElementFactory::make("h264parse").build().map_err(|_| "PLUGIN")?;
+    let decoder = gst::ElementFactory::make("decodebin3").build().map_err(|_| "PLUGIN")?;
+    let guard = Pipeline(gst::Pipeline::new());
+    let pipeline = &guard.0;
+    pipeline.add_many([&input, &parser, &decoder, sink.upcast_ref()]).map_err(|_| "OPEN")?;
+    Element::link_many([&input, &parser, &decoder]).map_err(|_| "OPEN")?;
+    decoder.connect_pad_added(move |_, pad| {
+        if let Some(dest) = sink.static_pad("sink") { if !dest.is_linked() { let _ = pad.link(&dest); } }
+    });
+    #[cfg(windows)]
+    if adapter != 0 {
+        unsafe {
+            let device = gst_d3d11_device_new_for_adapter_luid(adapter, 0x20);
+            if device.is_null() { return Err("RENDERER"); }
+            let context = gst_d3d11_context_new(device);
+            gst::ffi::gst_object_unref(device.cast());
+            if context.is_null() { return Err("RENDERER"); }
+            let context: gst::Context = gst::glib::translate::from_glib_full(context);
+            pipeline.set_context(&context);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = adapter;
+    let stats = status.clone();
+    pipeline.connect_deep_element_added(move |_, _, child| {
+        if let Some(factory) = child.factory() {
+            if factory.klass().contains("Decoder/Video") || factory.klass().contains("Video/Decoder") {
+                stats.lock().unwrap().decoder = factory.name().to_string();
+            }
+        }
+        if child.find_property("low-latency").is_some() { child.set_property("low-latency", true); }
+    });
+    let bus = pipeline.bus().ok_or("RUNTIME")?;
+    pipeline.set_state(State::Playing).map_err(|_| "OPEN")?;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(control) => { pipeline.set_state(if control.playing { State::Playing } else { State::Paused }).map_err(|_| "OPEN")?; }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(_) => {}
+        }
+        for message in bus.iter() {
+            match message.view() {
+                MessageView::Error(_) => return Err("DECODER"),
+                MessageView::Eos(_) => return Err("TRANSPORT"),
+                _ => {}
+            }
+        }
+        let mut state = status.lock().unwrap();
+        state.phase = "screen";
+        state.ready = state.rendered > 0;
+        state.playing = state.ready;
     }
 }

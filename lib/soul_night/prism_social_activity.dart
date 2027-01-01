@@ -95,9 +95,12 @@ class LivingChange extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stage = LivingStage.of(context);
+    final stage = LivingStage.clockOf(context);
     if (stage == null) return child;
-    final active = stage.running && TickerMode.valuesOf(context).enabled;
+    final active =
+        LivingStage.tierOf(context) != LivingTier.reduced &&
+        stage.running &&
+        TickerMode.getValuesNotifier(context).value.enabled;
     return TweenAnimationBuilder<double>(
       key: ValueKey(value),
       tween: Tween(begin: active ? 0 : 1, end: 1),
@@ -124,12 +127,23 @@ class LivingChange extends StatelessWidget {
 }
 
 class PrismRoomSheet extends StatelessWidget {
-  const PrismRoomSheet({super.key, required this.title, required this.child});
+  const PrismRoomSheet({
+    super.key,
+    required this.title,
+    required this.child,
+    this.scrollableChild = false,
+  });
   final String title;
+  final bool scrollableChild;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => PrismSocialActivity(
-    child: PrismSheet(title: title, backed: true, child: child),
+    child: PrismSheet(
+      title: title,
+      backed: true,
+      scrollableChild: scrollableChild,
+      child: child,
+    ),
   );
 }

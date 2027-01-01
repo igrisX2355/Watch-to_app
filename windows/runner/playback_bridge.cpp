@@ -45,6 +45,8 @@ struct PlaybackBridge::Surface {
   std::string adapter_name;
   std::string driver;
   std::atomic<uint64_t> received{0};
+  std::atomic<uint64_t> skipped{0};
+  std::mutex producer;
   std::mutex mutex;
   std::atomic<bool> closing{false};
   void* session = nullptr;
@@ -118,11 +120,16 @@ struct PlaybackBridge::Surface {
     const auto& surface = *reinterpret_cast<Retained*>(token);
     if (!source || !width || !height || width > 16384 || height > 16384) return false;
     {
-      std::lock_guard<std::mutex> lock(surface->mutex);
+      std::lock_guard<std::mutex> writer(surface->producer);
+      std::unique_lock<std::mutex> lock(surface->mutex);
       if (surface->closing.load()) return true;
       const int next = surface->acquired == 0 ? 1 : 0;
       auto& slot = surface->frames[next];
-      if (slot && slot.use_count() > 1) return true;
+      if (slot && slot.use_count() > 1) {
+        ++surface->skipped;
+        return true;
+      }
+      if (surface->latest != next) lock.unlock();
       if (!slot) slot = std::make_shared<Slot>();
       if (surface->software) {
         const auto* bytes = static_cast<const uint8_t*>(source);
@@ -144,6 +151,9 @@ struct PlaybackBridge::Surface {
       } else if (!surface->Copy(*slot, static_cast<ID3D11Resource*>(source), index, width, height)) {
         return false;
       }
+      if (!lock.owns_lock()) lock.lock();
+      if (surface->closing.load()) return true;
+      if (surface->latest == next) ++surface->skipped;
       surface->latest = next;
     }
     FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(surface->registrar, surface->id);
@@ -155,11 +165,13 @@ struct PlaybackBridge::Surface {
     auto* surface = static_cast<Surface*>(data);
     std::lock_guard<std::mutex> lock(surface->mutex);
     if (surface->closing.load() || surface->latest < 0) return nullptr;
-    surface->acquired = surface->latest;
+    if (surface->acquired != surface->latest) {
+      surface->acquired = surface->latest;
+      ++surface->received;
+    }
     const auto& frame = surface->frames[surface->latest];
     auto& descriptor = frame.get()->*member;
     descriptor.release_context = new FrameRef(frame);
-    ++surface->received;
     return &descriptor;
   }
 
@@ -320,7 +332,8 @@ PlaybackBridge::PlaybackBridge(flutter::FlutterEngine* engine, HWND window)
       if (surface->status(surface->session, status, sizeof(status))) {
         result->Success(Value(flutter::EncodableList{Value(std::string(status)),
             Value(surface->adapter_name), Value(surface->driver),
-            Value(static_cast<int64_t>(surface->received.load()))}));
+            Value(static_cast<int64_t>(surface->received.load())),
+            Value(static_cast<int64_t>(surface->skipped.load()))}));
       }
       else result->Error("status");
     } else if (call.method_name() == "detach") {

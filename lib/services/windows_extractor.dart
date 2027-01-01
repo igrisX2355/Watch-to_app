@@ -22,14 +22,25 @@ class WindowsExtractor {
         .listen(
           (line) {
             if (!line.startsWith('WATCHTO:')) return;
-            final response =
-                jsonDecode(line.substring(8)) as Map<String, dynamic>;
+            final dynamic response;
+            try {
+              response = jsonDecode(line.substring(8));
+            } on FormatException {
+              process.kill();
+              return;
+            }
+            if (response is! Map<String, dynamic> ||
+                response['request'] is! int) {
+              process.kill();
+              return;
+            }
             final pending = _pending.remove(response['request']);
             if (response['ok'] == true) {
               pending?.complete(response['data']);
             } else {
+              final reason = response['error'];
               pending?.completeError(
-                StateError(response['error'] as String? ?? 'UNPLAYABLE'),
+                StateError(reason is String ? reason : 'INVALID_RESPONSE'),
               );
             }
           },

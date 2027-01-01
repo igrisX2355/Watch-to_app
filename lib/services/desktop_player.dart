@@ -54,7 +54,7 @@ class GstPlayer extends DesktopPlayer {
   HttpServer? _server;
   Size size = const Size(16, 9);
 
-  Future<String> _master(String text) async {
+  Future<List<String>> _masters(List<String> playlists) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     if (closed) {
       await server.close(force: true);
@@ -62,13 +62,15 @@ class GstPlayer extends DesktopPlayer {
     }
     _server = server;
     final random = Random.secure();
-    final path =
-        '/${base64Url.encode(List.generate(18, (_) => random.nextInt(256)))}.m3u8';
-    final bytes = utf8.encode(text);
+    final paths = {
+      for (final playlist in playlists)
+        '/${base64Url.encode(List.generate(18, (_) => random.nextInt(256)))}.m3u8':
+            utf8.encode(playlist),
+    };
     server.listen((request) {
       final response = request.response;
-      if (request.uri.path != path ||
-          !const {'GET', 'HEAD'}.contains(request.method)) {
+      final bytes = paths[request.uri.path];
+      if (bytes == null || !const {'GET', 'HEAD'}.contains(request.method)) {
         response.statusCode = HttpStatus.notFound;
       } else {
         response.headers.contentType = ContentType(
@@ -80,7 +82,9 @@ class GstPlayer extends DesktopPlayer {
       }
       response.close().ignore();
     });
-    return 'http://127.0.0.1:${server.port}$path';
+    return [
+      for (final path in paths.keys) 'http://127.0.0.1:${server.port}$path',
+    ];
   }
 
   @override
@@ -107,13 +111,42 @@ class GstPlayer extends DesktopPlayer {
         throw StreamFailure.invalidPlayer;
       }
     }
+    final alternatives = <Map<String, dynamic>>[];
+    if (master != null &&
+        quality != 'Auto' &&
+        mode != 'software' &&
+        data['isLive'] != true &&
+        !video.isLive &&
+        data['ladder'] is List &&
+        (data['ladder'] as List).length == 1 &&
+        data['alternatives'] is List) {
+      for (final variant in data['alternatives'] as List) {
+        if (variant is Map<String, dynamic> && variant['hlsMaster'] is String) {
+          alternatives.add(Map.of(variant));
+        }
+      }
+    }
+    final routes = master == null
+        ? [url!]
+        : await _masters([
+            master,
+            for (final choice in alternatives)
+              choice.remove('hlsMaster') as String,
+          ]);
     final source = {
-      'uri': master == null ? url : await _master(master),
+      'uri': routes.first,
       'audio': audio,
       'live': video.isLive || data['isLive'] == true,
       'bitrate': max(0, (data['bitrate'] as num?)?.toInt() ?? 0),
       'mode': mode,
-      if (quality == 'Auto' && data['ladder'] != null) 'ladder': data['ladder'],
+      if ((quality == 'Auto' || alternatives.isNotEmpty) &&
+          data['ladder'] != null)
+        'ladder': data['ladder'],
+      if (alternatives.isNotEmpty)
+        'alternatives': [
+          for (final (index, choice) in alternatives.indexed)
+            {'uri': routes[index + 1], 'rendition': choice},
+        ],
       'control': command(control, start),
     };
     if (closed) return;
@@ -143,9 +176,11 @@ class GstPlayer extends DesktopPlayer {
     event['adapter'] = values[1];
     event['driver'] = values[2];
     event['acquired'] = values[3];
+    event['skipped'] = values.length > 4 ? values[4] : 0;
     if (values[3] > 0) acquiredMs ??= clock.elapsedMilliseconds;
-    if (event['playing'] == true && event['position'] > 0)
+    if (event['playing'] == true && event['position'] > 0) {
       advancingMs ??= clock.elapsedMilliseconds;
+    }
     return event;
   }
 
@@ -176,5 +211,7 @@ String desktopError(String code) => switch (code) {
   'DECODER' => 'The player could not decode this video format.',
   'TIMEOUT' => 'The player stopped responding.',
   'SEEK' => 'This stream does not support that seek or playback speed.',
-  _ => 'Player initialization failed ($code).',
+  'PLUGIN' || 'RUNTIME' => StreamFailure.runtime.message,
+  'AUDIO' => 'The audio output could not be opened.',
+  _ => 'Player initialization failed.',
 };

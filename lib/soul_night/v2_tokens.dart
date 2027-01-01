@@ -57,7 +57,7 @@ class PrismEffects {
     final appearance = context.appearance;
     final reduced = context.prismStill;
     return PrismEffects(
-      tier: LivingStage.of(context)?.tier,
+      tier: LivingStage.tierOf(context),
       motion: reduced
           ? SoulMotion.reduced
           : appearance?.prismMotion ?? SoulMotion.balanced,

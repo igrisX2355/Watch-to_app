@@ -1,4 +1,5 @@
 mod buffer;
+mod capture;
 mod pipeline;
 #[cfg(test)]
 mod tests;
@@ -14,12 +15,22 @@ struct Source {
     uri: String,
     audio: Option<String>,
     live: bool,
+    #[serde(default)]
+    screen: bool,
     bitrate: u64,
     control: Control,
     #[serde(default)]
     mode: String,
     #[serde(default)]
     ladder: Vec<Rendition>,
+    #[serde(default)]
+    alternatives: Vec<ManualRoute>,
+}
+
+#[derive(Deserialize)]
+struct ManualRoute {
+    uri: String,
+    rendition: Rendition,
 }
 
 #[derive(Deserialize)]

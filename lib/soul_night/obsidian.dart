@@ -162,6 +162,18 @@ class _OrbitPainter extends CustomPainter {
   final ObsidianMesh mesh;
   final LivingClock? clock;
   final _paint = Paint();
+  static final _shadow = Paint()
+    ..shader = ui.Gradient.radial(Offset.zero, .36, const [
+      Color(0x779b8cff),
+      Color(0x0000ccff),
+    ]);
+  static final _spark = Paint()
+    ..shader = ui.Gradient.radial(
+      Offset.zero,
+      1,
+      const [Color(0xffffffff), Color(0x887bddff), Color(0x008879ff)],
+      const [0, .28, 1],
+    );
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -183,13 +195,9 @@ class _OrbitPainter extends CustomPainter {
     canvas.save();
     canvas.translate(.5, .89);
     canvas.scale(1, .18);
-    _paint.shader = ui.Gradient.radial(Offset.zero, .36, const [
-      Color(0x779b8cff),
-      Color(0x0000ccff),
-    ]);
-    canvas.drawCircle(Offset.zero, .36, _paint);
+    canvas.drawCircle(Offset.zero, .36, _shadow);
     canvas.restore();
-    canvas.drawVertices(vertices, BlendMode.dst, _paint..shader = null);
+    canvas.drawVertices(vertices, BlendMode.dst, _paint);
     vertices.dispose();
     for (var orbit = 0; orbit < 3; orbit++) {
       final turns = time * .065 + orbit / 3 + .08;
@@ -203,18 +211,16 @@ class _OrbitPainter extends CustomPainter {
         position % 1,
       )!;
       final shine = .037 + .019 * math.sin(time * 1.8 + orbit * 2);
-      _paint.shader = ui.Gradient.radial(
-        point,
-        shine,
-        const [Color(0xffffffff), Color(0x887bddff), Color(0x008879ff)],
-        const [0, .28, 1],
-      );
-      canvas.drawCircle(point, shine, _paint);
+      canvas.save();
+      canvas.translate(point.dx, point.dy);
+      canvas.scale(shine);
+      canvas.drawCircle(Offset.zero, 1, _spark);
       canvas.drawLine(
-        point - Offset(shine, 0),
-        point + Offset(shine, 0),
-        _paint..strokeWidth = .003,
+        const Offset(-1, 0),
+        const Offset(1, 0),
+        _spark..strokeWidth = .003 / shine,
       );
+      canvas.restore();
     }
     canvas.restore();
   }

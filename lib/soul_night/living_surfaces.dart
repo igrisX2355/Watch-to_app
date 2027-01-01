@@ -179,7 +179,7 @@ class _Shimmer extends CustomPainter {
   bool shouldRepaint(_Shimmer oldDelegate) => oldDelegate.clock != clock;
 }
 
-class LivingIndicator extends StatelessWidget {
+class LivingIndicator extends StatefulWidget {
   const LivingIndicator({
     super.key,
     this.count = 3,
@@ -190,39 +190,121 @@ class LivingIndicator extends StatelessWidget {
   final int index, count;
   final bool rail;
   final Widget child;
+
+  @override
+  State<LivingIndicator> createState() => _LivingIndicatorState();
+}
+
+class _LivingIndicatorState extends State<LivingIndicator>
+    with SingleTickerProviderStateMixin {
+  late final _progress = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: const Duration(milliseconds: 360),
+  );
+  Alignment get _target {
+    final position = (2 * widget.index + 1) / widget.count - 1;
+    return widget.rail ? Alignment(-1, position) : Alignment(position, 1);
+  }
+
+  late Alignment _from = _target, _to = _target;
+  Alignment get _current => Alignment.lerp(
+    _from,
+    _to,
+    Curves.easeOutBack.transform(_progress.value),
+  )!;
+  bool _active = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _active =
+        LivingStage.of(context)?.running == true &&
+        TickerMode.valuesOf(context).enabled;
+    if (!_active && _progress.isAnimating) _progress.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(LivingIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final target = _target;
+    if (_to == target) return;
+    _from = _current;
+    _to = target;
+    if (_active) {
+      _progress.forward(from: 0);
+    } else {
+      _progress.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => Stack(
     children: [
-      child,
+      widget.child,
       Positioned.fill(
         child: IgnorePointer(
-          child: AnimatedAlign(
-            duration: LivingStage.of(context)?.running == true
-                ? const Duration(milliseconds: 360)
-                : Duration.zero,
-            curve: Curves.easeOutBack,
-            alignment: rail
-                ? Alignment(-1, (2 * index + 1) / count - 1)
-                : Alignment((2 * index + 1) / count - 1, 1),
-            child: Container(
-              width: rail ? 3 : 28,
-              height: rail ? 28 : 3,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                gradient: const LinearGradient(
-                  colors: [
-                    PrismTokens.navy,
-                    Color(0xff9275e4),
-                    PrismTokens.ice,
-                  ],
-                ),
-              ),
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: _IndicatorPainter(_progress, _from, _to, widget.rail),
             ),
           ),
         ),
       ),
     ],
   );
+}
+
+class _IndicatorPainter extends CustomPainter {
+  _IndicatorPainter(this.progress, this.from, this.to, this.rail)
+    : super(repaint: progress);
+  final Animation<double> progress;
+  final Alignment from, to;
+  final bool rail;
+  static const _gradient = LinearGradient(
+    colors: [PrismTokens.navy, Color(0xff9275e4), PrismTokens.ice],
+  );
+  final _paint = Paint();
+  Size? _extent;
+  late RRect _shape;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final extent = Size(
+      (rail ? 3.0 : 28.0).clamp(0, size.width),
+      (rail ? 28.0 : 3.0).clamp(0, size.height),
+    );
+    if (extent != _extent) {
+      _extent = extent;
+      final bounds = Offset.zero & extent;
+      _paint.shader = _gradient.createShader(bounds);
+      _shape = RRect.fromRectAndRadius(bounds, const Radius.circular(8));
+    }
+    final alignment = Alignment.lerp(
+      from,
+      to,
+      Curves.easeOutBack.transform(progress.value),
+    )!;
+    final offset = alignment.inscribe(extent, Offset.zero & size).topLeft;
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    canvas.drawRRect(_shape, _paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_IndicatorPainter old) =>
+      old.from != from ||
+      old.to != to ||
+      old.rail != rail ||
+      old.progress != progress;
 }
 
 class LivingQualityMenu extends StatefulWidget {

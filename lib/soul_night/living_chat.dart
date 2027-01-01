@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../models/reaction_catalog.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import 'appearance.dart';
 import 'celebrations.dart';
 import 'living_stage.dart';
@@ -93,7 +96,7 @@ class _LivingChatAtmosphereState extends State<LivingChatAtmosphere> {
     _clock = effects && visible ? stage : null;
     if (_clock?.running != true) _trail.clear();
     final source = effects && (visible || _route?.isCurrent == false)
-        ? AppScope.of(context)
+        ? RoomUpdates.watch(context, RoomPart.layout)
         : null;
     if (source != _source) {
       _events?.cancel();
@@ -168,6 +171,8 @@ class _LivingChatAtmosphereState extends State<LivingChatAtmosphere> {
 class _Trail extends ChangeNotifier {
   double typed = -1, scrolled = -1, position = 0;
   final bursts = List.generate(3, (_) => _Burst());
+  _SparkBatch? _batch;
+  _SparkBatch get batch => _batch ??= _SparkBatch();
   int cursor = 0;
   LivingClock? _clock;
   double _until = 0;
@@ -187,6 +192,7 @@ class _Trail extends ChangeNotifier {
   @override
   void dispose() {
     clear();
+    _batch?.texture.dispose();
     for (final burst in bursts) {
       burst.companion?.dispose();
     }
@@ -224,6 +230,72 @@ class _Burst {
   bool mine = false;
   Dance? mood;
   Color color = Colors.transparent;
+}
+
+class _SparkBatch {
+  static final shapes = [
+    _ChatPainter._heart,
+    _ChatPainter._nova,
+    _ChatPainter._facet,
+  ];
+  final texture = _bake();
+  final paint = Paint()..filterQuality = FilterQuality.low;
+  final transforms = Float32List(23 * 4);
+  final regions = Float32List(23 * 4);
+  final colors = Int32List(23);
+
+  static ui.Image _bake() {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..translate(32, 32)
+      ..scale(16);
+    final white = Paint()..color = Colors.white;
+    for (final shape in shapes) {
+      canvas.drawPath(shape, white);
+      canvas.translate(4, 0);
+    }
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(64 * shapes.length, 64);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  void set(
+    int index,
+    Offset point,
+    double angle,
+    double scale,
+    int tile,
+    int tint,
+  ) {
+    final slot = index * 4;
+    final cosine = math.cos(angle) * scale / 16;
+    final sine = math.sin(angle) * scale / 16;
+    transforms[slot] = cosine;
+    transforms[slot + 1] = sine;
+    transforms[slot + 2] = point.dx - 32 * (cosine - sine);
+    transforms[slot + 3] = point.dy - 32 * (cosine + sine);
+    regions[slot] = tile * 64.0;
+    regions[slot + 2] = (tile + 1) * 64.0;
+    regions[slot + 3] = 64;
+    colors[index] = tint;
+  }
+
+  void draw(Canvas canvas, int count) {
+    canvas.drawRawAtlas(
+      texture,
+      count == 23
+          ? transforms
+          : Float32List.sublistView(transforms, 0, count * 4),
+      count == 23 ? regions : Float32List.sublistView(regions, 0, count * 4),
+      count == 23 ? colors : Int32List.sublistView(colors, 0, count),
+      BlendMode.modulate,
+      null,
+      paint,
+    );
+  }
 }
 
 class _ChatPainter extends CustomPainter {
@@ -310,45 +382,65 @@ class _ChatPainter extends CustomPainter {
           phase,
         );
       }
+      final count = tier * 6;
+      if (count == 0) continue;
+      final batch = trail.batch;
+      final accent = night ? Colors.white : color;
+      final primary = burst.color.withValues(alpha: alpha * .88);
+      final even = primary.toARGB32();
+      final odd = accent.withValues(alpha: alpha * .88).toARGB32();
+      final halo = night && tier > 1
+          ? burst.color.withValues(alpha: alpha * .23)
+          : null;
       Offset? previous;
-      for (var index = 0; index < tier * 6; index++) {
+      for (var index = 0; index < count; index++) {
         final ray = _rays[index];
-        final point = origin + Offset(ray.dx, -ray.dy.abs()) * radius;
-        final tint = index.isEven
-            ? burst.color
-            : night
-            ? Colors.white
-            : color;
+        final point = Offset(
+          origin.dx + ray.dx * radius,
+          origin.dy - ray.dy.abs() * radius,
+        );
         if (night &&
             previous != null &&
             (point - previous).distanceSquared < 1800) {
           _brush
             ..strokeWidth = .8
-            ..color = tint.withValues(alpha: alpha * .38);
+            ..color = (index.isEven ? burst.color : accent).withValues(
+              alpha: alpha * .38,
+            );
           canvas.drawLine(previous, point, _brush);
         }
         previous = point;
         final scale = (1.5 + index % 3) * alpha;
-        if (night && tier > 1) {
-          _brush.color = burst.color.withValues(alpha: alpha * .23);
+        if (halo != null) {
+          _brush.color = halo;
           canvas.drawCircle(point, scale * 2.1, _brush);
+        }
+        final heart = burst.mood == Dance.heart && index % 3 == 0;
+        final angle = heart ? phase * .45 : index + phase * 4;
+        final tile = heart
+            ? 0
+            : night
+            ? 1
+            : 2;
+        if (index != 0) {
+          batch.set(
+            index - 1,
+            point,
+            angle,
+            scale,
+            tile,
+            index.isEven ? even : odd,
+          );
+          continue;
         }
         canvas.save();
         canvas.translate(point.dx, point.dy);
-        final heart = burst.mood == Dance.heart && index % 3 == 0;
-        canvas.rotate(heart ? phase * .45 : index + phase * 4);
+        canvas.rotate(angle);
         canvas.scale(scale);
-        _brush.color = tint.withValues(alpha: alpha * .88);
-        canvas.drawPath(
-          heart
-              ? _heart
-              : night
-              ? _nova
-              : _facet,
-          _brush,
-        );
+        canvas.drawPath(_SparkBatch.shapes[tile], _brush..color = primary);
         canvas.restore();
       }
+      batch.draw(canvas, count - 1);
     }
     canvas.restore();
   }

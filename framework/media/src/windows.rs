@@ -4,13 +4,13 @@ use super::voice_transport::FRAME_SAMPLES;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use std::{thread, time::{Duration, Instant}};
-use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+
 
 pub(super) fn audio(media: Arc<Media>, mut config: Value) {
     thread::spawn(move || {
         let mut playback = Endpoint::default();
         let mut capture = Endpoint::default();
-        while media.connected.load(Ordering::Acquire) && !media.retired.load(Ordering::Acquire) {
+        while !media.retired.load(Ordering::Acquire) && !media.voice_denied.load(Ordering::Acquire) {
             {
                 let selected = media.endpoints.lock().unwrap();
                 if config["input"].as_str() != selected.0.as_deref() {
@@ -150,79 +150,59 @@ where SampleType: SizedSample + FromSample<f32>, f32: FromSample<SampleType> {
     }
 }
 
+
+/// Load the existing bundled GStreamer controller only when capture is enabled.
+/// Callback memory is borrowed only until comparison_capture_close joins its worker.
 pub(super) fn screen(media: Arc<Media>, _config: Value) {
     thread::spawn(move || {
-        while media.publishing.load(Ordering::Acquire) {
-            if media.active.load(Ordering::Acquire) {
-                if let Some((jpeg, size)) = unsafe { desktop() } {
-                    *media.dimensions.lock().unwrap() = Some(size);
-                    media.send_frame(jpeg);
-                }
-            }
-            thread::sleep(Duration::from_millis(100));
+        if unsafe { hardware_screen(&media) }.is_err() {
+            media.capture_failed.store(true, Ordering::Release);
+            media.publishing.store(false, Ordering::Release);
+            media.screen_ready.store(false, Ordering::Release);
         }
     });
 }
-
-unsafe fn desktop() -> Option<(Vec<u8>, [u32; 2])> {
-    let width = GetSystemMetrics(SM_CXSCREEN);
-    let height = GetSystemMetrics(SM_CYSCREEN);
-    if width <= 0 || height <= 0 {
-        return None;
+extern "C" fn picture(context: usize, data: *const u8, length: usize) -> bool {
+    let media = unsafe { &*(context as *const Media) };
+    if !media.publishing.load(Ordering::Acquire) { return false; }
+    if !data.is_null() && (25..=2_000_000).contains(&length) && media.active.load(Ordering::Acquire) {
+        media.send_frame(unsafe { std::slice::from_raw_parts(data, length) }.to_vec());
     }
-    let scale = 1.0f32
-        .min(1920.0 / width.max(height) as f32)
-        .min(1080.0 / width.min(height) as f32);
-    let columns = (width as f32 * scale).round().max(1.0) as i32;
-    let rows = (height as f32 * scale).round().max(1.0) as i32;
-    let source = GetDC(std::ptr::null_mut());
-    let destination = CreateCompatibleDC(source);
-    let bitmap = CreateCompatibleBitmap(source, columns, rows);
-    let previous = SelectObject(destination, bitmap);
-    let copied = StretchBlt(
-        destination,
-        0,
-        0,
-        columns,
-        rows,
-        source,
-        0,
-        0,
-        width,
-        height,
-        SRCCOPY,
-    );
-    SelectObject(destination, previous);
-    let mut info: BITMAPINFO = std::mem::zeroed();
-    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    info.bmiHeader.biWidth = columns;
-    info.bmiHeader.biHeight = -rows;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    let mut pixels = vec![0u8; (rows * columns * 4) as usize];
-    let read = GetDIBits(
-        destination,
-        bitmap,
-        0,
-        rows as u32,
-        pixels.as_mut_ptr().cast(),
-        &mut info,
-        DIB_RGB_COLORS,
-    );
-    DeleteObject(bitmap);
-    DeleteDC(destination);
-    ReleaseDC(std::ptr::null_mut(), source);
-    if copied == 0 || read != rows {
-        return None;
-    }
-    let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, 65)
-        .encode(
-            &pixels,
-            columns as u16,
-            rows as u16,
-            jpeg_encoder::ColorType::Bgra,
-        )
-        .ok()?;
-    Some((jpeg, [columns as u32, rows as u32]))
+    true
+}
+unsafe fn hardware_screen(media: &Arc<Media>) -> anyhow::Result<()> {
+    use windows_sys::Win32::{System::LibraryLoader::*, Foundation::FreeLibrary};
+    use std::os::windows::ffi::OsStrExt;
+    type Open = unsafe extern "C" fn(usize, extern "C" fn(usize, *const u8, usize)->bool)->*mut std::ffi::c_void;
+    type Status = unsafe extern "C" fn(*const std::ffi::c_void)->u8;
+    type Close = unsafe extern "C" fn(*mut std::ffi::c_void);
+    let executable = std::env::current_exe()?;
+    let bin = executable.parent().ok_or_else(|| anyhow::anyhow!("application directory"))?.join("gst/bin");
+    let wide = |path: &std::path::Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let plugin = bin.parent().unwrap().join("lib/gstreamer-1.0");
+    std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugin);
+    std::env::set_var("GST_PLUGIN_PATH_1_0", "");
+    std::env::set_var("GST_REGISTRY_FORK", "no");
+    let cookie = AddDllDirectory(wide(&bin).as_ptr());
+    let library = LoadLibraryExW(wide(&bin.join("watchto_comparison.dll")).as_ptr(), std::ptr::null_mut(),
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if !cookie.is_null() { RemoveDllDirectory(cookie); }
+    anyhow::ensure!(!library.is_null(), "screen capture runtime unavailable");
+    let result = (|| {
+        let open: Open = std::mem::transmute(GetProcAddress(library, b"comparison_capture_open\0".as_ptr()).ok_or_else(|| anyhow::anyhow!("capture entry point"))?);
+        let status: Status = std::mem::transmute(GetProcAddress(library, b"comparison_capture_status\0".as_ptr()).ok_or_else(|| anyhow::anyhow!("capture status entry point"))?);
+        let close: Close = std::mem::transmute(GetProcAddress(library, b"comparison_capture_close\0".as_ptr()).ok_or_else(|| anyhow::anyhow!("capture close entry point"))?);
+        let capture = open(Arc::as_ptr(media) as usize, picture);
+        anyhow::ensure!(!capture.is_null(), "capture unavailable");
+        let mut failed = false;
+        while media.publishing.load(Ordering::Acquire) {
+            if status(capture) == 2 { failed = true; break; }
+            thread::sleep(Duration::from_millis(50));
+        }
+        close(capture);
+        anyhow::ensure!(!failed, "60 fps hardware AVC capture unavailable");
+        Ok(())
+    })();
+    FreeLibrary(library);
+    result
 }

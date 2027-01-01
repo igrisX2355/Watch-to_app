@@ -1,8 +1,31 @@
 # Soul Watch · Windows native player
 
-Work on `test/windows-player-comparison` only. Rollback: `a90ec10`, build 17
-(161 MiB ZIP, 377.7 MiB installed). Android and Windows test-branch release
-artifacts are authorized. Do not deploy the server.
+Current Windows work: `release/living-themes-windows`. The original comparison
+branch and build 17 are historical baselines. No server deployment is needed.
+
+## 2027-01-01 · Playback and UI qualification
+
+- Manual HLS keeps the requested dimensions, frame rate and audio track. If the
+  preferred profile lacks decoder support on Flutter's adapter, the native
+  player can choose an equivalent supported profile. Compatibility retains the
+  original selection. If neither profile is supported, no resolution is lost.
+- Both Windows package checks now open the bundled library in isolation and
+  require real 3840×2160 RGBA callbacks, clock advance, end of stream and
+  cleanup from the offline VP9 fixture. These are functional checks, not FPS gates.
+- For an opt-in network check, run `python tool/check_packaged_playback.py
+  "<extracted Windows folder>" --youtube` from the source checkout. Append
+  `--adapter-luid <signed DXGI LUID>` on Windows to exercise the D3D11 sink.
+  Check the named decoder separately. Neither probe measures the Flutter
+  texture bridge, display FPS, audio or party sync.
+- ARM64 Termux, release library, `LXb3EKWsInQ` video only: VP9 profiles 2 and 0
+  available, 3840×2160 at 59.94 source FPS. First RGBA sample 2,427 ms after
+  native open, 42 callbacks and 211 drops by 4,171 ms, 14,564 ms buffered ahead.
+  Sink delivery 8.1 callbacks/s, longest gap 304 ms. Seek to 60 s took 4,804 ms;
+  eight further callbacks after readiness by 61,011 ms. **Not smooth 4K60.**
+  The same release delivered 119 callbacks on the two-second blank fixture.
+- Five reaction category changes: 3,686 → 979 widget builds in the Flutter
+  harness. No rebuilds of the picker root, chat panel or Prism cinema. This
+  measures rebuild scope, not frame times. Windows hardware testing remains open.
 
 ## Baseline and qualification
 
@@ -41,11 +64,13 @@ from CI. Compare CPU, RAM, GPU, dropped frames and A/V drift against build 17.
   start, 3 s to resume, 5 s low, 30 s reserve and 45 s ceiling at 1×; scale by
   speed, memory and bitrate. Live uses a shorter 8 s ceiling. These are goals,
   not guaranteed downloaded durations. Coalesce seeks and ignore stale revisions.
-  Large jumps try a keyframe first and refine if more than 450 ms off target.
+  HLS/DASH request a single accurate seek with a plain seek fallback on rejection.
+  Large non-adaptive jumps try a keyframe first and refine if more than 450 ms off target.
 - Match the Flutter graphics adapter by LUID. Lock the GStreamer D3D11 device
   during frame copy, check texture format/size/adapter and retain frame slots
   through Flutter release callbacks. Automatic can recover once using software
-  decoding and CPU RGBA presentation. A server denial does not trigger fallback.
+  decoding and CPU RGBA presentation after a decoder or renderer failure. A
+  server denial, transport error or timeout does not trigger a decoder retry.
   Compatibility can be selected explicitly for visible corruption without an
   error. Stats show the decoder, adapter, frame acquisition and startup timing.
 - Limit decorative Soul Night animation to 20 Hz in Windows rooms, isolate video

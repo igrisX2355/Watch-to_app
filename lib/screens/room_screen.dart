@@ -8,6 +8,7 @@ import '../theme/tokens.dart';
 import '../theme/text_styles.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../state/room_updates.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/buttons.dart';
 import '../widgets/avatar.dart';
@@ -39,14 +40,38 @@ import '../soul_night/prism_social_activity.dart';
 
 enum _MobileTab { chat, people, voice }
 
-class RoomScreen extends StatefulWidget {
+class RoomScreen extends StatelessWidget {
   const RoomScreen({super.key, this.promptShare = false});
   final bool promptShare;
   @override
-  State<RoomScreen> createState() => _RoomScreenState();
+  Widget build(BuildContext context) => RoomUpdates(
+    child: _RoomBody(promptShare: promptShare),
+  );
 }
 
-class _RoomScreenState extends State<RoomScreen> {
+class _RoomViewport extends StatelessWidget {
+  const _RoomViewport({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: MediaQuery.removeViewInsets(
+      context: context,
+      removeBottom: true,
+      child: SafeArea(child: child),
+    ),
+  );
+}
+
+class _RoomBody extends StatefulWidget {
+  const _RoomBody({required this.promptShare});
+  final bool promptShare;
+  @override
+  State<_RoomBody> createState() => _RoomScreenState();
+}
+
+class _RoomScreenState extends State<_RoomBody> {
   _MobileTab _tab = _MobileTab.chat;
   bool _theatre = false;
   bool _fullscreen = false;
@@ -61,7 +86,7 @@ class _RoomScreenState extends State<RoomScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final room = AppScope.of(context).activeRoom;
+    final room = RoomUpdates.watch(context, RoomPart.layout).activeRoom;
     if (_trackedVideo != room?.video.id) {
       _trackedVideo = room?.video.id;
       _enteredFullscreen = false;
@@ -140,7 +165,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   Widget _player(Room room) {
     if (room.video.id.isNotEmpty) return _videoPlayer(room);
-    final state = AppScope.of(context);
+    final state = AppScope.read(context);
     final ready =
         state.remote &&
         state.connection == ConnectionStatus.connected &&
@@ -196,7 +221,7 @@ class _RoomScreenState extends State<RoomScreen> {
     surface: RoomVideoSurface(
       key: _surface,
       room: room,
-      fit: _fullscreen && AppScope.of(context).forceFullscreen
+      fit: _fullscreen && AppScope.read(context).forceFullscreen
           ? BoxFit.cover
           : BoxFit.contain,
     ),
@@ -204,7 +229,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
+    final state = RoomUpdates.watch(context, RoomPart.layout);
     final room = state.activeRoom;
     final compact = context.isMedium;
     if (room == null) {
@@ -218,6 +243,9 @@ class _RoomScreenState extends State<RoomScreen> {
         ),
       );
     }
+    final sharing = state.remote && room.sharing != 'stopped';
+    final livingRoom = !sharing && !_fullscreen && !state.solo &&
+        context.appearance?.living == true;
     return PopScope(
       canPop: !_fullscreen,
       onPopInvokedWithResult: (didPop, _) {
@@ -236,6 +264,7 @@ class _RoomScreenState extends State<RoomScreen> {
         child: Focus(
           autofocus: true,
           child: Scaffold(
+            resizeToAvoidBottomInset: !livingRoom,
             backgroundColor: Colors.transparent,
             bottomNavigationBar: state.remote && state.media.publishing && room.sharing=='stopped'
                 ? SafeArea(child:ListTile(
@@ -243,13 +272,13 @@ class _RoomScreenState extends State<RoomScreen> {
                     title:Text(state.media.screenStarting?'Starting screen share…':'Sharing your screen'),
                     trailing:LivingChrome(child:LivingControl(child:TextButton(onPressed:state.media.stopVideo,child:const Text('Stop sharing')))),
                   )) : null,
-            body: state.remote && room.sharing!='stopped' ? ShareStage(key:ValueKey(room.id),room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
+            body: sharing ? ShareStage(key:ValueKey(room.id),room:room,fullscreen:_fullscreen,toggleFullscreen:_toggleFullscreen) : _fullscreen
                 ? _player(room)
-                : context.appearance?.living == true && !state.solo
+                : livingRoom
                 ? PrismScene(
                     living: true,
                     stationary: true,
-                    child: SafeArea(
+                    child: _RoomViewport(
                       child: PrismCinema(
                         room: room,
                         player: _player(room),
@@ -634,7 +663,7 @@ class _RoomScreenState extends State<RoomScreen> {
 
   Widget _moreMenu(BuildContext context, Room room) {
     final p = context.palette;
-    final state = AppScope.of(context);
+    final state = AppScope.read(context);
     return PopupMenuButton<String>(
       popUpAnimationStyle: context.appearance?.living == true
           ? context.sheetMotion
@@ -1517,7 +1546,7 @@ class _RoomScreenState extends State<RoomScreen> {
   );
 
   void _invite(BuildContext context, Room room) {
-    final state = AppScope.of(context);
+    final state = AppScope.read(context);
     final code = state.remote ? parseRoomInvite(room.code) : null;
     if (code != null) {
       final prism = context.appearance?.living == true;

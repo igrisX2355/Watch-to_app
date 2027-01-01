@@ -89,12 +89,14 @@ fn decodes_real_2160p60_with_separate_audio() {
         base_rate: None,
     };
     let source = Source {
+            screen: false,
         uri: format!("file://{}/blank-2160p.webm", root.display()),
         audio: Some(format!("file://{}/silence.m4a", root.display())),
         live: false,
         bitrate: 40_000_000,
         mode: String::new(),
         ladder: vec![],
+        alternatives: vec![],
         control,
     };
     let status = Status::default();
@@ -149,11 +151,13 @@ fn real_muxed_and_split_playback() {
             base_rate: None,
         };
         let source = Source {
+            screen: false,
             uri,
             audio,
             live: false,
             bitrate: 500_000,
             mode: "software".to_owned(),
+            alternatives: vec![],
             ladder: vec![
                 Rendition {
                     bitrate: 500_000,

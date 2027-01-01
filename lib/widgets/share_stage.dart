@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'desktop_share_surface.dart';
 import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../models/reaction_catalog.dart';
@@ -145,7 +147,7 @@ class _ShareStageState extends State<ShareStage>{
       button(Icons.logout,app.isHost?'Close room':'Leave room',(){app.leaveRoom();Navigator.pop(context);}),
     ];
     return MouseRegion(onHover:(_)=>wake(),child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:wake,child:ColoredBox(color:Colors.black,child:Stack(fit:StackFit.expand,children:[
-      if(showFrames)RepaintBoundary(child:_ScreenFrames(key:ValueKey(media.screenSession),media:media))
+      if(showFrames)RepaintBoundary(child:Platform.isWindows ? DesktopShareSurface(key:ValueKey(media.screenSession),media:media) : _ScreenFrames(key:ValueKey(media.screenSession),media:media))
       else Center(child:GlassSurface(tier:GlassTier.cinema,padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,children:[
         Text(media.screenError??(paused?'Sharing paused':app.isHost?(media.publishing?'Sharing your screen':'Screen capture ended'):'Waiting for screen…'),style:const TextStyle(color:Colors.white)),
         if(!app.isHost && media.screenError!=null)LivingChrome(child:LivingControl(child:TextButton(onPressed:media.retryScreen,child:const Text('Retry')))),

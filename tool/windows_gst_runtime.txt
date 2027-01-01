@@ -84,3 +84,4 @@ lib/gstreamer-1.0/gstvpx.dll
 lib/gstreamer-1.0/gstwasapi.dll
 lib/gstreamer-1.0/gstwasapi2.dll
 lib/gstreamer-1.0/gstwavparse.dll
+lib/gstreamer-1.0/gstmediafoundation.dll

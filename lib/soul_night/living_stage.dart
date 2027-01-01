@@ -53,8 +53,9 @@ class _FrameHub {
     _batch = _active.toList(growable: false);
     if (_active.length == 1) {
       SchedulerBinding.instance.addTimingsCallback(_timings);
-      _request();
     }
+    _wake?.cancel();
+    _request();
   }
 
   void detach(LivingClock clock) {
@@ -106,7 +107,7 @@ class _FrameHub {
 
 class LivingClock extends ChangeNotifier {
   final governor = LivingGovernor();
-  LivingClock? _pose;
+  bool _frozen = false;
   int _interval = 16667;
   LivingTier get tier => governor.tier;
   double seconds = 0, pressure = 0;
@@ -146,30 +147,19 @@ class LivingClock extends ChangeNotifier {
   }
 
   void setActive(bool active, {bool freeze = false}) {
-    if (!freeze && _pose != null) {
-      if (active) {
-        light = _pose!.light;
-        pressure = _pose!.pressure;
-      }
-      _pose!.dispose();
-      _pose = null;
+    if (!active && !freeze) {
+      pressure = 0;
+      light = Offset.zero;
     }
+    _frozen = !active && freeze && (_running || _frozen);
     if (active == _running) return;
     _running = active;
     if (active) {
       if (hasListeners) _FrameHub.instance.attach(this);
     } else {
       _sleep();
-      if (freeze) {
-        _pose = LivingClock()
-          ..governor.configure(tier)
-          ..seconds = seconds
-          ..pressure = pressure
-          ..light = light;
-      }
-      pressure = 0;
       _down = false;
-      light = _target = Offset.zero;
+      _target = Offset.zero;
     }
   }
 
@@ -215,11 +205,19 @@ class LivingStage extends StatefulWidget {
   static LivingClock? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_StageScope>()?.clock;
 
+  static LivingTier? tierOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_StageScope>(aspect: 'tier')
+      ?.tier;
+
+  static LivingClock? clockOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_StageScope>(aspect: 'clock')
+      ?.clock;
+
   @override
   State<LivingStage> createState() => _LivingStageState();
 }
 
-class _StageScope extends InheritedWidget {
+class _StageScope extends InheritedModel<String> {
   const _StageScope(this.clock, this.tier, this.active, {required super.child});
   final LivingClock clock;
   final LivingTier tier;
@@ -229,6 +227,10 @@ class _StageScope extends InheritedWidget {
       oldWidget.clock != clock ||
       oldWidget.tier != tier ||
       oldWidget.active != active;
+
+  @override
+  bool updateShouldNotifyDependent(_StageScope old, Set<String> aspects) =>
+      old.clock != clock || aspects.contains('tier') && old.tier != tier;
 }
 
 class _LivingStageState extends State<LivingStage> with WidgetsBindingObserver {
@@ -514,13 +516,8 @@ class _LivingPaintState extends State<LivingPaint> {
         _visible &&
         TickerMode.valuesOf(context).enabled &&
         stage?.running == true;
-    final painter = widget.painter(
-      live
-          ? stage
-          : widget.retainPose
-          ? stage?._pose
-          : null,
-    );
+    final retained = widget.retainPose && _visible && stage?._frozen == true;
+    final painter = widget.painter(live || retained ? stage : null);
     return RepaintBoundary(
       child: CustomPaint(
         painter: widget.foreground ? null : painter,
