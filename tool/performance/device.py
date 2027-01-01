@@ -110,6 +110,15 @@ def samples(pid, output):
     with output.open('xb') as stream, monitor(command, stream):
         yield
 
+@contextlib.contextmanager
+def memory_samples(pid, output):
+    command = f'''while [ "$(pidof -s {PACKAGE})" = {pid} ]; do
+        dumpsys meminfo {pid}
+        sleep 1.1
+    done'''
+    with output.open('xb') as stream, monitor(command, stream):
+        yield
+
 
 def run(args):
     path = root(f'pm path {PACKAGE}').removeprefix('package:')
@@ -145,11 +154,15 @@ def capture(args, options, cache, before, digest):
         pid = int(root(f'pidof -s {PACKAGE}'))
         print(f'pid={pid} {before} {options}', flush=True)
         resources = args.out / 'resources.txt'
-        with samples(pid, resources), (args.out / 'input.txt').open('a') as trace:
+        memory = args.out / 'memory.txt'
+        sampler = memory_samples(pid, memory) if args.memory else contextlib.nullcontext()
+        with samples(pid, resources), sampler, (args.out / 'input.txt').open('a') as trace:
             print(f'pid={pid} directory={cache}', file=trace)
             requested = drive(pid, args.timeout, start, options['external'], trace)
         if requested is not None:
             resources.rename(args.out / f'{Path(cache).name}-ready.txt')
+            if args.memory:
+                memory.rename(args.out / f'{Path(cache).name}-ready-memory.txt')
             return requested
         raw = root(f'cat {cache}/result.json')
         (args.out / 'raw.json').write_text(raw)
@@ -179,5 +192,6 @@ if __name__ == '__main__':
     parser.add_argument('--scenarios', default='keyboard,player,room')
     parser.add_argument('--repeats', type=int, choices=range(1, 101), default=1)
     parser.add_argument('--synthetic', action='store_true')
+    parser.add_argument('--memory', action='store_true', help='Collect meminfo; diagnostic only, not a timing gate')
     parser.add_argument('--timeout', type=int, default=900)
     run(parser.parse_args())

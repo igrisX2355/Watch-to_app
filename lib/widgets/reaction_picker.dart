@@ -299,6 +299,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
   };
   static final _symbols = <String, List<String>>{};
   final _selection = ValueNotifier('Stickers');
+  SnapshotController? _badgeCache;
   String get selected => _selection.value;
   _PackGlide? _glide, _entrance;
   bool _active = false;
@@ -332,6 +333,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
   void dispose() {
     _glide?.animation.dispose();
     _entrance?.animation.dispose();
+    _badgeCache?.dispose();
     _selection.dispose();
     super.dispose();
   }
@@ -366,6 +368,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
 
   Widget _content(BuildContext context, {Widget? tabs}) {
     final palette = context.palette;
+    final pack = selected;
     final badges = _badges[selected]!;
     final reacted = widget.target?.reactions;
     final viewer = reacted == null
@@ -380,7 +383,10 @@ class _ReactionPickerState extends State<_ReactionPicker>
     }) {
       final chosen = reacted?[symbol]?.contains(viewer) == true;
       void choose() {
-        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        if (mounted &&
+            selected == pack &&
+            context.mounted &&
+            ModalRoute.isCurrentOf(context) == true) {
           Navigator.pop(context, symbol);
         }
       }
@@ -396,7 +402,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
       );
       if (widget.prism) {
         return _PackCell(
-          key: ValueKey((selected, symbol)),
+          key: ValueKey((compact, index)),
           glide: _active ? _glide : null,
           index: index,
           child: LivingControl(
@@ -406,6 +412,7 @@ class _ReactionPickerState extends State<_ReactionPicker>
               button: true,
               selected: widget.target == null ? null : chosen,
               child: GestureDetector(
+                key: ValueKey(symbol),
                 behavior: HitTestBehavior.opaque,
                 onTap: choose,
                 child: ConstrainedBox(
@@ -560,7 +567,19 @@ class _ReactionPickerState extends State<_ReactionPicker>
                         Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            _BadgeArt(badge, 50),
+                            if (_active)
+                              SnapshotWidget(
+                                autoresize: true,
+                                key: ValueKey((
+                                  badge,
+                                  MediaQuery.devicePixelRatioOf(context),
+                                )),
+                                controller: _badgeCache ??= SnapshotController()
+                                  ..allowSnapshotting = true,
+                                child: _BadgeArt(badge, 50),
+                              )
+                            else
+                              _BadgeArt(badge, 50),
                             Text(
                               badge.label,
                               textAlign: TextAlign.center,

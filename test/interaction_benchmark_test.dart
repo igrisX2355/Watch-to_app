@@ -22,11 +22,13 @@ void main() {
     final recorder = Recorder()
       ..start()
       ..begin('startup', 0);
-    recorder.labelFrame(-1, Duration.zero);
-    recorder.labelFrame(4, const Duration(milliseconds: 1));
+    recorder.labelFrame(-1, warmUp: true);
+    recorder.labelFrame(2, warmUp: true);
+    recorder.labelFrame(2, warmUp: false);
+    recorder.labelFrame(4, warmUp: false);
     recorder.end();
     recorder.begin('ime.open', 0);
-    recorder.labelFrame(-1, Duration.zero);
+    recorder.labelFrame(-1, warmUp: true);
     recorder.end();
     final pending = recorder.finish();
     for (var step = 0; step < 20; step++) {
@@ -35,10 +37,11 @@ void main() {
     final output = await pending;
     expect(
       recorder.events.where((event) => event[2] == 'preVsyncWarmUp'),
-      hasLength(1),
+      hasLength(2),
     );
-    expect(output['missing'], 2);
+    expect(output['missing'], 3);
     expect(output['unmatchedActionFrames'], [
+      [0, 2],
       [0, 4],
       [1, -1],
     ]);

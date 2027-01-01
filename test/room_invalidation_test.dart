@@ -10,6 +10,7 @@ import 'package:watchto/screens/app_shell.dart';
 import 'package:watchto/screens/room_screen.dart';
 import 'package:watchto/services/mock_service.dart';
 import 'package:watchto/soul_night/appearance.dart';
+import 'package:watchto/soul_night/prism_cinema.dart';
 import 'package:watchto/soul_night/prism_widgets.dart';
 import 'package:watchto/state/app_state.dart';
 import 'package:watchto/widgets/chat_panel.dart';
@@ -133,11 +134,22 @@ void main() {
       for (final button in ['More', 'Reactions']) {
         await tester.tap(find.byTooltip(button));
         await tester.pump();
+        final backdrop = find.ancestor(
+          of: find.byType(PrismCinema),
+          matching: find.byType(SnapshotWidget),
+        );
+        expect(backdrop, findsNothing);
+        final cache = tester
+            .widgetList<SnapshotWidget>(find.byType(SnapshotWidget))
+            .single
+            .controller;
+        expect(cache.allowSnapshotting, isTrue);
         paints = 0;
         await advance();
         expect(paints, 0, reason: 'Covered by $button');
         await tester.binding.handlePopRoute();
         await advance();
+        expect(cache.allowSnapshotting, isFalse);
         expect(paints, greaterThan(0));
         await tester.pump(const Duration(seconds: 1));
       }

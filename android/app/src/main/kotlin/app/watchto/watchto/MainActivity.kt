@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private var permission: MethodChannel.Result? = null
     private var share: MethodChannel.Result? = null
     private lateinit var media: MethodChannel
+    private lateinit var video: Media3ViewFactory
     private val projection by lazy { getSystemService(android.media.projection.MediaProjectionManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
     private var fullscreen = false
@@ -28,9 +29,10 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        video = Media3ViewFactory(messenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "watchto/media3_view",
-            Media3ViewFactory(messenger)
+            video
         )
         media = MethodChannel(messenger,"watchto/media")
         media.setMethodCallHandler { call,result ->
@@ -56,6 +58,10 @@ class MainActivity : FlutterActivity() {
         }
         ShareService.event={size->main.post{media.invokeMethod("projection",size)}}
         MethodChannel(messenger, "watchto/player").setMethodCallHandler { call, result ->
+            if (call.method == "createTexture") {
+                result.success(video.createTexture(this, flutterEngine.renderer))
+                return@setMethodCallHandler
+            }
             if (call.method == "playback") {
                 val service = android.content.Intent(this, PlaybackService::class.java)
                 try {
@@ -131,6 +137,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy(){
+        if (::video.isInitialized) video.closeTextures()
         stopService(android.content.Intent(this, PlaybackService::class.java))
         ShareService.event=null
         stopService(android.content.Intent(this,ShareService::class.java))

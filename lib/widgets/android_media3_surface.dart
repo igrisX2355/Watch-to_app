@@ -35,6 +35,11 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   PlaybackSource? _source;
   bool _ready = false;
   static const _service = MethodChannel('watchto/player');
+  int? _texture;
+  int? _fallbackPosition;
+  int _quarterTurns = 0;
+  bool _opening = false, _platformView = false;
+  double _aspect = 16 / 9;
   bool _serviceActive = false;
   Future<void> _controls = Future.value();
   ({double volume, double rate, bool repeat})? _settings;
@@ -62,7 +67,15 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     final state = RoomUpdates.watch(context, RoomPart.surface);
     _state = state;
     if (state.activeRoom != widget.room || state.resolver == null) return;
+    if (!_opening &&
+        !_platformView &&
+        _channel == null &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      _opening = true;
+      unawaited(_openOutput());
+    }
     if (_revision != state.sourceRevision) {
+      _fallbackPosition = null;
       _revision = state.sourceRevision;
       unawaited(_load(_revision));
     } else if (_ready) {
@@ -77,21 +90,80 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
   }
 
   void _updateFit() {
+    if (_texture != null) return;
     _channel?.invokeMethod<void>('cover', widget.fit == BoxFit.cover).ignore();
   }
 
-  void _created(int id) {
+  Future<void> _openOutput() async {
+    int? id;
+    try {
+      id = await _service.invokeMethod<int>('createTexture');
+    } on MissingPluginException {
+      id = null;
+    } on PlatformException {
+      id = null;
+    }
+    _opening = false;
+    if (!mounted ||
+        _state?.activeRoom != widget.room ||
+        _state?.resolver == null) {
+      if (id != null) {
+        MethodChannel('watchto/media3/texture-$id')
+            .invokeMethod<void>('dispose')
+            .ignore();
+      }
+      return;
+    }
+    setState(() {
+      _texture = id;
+      _platformView = id == null;
+    });
+    if (id != null) _created('texture-$id');
+  }
+
+  bool _retryPlatform(String reason, {int? positionMs}) {
+    if (_texture == null || !reason.startsWith('ERROR_CODE_DECOD')) {
+      return false;
+    }
+    if (_state?.remote == false) {
+      _fallbackPosition = positionMs != null && positionMs > 0
+          ? positionMs
+          : widget.room.positionMs;
+    }
+    _events?.cancel();
+    _events = null;
+    _channel?.invokeMethod<void>('dispose').ignore();
+    _channel = null;
+    _controls = Future.value();
+    _backgroundAudio(false);
+    setState(() {
+      _texture = null;
+      _platformView = true;
+      _ready = false;
+    });
+    return true;
+  }
+
+  void _created(Object id) {
     if (!mounted) return;
-    _channel = MethodChannel('watchto/media3/$id');
+    final channel = _channel = MethodChannel('watchto/media3/$id');
     _updateFit();
     _events = EventChannel('watchto/media3/$id/events')
         .receiveBroadcastStream()
         .listen(
-          _onEvent,
-          onError: (_) => _fail(_revision, 'Media3 event channel failed'),
+          (event) {
+            if (identical(channel, _channel)) _onEvent(event);
+          },
+          onError: (_) {
+            if (identical(channel, _channel)) {
+              _fail(_revision, 'Media3 event channel failed');
+            }
+          },
         );
     if (_state != null && _revision == _state!.sourceRevision) {
-      unawaited(_load(_revision));
+      final resume = _fallbackPosition;
+      _fallbackPosition = null;
+      unawaited(_load(_revision, resumeMs: resume));
     }
   }
 
@@ -99,6 +171,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     final state = _state;
     final channel = _channel;
     if (state == null || channel == null || !_current(revision)) return;
+    bool current() => identical(channel, _channel) && _current(revision);
     _ready = false;
     _backgroundAudio(false);
     _source?.release();
@@ -106,14 +179,14 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     var stage = 'Stream acquisition';
     try {
       await channel.invokeMethod<void>('stop');
-      if (!_current(revision)) return;
+      if (!current()) return;
       final room = widget.room;
       final maxHeight = int.tryParse(room.quality.split('p').first) ?? 0;
       final source = await state.resolver!.resolve(
         room.video,
         quality: room.quality,
       );
-      if (!_current(revision)) {
+      if (!current()) {
         source.release();
         return;
       }
@@ -133,12 +206,13 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
             'revision': revision,
             if (startMs != null) 'startMs': startMs,
             'dash': source.dash,
+            'live': room.video.isLive,
             'url': source.nativeUrl,
             'audio': source.nativeAudioUrl,
             'maxHeight': maxHeight,
           })
           .timeout(const Duration(seconds: 32));
-      if (!_current(revision)) return;
+      if (!current()) return;
       _lastSeek = resumeSeek ?? -1;
       _settings = null;
       _lastPlaying = null;
@@ -146,19 +220,25 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       setState(() => _ready = true);
       await _applyControls(revision, initial: true);
     } on StreamFailure catch (error) {
-      _fail(revision, error.message);
+      if (current()) _fail(revision, error.message);
     } on TimeoutException {
-      _fail(revision, '$stage timed out');
+      if (current()) _fail(revision, '$stage timed out');
     } on PlatformException catch (error) {
+      if (!current()) return;
       final detail = error.code == 'media3' ? error.message : error.code;
+      if (_retryPlatform(detail ?? '', positionMs: resumeMs)) return;
       _fail(revision, '$stage failed: $detail');
     } catch (error) {
-      _fail(revision, '$stage failed (${error.runtimeType})');
+      if (current()) _fail(revision, '$stage failed (${error.runtimeType})');
     }
   }
 
-  Future<void> _applyControls(int revision, {bool initial = false}) =>
-      _controls = _controls.then((_) => _sync(revision, initial));
+  Future<void> _applyControls(int revision, {bool initial = false}) {
+    final channel = _channel;
+    return _controls = _controls.then((_) {
+      if (identical(channel, _channel)) return _sync(revision, initial);
+    });
+  }
 
   Future<void> _sync(int revision, bool initial) async {
     final state = _state;
@@ -171,6 +251,8 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       return;
     }
     final room = widget.room;
+    bool current() =>
+        identical(channel, _channel) && _current(revision) && _ready;
     try {
       final settings = (
         volume: state.media.duckVideo ? room.volume * .35 : room.volume,
@@ -179,21 +261,21 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
       );
       if (_settings?.volume != settings.volume) {
         await channel.invokeMethod<void>('volume', settings.volume);
-        if (!_current(revision)) return;
+        if (!current()) return;
       }
       if (_settings?.rate != settings.rate) {
         await channel.invokeMethod<void>('rate', settings.rate);
-        if (!_current(revision)) return;
+        if (!current()) return;
       }
       if (_settings?.repeat != settings.repeat) {
         await channel.invokeMethod<void>('repeat', settings.repeat);
-        if (!_current(revision)) return;
+        if (!current()) return;
       }
       _settings = settings;
       if (_lastSeek != state.seekRevision && !room.video.isLive) {
         final seek = state.seekRevision;
         await channel.invokeMethod<void>('seek', room.positionMs);
-        if (!_current(revision)) return;
+        if (!current()) return;
         _lastSeek = seek;
       } else if (room.video.isLive) {
         _lastSeek = state.seekRevision;
@@ -203,7 +285,7 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
         await channel.invokeMethod<void>(room.shouldPlay ? 'play' : 'pause');
       }
     } catch (_) {
-      _fail(revision, 'Player controls did not respond');
+      if (current()) _fail(revision, 'Player controls did not respond');
     }
   }
 
@@ -218,12 +300,35 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
     final eventError = value['error'];
     if (eventError is String && eventError.isNotEmpty) {
       final position = (value['positionMs'] as num?)?.toInt();
+      if (_retryPlatform(eventError, positionMs: position)) return;
       if (_recoverSegment(value['httpStatus'], position)) return;
       _fail(_revision, 'Media3: $eventError');
       return;
     }
     final width = value['width'];
     final height = value['height'];
+    if (_texture != null) {
+      final aspect =
+          (value['aspect'] as num?)?.toDouble() ??
+          (width is int && height is int && height > 0
+              ? width / height
+              : _aspect);
+      final rotation = value['rotation'];
+      final turns = switch (rotation) {
+        90 => 1,
+        180 => 2,
+        270 => 3,
+        _ => 0,
+      };
+      if (aspect.isFinite &&
+          aspect > 0 &&
+          (aspect != _aspect || turns != _quarterTurns)) {
+        setState(() {
+          _aspect = aspect;
+          _quarterTurns = turns;
+        });
+      }
+    }
     if (width is int && height is int && width > 0 && height > 0) {
       state.videoStats = (
         width: width,
@@ -345,7 +450,27 @@ class _AndroidMedia3SurfaceState extends State<AndroidMedia3Surface> {
               radius: 0,
             ),
           ),
-        if (state.resolver != null &&
+        if (_texture case final id?)
+          ColoredBox(
+            color: Colors.black,
+            child: FittedBox(
+              fit: widget.fit,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: 1080 * _aspect,
+                height: 1080,
+                child: RotatedBox(
+                  quarterTurns: _quarterTurns,
+                  child: Texture(
+                    textureId: id,
+                    filterQuality: FilterQuality.low,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (_platformView &&
+            state.resolver != null &&
             defaultTargetPlatform == TargetPlatform.android)
           PlatformViewLink(
             key: const ValueKey('media3'),

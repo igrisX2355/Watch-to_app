@@ -230,6 +230,13 @@ void main() {
         await tester.tap(find.text(pack));
         await tester.pump();
         expect(find.text(label), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(PrismSheet),
+            matching: find.byType(SnapshotWidget),
+          ),
+          pack == 'Stickers' ? findsNothing : findsNWidgets(3),
+        );
         await tester.pump(const Duration(milliseconds: 18));
       }
       expect(room.messages.length, 30);

@@ -68,7 +68,7 @@ class BenchmarkStatus extends StatelessWidget {
 Future<void> main() async {
   if (!kProfileMode || !Platform.isAndroid)
     throw StateError('Android profile only');
-  WidgetsFlutterBinding.ensureInitialized();
+  BenchmarkBinding();
   final cache = Directory.systemTemp.path;
   if (!cache.contains('/app.watchto.watchto.benchmark/'))
     throw StateError('Wrong package');

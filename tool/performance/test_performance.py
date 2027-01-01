@@ -39,6 +39,25 @@ def recording(scenarios, repeats=1):
 
 
 class TimingTest(unittest.TestCase):
+    def test_memory_uses_uptime_and_separates_gl_from_egl(self):
+        sample = '''Applications Memory Usage (in Kilobytes):
+Uptime: 120 Realtime: 70800
+** MEMINFO in pid 42 [app.watchto.watchto.benchmark] **
+ EGL mtrack 3072
+ GL mtrack 1024
+ Java Heap: 512
+ Graphics: 4096
+ TOTAL PSS: 8192 TOTAL RSS: 10240
+'''
+        text = sample + sample.replace('120 ', '200 ').replace('8192', '4096')
+        text += sample.replace('pid 42', 'pid 421') + sample.split('TOTAL')[0]
+        memory = report.memory_profile(text, 42, [dict(start=110000, end=150000, name='appearance.close')])
+        self.assertEqual([row['action'] for row in memory['samplesKiB']], ['appearance.close', 'between actions'])
+        self.assertEqual(memory['summaryMiB']['pss'], dict(median=6, peak=8))
+        self.assertEqual(memory['summaryMiB']['gl']['peak'], 1)
+        self.assertEqual(memory['summaryMiB']['egl']['peak'], 3)
+        self.assertNotIn('native', memory['summaryMiB'])
+
     def test_only_complete_external_recording_can_clear_flutter_gate(self):
         scenarios = ['keyboard', 'room', 'nested', 'social', 'browse', 'slow']
         raw = recording(scenarios, 31)

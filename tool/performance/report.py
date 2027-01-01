@@ -1,6 +1,8 @@
 import argparse
 from collections import defaultdict
 import json
+import re
+from statistics import median
 from math import ceil
 from pathlib import Path
 
@@ -130,6 +132,30 @@ def summarize(raw):
                 presentation='unverified', gpuTime='unverified')
 
 
+def memory_profile(text, pid, actions):
+    rows = []
+    fields = {'java': 'Java Heap:', 'native': 'Native Heap:', 'graphics': 'Graphics:',
+              'egl': 'EGL mtrack', 'gl': 'GL mtrack', 'pss': 'TOTAL PSS:', 'rss': 'TOTAL RSS:'}
+    for block in text.split('Applications Memory Usage')[1:]:
+        if f'MEMINFO in pid {pid} [app.watchto.watchto.benchmark]' not in block:
+            continue
+        stamp = re.search(r'Uptime:\s+(\d+)', block)
+        if not stamp:
+            continue
+        micros = int(stamp[1]) * 1000
+        name = next((action['name'] for action in actions
+                     if action['start'] <= micros < action.get('end', 0)), 'between actions')
+        sample = {key: int(match[1]) for key, label in fields.items()
+                  if (match := re.search(r'(?<!\w)' + label + r'\s+(\d+)', block))}
+        if 'pss' in sample and 'rss' in sample:
+            rows.append(dict(uptimeUs=micros, action=name, **sample))
+    stats = {}
+    for key in fields:
+        values = [row[key] for row in rows if key in row]
+        if values:
+            stats[key] = dict(median=round(median(values) / 1024, 2), peak=round(max(values) / 1024, 2))
+    return dict(samplesKiB=rows, summaryMiB=stats)
+
 def resources(directory):
     info = json.loads((directory / 'device.json').read_text())
     lines = [line.split() for line in (directory / 'resources.txt').read_text().splitlines()]
@@ -165,8 +191,15 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     arguments = parser.parse_args()
     folder = arguments.directory
-    summary = summarize(json.loads((folder / 'raw.json').read_text()))
+    raw = json.loads((folder / 'raw.json').read_text())
+    summary = summarize(raw)
     summary['resources'] = resources(folder)
+    logs = [folder / 'memory.txt'] if (folder / 'memory.txt').exists() else sorted(
+        folder.glob('mem-*.txt'), key=lambda path: int(path.stem[4:]))
+    if logs:
+        pid = json.loads((folder / 'device.json').read_text())['pid']
+        summary['memory'] = memory_profile('\n'.join(path.read_text() for path in logs), pid, raw['actions'])
+        summary['issues'].append('meminfo diagnostics can perturb timing')
     summary['status'] = check(summary)
     (folder / 'report.json').write_text(json.dumps(summary, indent=2))
     print(summary['status'], summary['issues'])

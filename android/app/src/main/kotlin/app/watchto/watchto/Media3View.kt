@@ -2,6 +2,7 @@ package app.watchto.watchto
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -36,26 +37,53 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.view.TextureRegistry
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class Media3ViewFactory(private val messenger: BinaryMessenger) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    private val textures = mutableMapOf<Long, Media3View>()
+
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
-        Media3View(context, viewId, messenger)
+        Media3View(context, viewId.toString(), messenger)
+
+    fun createTexture(context: Context, registry: TextureRegistry): Long? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        var output: TextureRegistry.SurfaceProducer? = null
+        return try {
+            output = registry.createSurfaceProducer()
+            val id = output.id()
+            check(output.surface.isValid)
+            textures[id] = Media3View(context, "texture-$id", messenger, output) { textures.remove(id) }
+            id
+        } catch (error: Exception) {
+            output?.release()
+            Log.w("WatchtoMedia3", "Texture unavailable; using PlayerView", error)
+            null
+        }
+    }
+
+    fun closeTextures() = textures.values.toList().forEach { it.dispose() }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private class Media3View(context: Context, viewId: Int, messenger: BinaryMessenger) : PlatformView,
+private class Media3View(
+    context: Context, viewId: String, messenger: BinaryMessenger,
+    private val output: TextureRegistry.SurfaceProducer? = null,
+    private val onRelease: () -> Unit = {}
+) : PlatformView, TextureRegistry.SurfaceProducer.Callback,
     MethodChannel.MethodCallHandler, EventChannel.StreamHandler, Player.Listener, AnalyticsListener {
-    private val root = FrameLayout(context)
-    private val playerView = PlayerView(context)
+    private val root = if (output == null) FrameLayout(context) else null
+    private val playerView = if (output == null) PlayerView(context) else null
     private val channel = MethodChannel(messenger, "watchto/media3/$viewId")
     private val events = EventChannel(messenger, "watchto/media3/$viewId/events")
     private val handler = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private var droppedFrames = 0L
     private var closed = false
+    private var waitingForSurface = false
     private val player: ExoPlayer
-    private val dataSource: DefaultDataSource.Factory
-    private val sourceFactory: DefaultMediaSourceFactory
+    private val directSource: DefaultDataSource.Factory
+    private val cachedSource: DefaultDataSource.Factory
     private val selector = DefaultTrackSelector(context)
     private var revision = -1
     private var pending: MethodChannel.Result? = null
@@ -67,17 +95,17 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
     private val tick = Runnable { emit() }
 
     init {
-        playerView.useController = false
-        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-        root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        playerView?.useController = false
+        playerView?.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        root?.addView(playerView, FrameLayout.LayoutParams(-1, -1))
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(WatchtoDownloader.BROWSER_UA)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/", "Origin" to "https://www.youtube.com"))
-        dataSource = DefaultDataSource.Factory(context, http)
-        sourceFactory = DefaultMediaSourceFactory(dataSource)
+        directSource = DefaultDataSource.Factory(context, http)
+        cachedSource = DefaultDataSource.Factory(context, VodCache.factory(context, http))
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
@@ -87,16 +115,39 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             .setLoadControl(loadControl)
             .setRenderersFactory(renderers)
             .setTrackSelector(selector)
-            .setMediaSourceFactory(sourceFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(directSource))
             .build()
-        playerView.player = player
+        try {
+            if (output != null) {
+                output.setCallback(this)
+                player.setVideoSurface(output.surface)
+            } else {
+                playerView?.player = player
+            }
+        } catch (error: Exception) {
+            output?.setCallback(null)
+            player.release()
+            throw error
+        }
         player.addListener(this)
         player.addAnalyticsListener(this)
         channel.setMethodCallHandler(this)
         events.setStreamHandler(this)
     }
 
-    override fun getView(): View = root
+    override fun getView(): View = checkNotNull(root)
+
+    override fun onSurfaceCleanup() {
+        if (closed || waitingForSurface) return
+        waitingForSurface = true
+        player.clearVideoSurface()
+    }
+
+    override fun onSurfaceAvailable() {
+        if (closed || !waitingForSurface || output == null) return
+        player.setVideoSurface(output.surface)
+        waitingForSurface = false
+    }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
@@ -122,13 +173,15 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                         .setExceedVideoConstraintsIfNecessary(false)
                         .setExceedRendererCapabilitiesIfNecessary(false)
                         .build()
+                    val dataSource = if (args["live"] == false) cachedSource else directSource
                     val source = if (!dash.isNullOrBlank()) {
                         val manifest = dash.byteInputStream().use { DashManifestParser().parse(Uri.EMPTY, it) }
                         DashMediaSource.Factory(dataSource).createMediaSource(manifest)
                     } else {
-                        val video = sourceFactory.createMediaSource(MediaItem.fromUri(requireNotNull(url)))
+                        val factory = DefaultMediaSourceFactory(dataSource)
+                        val video = factory.createMediaSource(MediaItem.fromUri(requireNotNull(url)))
                         if (audio == null) video else MergingMediaSource(
-                            video, sourceFactory.createMediaSource(MediaItem.fromUri(audio)))
+                            video, factory.createMediaSource(MediaItem.fromUri(audio)))
                     }
                     val startMs = (args["startMs"] as? Number)?.toLong()
                     if (startMs == null) player.setMediaSource(source) else player.setMediaSource(source, startMs)
@@ -136,7 +189,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
                     player.prepare()
                 }
                 "cover" -> {
-                    playerView.resizeMode = if (call.arguments == true) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    playerView?.resizeMode = if (call.arguments == true) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     result.success(null)
                 }
@@ -283,6 +336,7 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         if (error == null && (player.isPlaying || player.playbackState == Player.STATE_BUFFERING)) {
             handler.postDelayed(tick, if (player.playbackParameters.speed > 1f) 500L else 1000L)
         }
+        val size = player.videoSize
         sink?.success(mapOf(
             "revision" to revision,
             "positionMs" to player.currentPosition,
@@ -293,6 +347,9 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
             "completed" to (player.playbackState == Player.STATE_ENDED),
             "width" to video?.width,
             "height" to video?.height,
+            "aspect" to if (output != null && size.width > 0 && size.height > 0)
+                size.width * size.pixelWidthHeightRatio.toDouble() / size.height else null,
+            "rotation" to if (output?.handlesCropAndRotation() == false) video?.rotationDegrees else 0,
             "fps" to video?.frameRate,
             "codec" to video?.codecs,
             "droppedFrames" to droppedFrames,
@@ -307,8 +364,11 @@ private class Media3View(context: Context, viewId: Int, messenger: BinaryMesseng
         reset()
         channel.setMethodCallHandler(null)
         events.setStreamHandler(null)
-        playerView.player = null
+        playerView?.player = null
+        output?.setCallback(null)
         player.release()
-        root.removeAllViews()
+        output?.release()
+        root?.removeAllViews()
+        onRelease()
     }
 }

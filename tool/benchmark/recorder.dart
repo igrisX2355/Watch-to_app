@@ -4,6 +4,16 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 import 'package:watchto/soul_night/frame_profile.dart';
 
+class BenchmarkBinding extends WidgetsFlutterBinding {
+  bool warmUpFrame = false;
+
+  @override
+  void handleBeginFrame(Duration? rawTimeStamp) {
+    warmUpFrame = rawTimeStamp == null;
+    super.handleBeginFrame(rawTimeStamp);
+  }
+}
+
 class Recorder extends NavigatorObserver with WidgetsBindingObserver {
   final binding = WidgetsBinding.instance;
   final actions = <Map<String, Object?>>[];
@@ -26,16 +36,15 @@ class Recorder extends NavigatorObserver with WidgetsBindingObserver {
       if (!_recording || _active < 0) return;
       labelFrame(
         binding.platformDispatcher.frameData.frameNumber,
-        binding.currentSystemFrameTimeStamp,
+        warmUp:
+            binding is BenchmarkBinding &&
+            (binding as BenchmarkBinding).warmUpFrame,
       );
     });
   }
 
-  void labelFrame(int number, Duration systemStamp) {
-    if (number == -1 &&
-        systemStamp == Duration.zero &&
-        _active == 0 &&
-        actions.first['name'] == 'startup') {
+  void labelFrame(int number, {required bool warmUp}) {
+    if (warmUp && _active == 0 && actions.first['name'] == 'startup') {
       mark('preVsyncWarmUp', number);
       return;
     }

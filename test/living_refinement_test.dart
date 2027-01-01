@@ -299,6 +299,11 @@ void main() {
           matching: find.byType(BackdropFilter),
         );
         expect(blur, findsOneWidget);
+        expect(tester.getSize(blur).height, 144);
+        expect(
+          tester.getSize(blur).height,
+          lessThan(tester.getSize(sheet).height),
+        );
         state.appearance.update(prismReadability: true);
         await tester.pump();
         expect(blur, findsNothing);

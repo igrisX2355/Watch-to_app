@@ -31,14 +31,11 @@ class PrismScene extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (sky)
-            NightscapeWorld(arrival: !stationary)
-          else
-            const Positioned.fill(
-              child: RepaintBoundary(child: ClipRect(child: _PrismBackdrop())),
-            ),
-          if (active && !sky && !PrismEffects.of(context).solid)
-            const Positioned.fill(child: ClipRect(child: LiquidLight())),
+          _SceneBackdrop(
+            sky: sky,
+            cinema: active && stationary,
+            liquid: active && !sky && !PrismEffects.of(context).solid,
+          ),
           KeyedSubtree(key: const ValueKey('living-content'), child: child),
         ],
       ),
@@ -53,6 +50,72 @@ class PrismScene extends StatelessWidget {
             child: stationary ? scene : LivingRouteMotion(child: scene),
           )
         : scene;
+  }
+}
+
+class _SceneBackdrop extends StatefulWidget {
+  const _SceneBackdrop({
+    required this.sky,
+    required this.cinema,
+    required this.liquid,
+  });
+
+  final bool sky, cinema, liquid;
+
+  @override
+  State<_SceneBackdrop> createState() => _SceneBackdropState();
+}
+
+class _SceneBackdropState extends State<_SceneBackdrop>
+    with WidgetsBindingObserver {
+  final _cache = SnapshotController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didHaveMemoryPressure() => _cache.allowSnapshotting = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _cache.allowSnapshotting = false;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cache.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final background = widget.sky
+        ? NightscapeWorld(arrival: !widget.cinema)
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              const RepaintBoundary(child: ClipRect(child: _PrismBackdrop())),
+              if (widget.liquid) const ClipRect(child: LiquidLight()),
+            ],
+          );
+    if (!widget.cinema) return background;
+    final screen = MediaQuery.sizeOf(context);
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _cache.allowSnapshotting =
+        ModalRoute.isCurrentOf(context) == false &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        screen.width * screen.height * ratio * ratio <= 4194304;
+    return SnapshotWidget(
+      key: ValueKey((widget.sky, widget.liquid)),
+      controller: _cache,
+      autoresize: true,
+      child: background,
+    );
   }
 }
 
@@ -179,6 +242,8 @@ class PrismPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final effects = PrismEffects.of(context);
     final sky = context.nightscape;
+    final frost = frosted && effects.blurSigma > 0;
+    final fade = frost && shielded && frostHeight != null;
     final shape = cut && !sky
         ? const _PrismShape(cut: true)
         : const _PrismShape(cut: false);
@@ -227,7 +292,7 @@ class PrismPane extends StatelessWidget {
             child: Stack(
               fit: StackFit.passthrough,
               children: [
-                if (frosted && effects.blurSigma > 0)
+                if (frost)
                   Positioned(
                     top: 0,
                     left: 0,
@@ -240,8 +305,29 @@ class PrismPane extends StatelessWidget {
                           sigmaX: effects.blurSigma,
                           sigmaY: effects.blurSigma,
                         ),
-                        child: const SizedBox.expand(),
+                        child: fade
+                            ? DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: const [0.42, 1],
+                                    colors: [
+                                      context.glassBase.withValues(alpha: 0),
+                                      context.glassBase,
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.expand(),
                       ),
+                    ),
+                  ),
+                if (fade)
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.only(top: frostHeight!),
+                      child: ColoredBox(color: context.glassBase),
                     ),
                   ),
                 content,
@@ -397,6 +483,7 @@ class PrismSheet extends StatelessWidget {
         child: PrismPane(
           cut: true,
           frosted: frosted,
+          frostHeight: frosted ? 144 : null,
           shielded: frosted,
           backed:
               backed || (frosted && PrismEffects.of(context).blurSigma == 0),
