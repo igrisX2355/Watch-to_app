@@ -14,6 +14,26 @@ fn invalid_source_cannot_create_a_session() {
 }
 
 #[test]
+fn canceled_queued_player_releases_without_waiting_for_the_active_decoder() {
+    extern "C" fn released(context: usize) {
+        let signal = unsafe { Arc::from_raw(context as *const AtomicBool) };
+        signal.store(true, Ordering::Release);
+    }
+    let _active = ACTIVE.lock().unwrap();
+    let signal = Arc::new(AtomicBool::new(false));
+    let context = Arc::into_raw(signal.clone()) as usize;
+    let source = c"{\"uri\":\"file:///unused\",\"live\":false,\"bitrate\":0,\"control\":{\"rate\":1,\"playing\":true,\"volume\":0}}";
+    let session = unsafe { comparison_open(source.as_ptr(), 0, 0, context, show, released) };
+    assert!(!session.is_null());
+    unsafe { comparison_close(session); }
+    let start = Instant::now();
+    while !signal.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(signal.load(Ordering::Acquire), "retired player still holds its texture behind the active player");
+}
+
+#[test]
 fn auto_caps_before_the_first_unsupported_codec_even_if_later_rates_are_safe() {
     gst::init().unwrap();
     let source: Source = serde_json::from_value(serde_json::json!({
@@ -90,6 +110,7 @@ fn decodes_real_2160p60_with_separate_audio() {
     };
     let source = Source {
             screen: false,
+            screen_session: 0,
         uri: format!("file://{}/blank-2160p.webm", root.display()),
         audio: Some(format!("file://{}/silence.m4a", root.display())),
         live: false,
@@ -152,6 +173,7 @@ fn real_muxed_and_split_playback() {
         };
         let source = Source {
             screen: false,
+            screen_session: 0,
             uri,
             audio,
             live: false,

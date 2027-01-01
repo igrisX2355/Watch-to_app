@@ -1,9 +1,10 @@
 import argparse
 from contextlib import contextmanager
 import ctypes as native
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -11,14 +12,70 @@ import tempfile
 import threading
 import time
 
+BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
+
 
 @contextmanager
-def source(path, youtube, extractor):
+def source(path, youtube, extractor, http_hls=False):
     if not youtube:
         fixture = Path(__file__).resolve().parents[1] / 'test/fixtures/blank-2160p.webm'
         if not fixture.is_file():
             raise RuntimeError('Missing VP9 fixture')
-        yield dict(uri=fixture.as_uri(), bitrate=40000000)
+        assets = {'/fixture.webm': fixture.read_bytes()}
+        if http_hls:
+            folder = fixture.parent / 'hls'
+            assets = {f'/{item.name}': item.read_bytes() for item in folder.iterdir() if item.is_file()}
+            assets['/master.m3u8'] = (b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,'
+                                      b'FRAME-RATE=60,CODECS="avc1.42c015"\nmain.m3u8\n')
+        requests = []
+
+        class Media(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(dict(self.headers))
+                expected = {'User-Agent': BROWSER_UA, 'Referer': 'https://www.youtube.com/', 'Origin': 'https://www.youtube.com'}
+                if http_hls:
+                    # AdaptiveDemux2 forwards UA/Referer only. In the app these
+                    # are loopback routes; the Dart relay adds Origin upstream.
+                    expected.pop('Origin')
+                missing = [name for name, value in expected.items() if self.headers.get(name) != value]
+                if missing:
+                    print(f'HTTP fixture rejected {self.path}: missing request context {missing}', flush=True)
+                    self.send_error(400)
+                    return
+                data = assets.get(self.path)
+                if data is None:
+                    self.send_error(404)
+                    return
+                bounds = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', 'bytes=0-'))
+                start = int(bounds[1]) if bounds else len(data)
+                end = min(int(bounds[2]) if bounds and bounds[2] else len(data) - 1, len(data) - 1)
+                if start > end:
+                    self.send_error(416)
+                    return
+                self.send_response(206 if self.headers.get('Range') else 200)
+                self.send_header('Accept-Ranges', 'bytes')
+                kind = 'application/vnd.apple.mpegurl' if self.path.endswith('.m3u8') else 'video/mp4' if http_hls else 'video/webm'
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Length', str(end - start + 1))
+                if self.headers.get('Range'):
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+                self.end_headers()
+                self.wfile.write(data[start:end + 1])
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Media) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                route = '/master.m3u8' if http_hls else '/fixture.webm'
+                yield dict(uri=f'http://127.0.0.1:{server.server_port}{route}', bitrate=300000 if http_hls else 40000000,
+                           dimensions=[320, 180] if http_hls else [3840, 2160])
+                if not requests:
+                    raise RuntimeError('Packaged player made no HTTP requests')
+            finally:
+                server.shutdown()
         return
     java = path / 'runtime/bin/java.exe' if os.name == 'nt' else 'java'
     libs = extractor or path / 'extractor'
@@ -79,11 +136,12 @@ def check(library, stream, youtube, adapter):
     released = threading.Event()
     timestamps = []
     output = 'D3D11' if adapter else 'RGBA'
+    dimensions = tuple(stream.get('dimensions', [3840, 2160]))
 
     @native.CFUNCTYPE(native.c_bool, native.c_size_t, native.c_void_p,
                       native.c_uint, native.c_uint, native.c_uint)
     def present(token, pixels, stride, width, height):
-        if not pixels or (width, height) != (3840, 2160) or (not adapter and stride < width * 4):
+        if not pixels or (width, height) != dimensions or (not adapter and stride < width * 4):
             return False
         timestamps.append(time.monotonic())
         return True
@@ -149,7 +207,7 @@ def check(library, stream, youtube, adapter):
         if youtube or not (state['ended'] and state['position'] >= 1900 and samples >= 4
                 and state['fps'] == 60 and state['revision'] == 1):
             raise RuntimeError(f'Incomplete 4K playback: {state}, callbacks={samples}')
-        print(f"3840x2160 {state['decoder']}: {samples} {output} callbacks, {state['position']} ms, "
+        print(f"{dimensions[0]}x{dimensions[1]} {state['decoder']}: {samples} {output} callbacks, {state['position']} ms, "
               f"first sample {state['first_frame_ms']} ms")
     finally:
         library.comparison_close(handle)
@@ -178,11 +236,12 @@ if __name__ == '__main__':
     parser.add_argument('bundle', type=Path, help='Windows package folder or local test library')
     parser.add_argument('--youtube', action='store_true', help='Test LXb3EKWsInQ video-only and seek to 60s')
     parser.add_argument('--extractor', type=Path, help='Override the JVM extractor library folder')
+    parser.add_argument('--http-hls', action='store_true', help='Test local HLS playlists and fragments with required request headers')
     parser.add_argument('--adapter-luid', type=lambda value: int(value, 0), default=0,
                         help='Windows: use D3D11 on the specified DXGI adapter instead of CPU RGBA')
     args = parser.parse_args()
     if args.adapter_luid and (os.name != 'nt' or not -(1 << 63) <= args.adapter_luid < (1 << 63)):
         parser.error('D3D11 requires Windows and a signed 64-bit adapter LUID')
     bundle = args.bundle.resolve(strict=True)
-    with source(bundle, args.youtube, args.extractor) as stream:
+    with source(bundle, args.youtube, args.extractor, args.http_hls) as stream:
         main(bundle, stream, args.youtube, args.adapter_luid)

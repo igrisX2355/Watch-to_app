@@ -8,6 +8,8 @@ import 'package:flutter/widgets.dart';
 
 import '../models/models.dart';
 import 'stream_resolver.dart';
+import 'hls_server_io.dart';
+import 'media_range_proxy.dart';
 
 typedef DesktopControl = ({
   bool playing,
@@ -52,9 +54,27 @@ class GstPlayer extends DesktopPlayer {
   static const _channel = MethodChannel('watchto/player');
   int? _texture;
   HttpServer? _server;
+  final _hlsRoutes = <String>[];
+  MediaRangeProxy? _proxy;
   Size size = const Size(16, 9);
 
-  Future<List<String>> _masters(List<String> playlists) async {
+  Future<List<String>> _masters(List<String> playlists, {Uri? vod}) async {
+    if (vod != null) {
+      await LocalHlsServer.ensureStarted();
+      if (closed) throw StateError('CANCELLED');
+      try {
+        for (final playlist in playlists) {
+          _hlsRoutes.add(LocalHlsServer.register(playlist, vod: vod));
+        }
+        return List.of(_hlsRoutes);
+      } catch (_) {
+        for (final route in _hlsRoutes) {
+          LocalHlsServer.release(route);
+        }
+        _hlsRoutes.clear();
+        rethrow;
+      }
+    }
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     if (closed) {
       await server.close(force: true);
@@ -101,7 +121,7 @@ class GstPlayer extends DesktopPlayer {
     qualities = (data['qualities'] as List?)?.cast<String>() ?? const [];
     final master = data['hlsMaster'] as String?;
     final url = data['streamUrl'] as String?;
-    final audio = data['audioUrl'] as String?;
+    var audio = data['audioUrl'] as String?;
     for (final link in [url, ?audio]) {
       final uri = Uri.tryParse(link ?? '');
       if (uri == null ||
@@ -126,17 +146,29 @@ class GstPlayer extends DesktopPlayer {
         }
       }
     }
+    final live = video.isLive || data['isLive'] == true;
+    final googleMedia =
+        video.fromYouTube && Uri.parse(url!).host.endsWith('.googlevideo.com');
+    if (master == null && googleMedia && !live) {
+      final proxy = await MediaRangeProxy.start(url, audio);
+      if (closed) {
+        proxy.close();
+        return;
+      }
+      _proxy = proxy;
+      if (audio != null) audio = proxy.urls.last;
+    }
     final routes = master == null
-        ? [url!]
+        ? [_proxy?.urls.first ?? url!]
         : await _masters([
             master,
             for (final choice in alternatives)
               choice.remove('hlsMaster') as String,
-          ]);
+          ], vod: googleMedia && !live ? Uri.parse(url) : null);
     final source = {
       'uri': routes.first,
       'audio': audio,
-      'live': video.isLive || data['isLive'] == true,
+      'live': live,
       'bitrate': max(0, (data['bitrate'] as num?)?.toInt() ?? 0),
       'mode': mode,
       if ((quality == 'Auto' || alternatives.isNotEmpty) &&
@@ -173,6 +205,11 @@ class GstPlayer extends DesktopPlayer {
     ]);
     if (values == null) throw StreamFailure.runtime;
     final event = jsonDecode(values.first as String) as Map<String, dynamic>;
+    if (event['error'] != null && _proxy?.failure != null) {
+      event['error'] = const [401, 403].contains(_proxy!.failure)
+          ? 'DENIED'
+          : 'TRANSPORT';
+    }
     event['adapter'] = values[1];
     event['driver'] = values[2];
     event['acquired'] = values[3];
@@ -199,6 +236,11 @@ class GstPlayer extends DesktopPlayer {
     closed = true;
     final texture = _texture;
     _texture = null;
+    _proxy?.close();
+    for (final route in _hlsRoutes) {
+      LocalHlsServer.release(route);
+    }
+    _hlsRoutes.clear();
     await _server?.close(force: true);
     if (texture != null) await _channel.invokeMethod<void>('detach', [texture]);
   }

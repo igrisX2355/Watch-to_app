@@ -1,7 +1,17 @@
 # Soul Watch · Windows native player
 
-Current Windows work: `release/living-themes-windows`. The original comparison
+Current Windows work: `test/realtime-sharing-windows`. The original comparison
 branch and build 17 are historical baselines. No server deployment is needed.
+
+The January 1 regression follow-up routes YouTube VOD HLS through the existing
+local relay and progressive tracks through the range proxy, keeping request
+headers consistent with extraction. The packaged checks now read local HTTP
+video and HLS, rather than qualifying only a file URL. Screen receive uses
+session-scoped native pull into a one-frame appsrc with bounded decoder queues;
+the former Dart/HTTP screen feed was removed. Presentation uses three reusable
+slots so GPU copies never hold Flutter's raster/platform lock. A player closed
+while queued releases without waiting for the active decoder. Device latency,
+Windows frame times, physical audio and sustained frame rate remain open.
 
 ## 2027-01-01 · Playback and UI qualification
 

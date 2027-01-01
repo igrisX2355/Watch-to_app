@@ -82,7 +82,7 @@ fn run(stop: &AtomicBool, status: &AtomicU8, context: usize, deliver: Deliver) -
     }
     Err(())
 }
-fn packet(width: i32, height: i32, sequence: u32, data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn packet(width: i32, height: i32, sequence: u32, data: &[u8]) -> Option<Vec<u8>> {
     if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || data.is_empty() || data.len() > 2_000_000-24 { return None; }
     let mut packet = Vec::with_capacity(24+data.len());
     packet.extend_from_slice(b"WTA1");

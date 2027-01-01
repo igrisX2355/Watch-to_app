@@ -59,7 +59,7 @@ async fn session(
                 moq_net::track::Info::default().with_timescale(Timescale::MILLI),
             )
             .ok_or_else(|| anyhow::anyhow!("track"))?;
-        let connection = client.with_publisher(&origin).connect(url).await?;
+        let connection = tokio::time::timeout(std::time::Duration::from_secs(5), client.with_publisher(&origin).connect(url)).await??;
         *media.screen_tokens.lock().unwrap() = Some(connection.tokens());
         let start = std::time::Instant::now();
         loop {
@@ -78,14 +78,18 @@ async fn session(
     } else {
         let consumer = origin.consume();
         let mut announcements = consumer.routes();
-        let session = client.with_subscriber(origin).connect(url).await?;
+        let session = tokio::time::timeout(std::time::Duration::from_secs(5), client.with_subscriber(origin).connect(url)).await??;
         *media.screen_tokens.lock().unwrap() = Some(session.tokens());
         let mut readers = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = session.closed() => break,
                 result = readers.join_next(), if !readers.is_empty() => {
-                    let _ = result;
+                    // An absent compatibility track may wait forever. It must
+                    // not keep a session alive after the actual video ends.
+                    if matches!(result, Some(Ok((true, _))) | Some(Err(_))) {
+                        anyhow::bail!("active screen subscription ended");
+                    }
                     if readers.is_empty() { anyhow::bail!("screen subscriptions ended"); }
                 }
                 event = announcements.next() => {
@@ -102,21 +106,15 @@ async fn session(
                         let consumer = consumer.clone();
                         let media = media.clone();
                         readers.spawn(async move {
+                            let mut subscribed = false;
                             let result: anyhow::Result<()> = async {
                                 let broadcast = consumer.request("screen", None).await?;
-                                let mut track = broadcast.track(name)?.subscribe(None).await?;
+                                let track = broadcast.track(name)?.subscribe(None).await?;
+                                subscribed = true;
                                 media.screen_ready.store(true, Ordering::Release);
-                                while let Some(mut group) = track.recv_group().await? {
-                                    if let Ok(Ok(Some(frame))) = tokio::time::timeout(
-                                        std::time::Duration::from_millis(100), group.read_frame()).await {
-                                        if !frame.payload.is_empty() && frame.payload.len() <= 2_000_000 && media.active.load(Ordering::Acquire) {
-                                            *media.frame.lock().unwrap() = Some(frame.payload.to_vec());
-                                        }
-                                    }
-                                }
-                                Ok(())
+                                receive_latest(&media, track).await
                             }.await;
-                            result
+                            (subscribed, result)
                         });
                     }
                 }
@@ -126,10 +124,61 @@ async fn session(
     Ok(())
 }
 
+async fn receive_latest(media: &Media, mut track: moq_net::track::Subscriber) -> anyhow::Result<()> {
+    let mut pending: Option<moq_net::group::Consumer> = None;
+    let mut deadline = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            biased;
+            next = track.recv_group() => {
+                let Some(group) = next? else { return Ok(()); };
+                // Dropping a superseded read releases the old QUIC group now,
+                // instead of spending its entire timeout ahead of a fresh frame.
+                pending = Some(group);
+                deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+            }
+            frame = async { pending.as_mut().unwrap().read_frame().await }, if pending.is_some() => {
+                if let Ok(Some(frame)) = frame {
+                    if !frame.payload.is_empty() && frame.payload.len() <= 2_000_000 && media.active.load(Ordering::Acquire) {
+                        *media.frame.lock().unwrap() = Some(frame.payload.to_vec());
+                    }
+                }
+                pending = None;
+            }
+            _ = tokio::time::sleep_until(deadline), if pending.is_some() => { pending = None; }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn newer_frame_preempts_an_incomplete_group() -> anyhow::Result<()> {
+        let origin = moq_tokio::origin::spawn();
+        let route = origin.route("screen", Default::default())?;
+        let mut producer = route.broadcast().create_track("avc",
+            moq_net::track::Info::default().with_timescale(Timescale::MILLI).with_max_age(None)).unwrap();
+        let subscription = moq_net::track::Subscription::default().with_ranges([moq_net::track::Range::ALL]);
+        let track = producer.subscribe(subscription);
+        let _stalled = producer.append_frame(moq_net::frame::Info { size: 100, timestamp: Timestamp::from_millis(0)? })?;
+        let media = Arc::new(Media::default());
+        media.active.store(true, Ordering::Release);
+        let output = media.clone();
+        let worker = tokio::spawn(async move { receive_latest(&output, track).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        producer.write_frame(Frame::new(Timestamp::from_millis(16)?, bytes::Bytes::from_static(&[9])))?;
+        tokio::time::timeout(Duration::from_millis(50), async {
+            loop {
+                if media.frame.lock().unwrap().as_deref() == Some(&[9]) { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await?;
+        worker.abort();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     #[ignore = "requires short-lived room grants on stdin from tool/check_managed_media.dart"]

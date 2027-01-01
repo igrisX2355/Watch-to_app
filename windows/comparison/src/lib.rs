@@ -1,13 +1,14 @@
 mod buffer;
 mod capture;
 mod pipeline;
+mod screen;
 #[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{c_char, CStr},
-    sync::{mpsc, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex, TryLockError},
 };
 
 #[derive(Deserialize)]
@@ -17,6 +18,8 @@ struct Source {
     live: bool,
     #[serde(default)]
     screen: bool,
+    #[serde(default)]
+    screen_session: i64,
     bitrate: u64,
     control: Control,
     #[serde(default)]
@@ -78,6 +81,7 @@ struct Snapshot {
     fps: f64,
     rendered: u64,
     dropped: u64,
+    screen_decode_ms: Option<u64>,
 }
 
 type Status = Arc<Mutex<Snapshot>>;
@@ -99,6 +103,13 @@ impl Drop for Target {
 pub struct Session {
     tx: mpsc::Sender<Control>,
     status: Status,
+    closed: Arc<AtomicBool>,
+}
+
+static ACTIVE: Mutex<()> = Mutex::new(());
+
+impl Drop for Session {
+    fn drop(&mut self) { self.closed.store(true, Ordering::Release); }
 }
 
 #[no_mangle]
@@ -128,15 +139,24 @@ pub unsafe extern "C" fn comparison_open(
     };
     let (tx, rx) = mpsc::channel();
     let status = Status::default();
+    let closed = Arc::new(AtomicBool::new(false));
     let session = Box::new(Session {
         tx,
         status: status.clone(),
+        closed: closed.clone(),
     });
     std::thread::spawn(move || {
-        static ACTIVE: Mutex<()> = Mutex::new(());
-        let _active = ACTIVE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Switching rooms can retire a queued player before the old decoder
+        // shuts down. Release that player's texture without starting it later.
+        let _active = loop {
+            if closed.load(Ordering::Acquire) { return; }
+            match ACTIVE.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(error)) => break error.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        if closed.load(Ordering::Acquire) { return; }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pipeline::run(source, available, rx, &status, Arc::new(target))
         }))

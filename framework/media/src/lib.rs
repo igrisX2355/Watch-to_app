@@ -296,6 +296,18 @@ unsafe extern "C" fn watchto_frame(buffer: *mut u8, capacity: usize) -> usize {
     frame.len()
 }
 
+// The native Windows renderer consumes directly from this session's latest
+// slot. A retiring decoder must never steal frames from a newly joined room.
+#[no_mangle]
+unsafe extern "C" fn watchto_screen_frame(buffer: *mut u8, capacity: usize, session: i64) -> usize {
+    let Some(media) = SCREEN.lock().unwrap().clone() else { return 0; };
+    if media.session != session || !media.active.load(Ordering::Acquire) || media.publishing.load(Ordering::Acquire) { return 0; }
+    let Some(frame) = media.frame.lock().unwrap().take() else { return 0; };
+    if frame.len() > capacity || buffer.is_null() { return 0; }
+    std::ptr::copy_nonoverlapping(frame.as_ptr(), buffer, frame.len());
+    frame.len()
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use super::*;

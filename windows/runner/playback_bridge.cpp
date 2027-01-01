@@ -36,7 +36,7 @@ struct PlaybackBridge::Surface {
     std::vector<uint8_t> rgba;
   };
   using FrameRef = std::shared_ptr<Slot>;
-  FrameRef frames[2];
+  FrameRef frames[3];
   int latest = -1;
   int acquired = -1;
   bool software = false;
@@ -123,14 +123,24 @@ struct PlaybackBridge::Surface {
       std::lock_guard<std::mutex> writer(surface->producer);
       std::unique_lock<std::mutex> lock(surface->mutex);
       if (surface->closing.load()) return true;
-      const int next = surface->acquired == 0 ? 1 : 0;
-      auto& slot = surface->frames[next];
-      if (slot && slot.use_count() > 1) {
+      // Never copy into the published or compositor-owned slot. GPU work and
+      // RGBA copies must not hold the lock used by Flutter's raster thread or
+      // by detach on the platform thread. Three reusable slots bound memory.
+      int next = -1;
+      for (int index = 0; index < 3; ++index) {
+        if (index != surface->latest && index != surface->acquired &&
+            (!surface->frames[index] || surface->frames[index].use_count() == 1)) {
+          next = index;
+          break;
+        }
+      }
+      if (next < 0) {
         ++surface->skipped;
         return true;
       }
-      if (surface->latest != next) lock.unlock();
+      auto& slot = surface->frames[next];
       if (!slot) slot = std::make_shared<Slot>();
+      lock.unlock();
       if (surface->software) {
         const auto* bytes = static_cast<const uint8_t*>(source);
         const size_t row_bytes = static_cast<size_t>(width) * 4;
@@ -151,7 +161,7 @@ struct PlaybackBridge::Surface {
       } else if (!surface->Copy(*slot, static_cast<ID3D11Resource*>(source), index, width, height)) {
         return false;
       }
-      if (!lock.owns_lock()) lock.lock();
+      lock.lock();
       if (surface->closing.load()) return true;
       if (surface->latest == next) ++surface->skipped;
       surface->latest = next;

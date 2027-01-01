@@ -390,6 +390,7 @@ class PartyMedia {
       final status=_call('status');
       if(_nativeScreenRenewal){
         if(status['screenDenied']==true){unawaited(stopVideo(signal:false,failure:'Screen access ended.'));return;}
+        if(status['screenEnded']==true){unawaited(_screenFailure('Screen connection ended.'));return;}
         final reconnecting=status['screen']!=true;
         final message=reconnecting?'Reconnecting screen…':null;
         if(screenError!=message){screenError=message;changed();}

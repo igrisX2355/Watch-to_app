@@ -156,7 +156,7 @@ fn skip_conversion(pad: &gst::Pad, buffer: &gst::BufferRef, last: Option<Instant
     })
 }
 
-fn video_sink(
+pub(super) fn video_sink(
     target: Arc<Target>,
     status: &Status,
     software: bool,
@@ -258,11 +258,24 @@ fn configure(element: &Element, limits: &Buffer, started: bool) {
             element.set_property("buffer-duration", (limits.forward * 1_000_000) as i64);
             element.set_property("buffer-size", limits.bytes);
         }
+        "souphttpsrc" => {
+            // Keep the request context used by WatchtoDownloader when obtaining
+            // the media URLs. AdaptiveDemux2 inherits UA/Referer only; YouTube
+            // VOD uses the app relay to preserve all headers for child requests.
+            element.set_property("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+            let headers = gst::Structure::builder("headers")
+                .field("Referer", "https://www.youtube.com/")
+                .field("Origin", "https://www.youtube.com")
+                .build();
+            element.set_property("extra-headers", headers);
+            element.set_property("compress", false);
+            element.set_property("timeout", 12u32);
+        }
         _ => (),
     }
 }
 
-struct Pipeline(gst::Pipeline);
+pub(super) struct Pipeline(pub(super) gst::Pipeline);
 impl Drop for Pipeline {
     fn drop(&mut self) {
         let _ = self.0.set_state(State::Null);
@@ -529,7 +542,7 @@ pub(super) fn run(
 ) -> Result<()> {
     let opened = Instant::now();
     gst::init().map_err(|_| "RUNTIME")?;
-    if source.screen { return run_screen(source, rx, status, target); }
+    if source.screen { return super::screen::run(source, rx, status, target); }
     let software = source.mode == "software";
     let adapter = target.adapter;
     #[cfg(windows)]
@@ -912,68 +925,17 @@ pub(super) fn run(
 
 // Screen frames are already at the live edge. Keep this path independent of
 // the multi-second startup/resume policy required by on-demand playback.
-fn run_screen(source: Source, rx: mpsc::Receiver<Control>, status: &Status, target: Arc<Target>) -> Result<()> {
-    if !source.uri.starts_with("http://127.0.0.1:") { return Err("DENIED"); }
-    let opened = Instant::now();
-    let adapter = target.adapter;
-    let sink = video_sink(target, status, false, opened)?;
-    let frames = sink.by_name("frames").ok_or("RENDERER")?;
-    frames.set_property("sync", false);
-    frames.set_property("max-buffers", 1u32);
-    frames.set_property("drop", true);
-    let input = gst::ElementFactory::make("souphttpsrc")
-        .property("location", &source.uri).property("do-timestamp", true)
-        .build().map_err(|_| "PLUGIN")?;
-    let parser = gst::ElementFactory::make("h264parse").build().map_err(|_| "PLUGIN")?;
-    let decoder = gst::ElementFactory::make("decodebin3").build().map_err(|_| "PLUGIN")?;
-    let guard = Pipeline(gst::Pipeline::new());
-    let pipeline = &guard.0;
-    pipeline.add_many([&input, &parser, &decoder, sink.upcast_ref()]).map_err(|_| "OPEN")?;
-    Element::link_many([&input, &parser, &decoder]).map_err(|_| "OPEN")?;
-    decoder.connect_pad_added(move |_, pad| {
-        if let Some(dest) = sink.static_pad("sink") { if !dest.is_linked() { let _ = pad.link(&dest); } }
-    });
-    #[cfg(windows)]
-    if adapter != 0 {
-        unsafe {
-            let device = gst_d3d11_device_new_for_adapter_luid(adapter, 0x20);
-            if device.is_null() { return Err("RENDERER"); }
-            let context = gst_d3d11_context_new(device);
-            gst::ffi::gst_object_unref(device.cast());
-            if context.is_null() { return Err("RENDERER"); }
-            let context: gst::Context = gst::glib::translate::from_glib_full(context);
-            pipeline.set_context(&context);
-        }
+#[cfg(windows)]
+pub(super) fn set_adapter(pipeline: &gst::Pipeline, adapter: i64) -> Result<()> {
+    if adapter == 0 { return Ok(()); }
+    unsafe {
+        let device = gst_d3d11_device_new_for_adapter_luid(adapter, 0x20);
+        if device.is_null() { return Err("RENDERER"); }
+        let context = gst_d3d11_context_new(device);
+        gst::ffi::gst_object_unref(device.cast());
+        if context.is_null() { return Err("RENDERER"); }
+        let context: gst::Context = gst::glib::translate::from_glib_full(context);
+        pipeline.set_context(&context);
     }
-    #[cfg(not(windows))]
-    let _ = adapter;
-    let stats = status.clone();
-    pipeline.connect_deep_element_added(move |_, _, child| {
-        if let Some(factory) = child.factory() {
-            if factory.klass().contains("Decoder/Video") || factory.klass().contains("Video/Decoder") {
-                stats.lock().unwrap().decoder = factory.name().to_string();
-            }
-        }
-        if child.find_property("low-latency").is_some() { child.set_property("low-latency", true); }
-    });
-    let bus = pipeline.bus().ok_or("RUNTIME")?;
-    pipeline.set_state(State::Playing).map_err(|_| "OPEN")?;
-    loop {
-        match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(control) => { pipeline.set_state(if control.playing { State::Playing } else { State::Paused }).map_err(|_| "OPEN")?; }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(_) => {}
-        }
-        for message in bus.iter() {
-            match message.view() {
-                MessageView::Error(_) => return Err("DECODER"),
-                MessageView::Eos(_) => return Err("TRANSPORT"),
-                _ => {}
-            }
-        }
-        let mut state = status.lock().unwrap();
-        state.phase = "screen";
-        state.ready = state.rendered > 0;
-        state.playing = state.ready;
-    }
+    Ok(())
 }

@@ -268,6 +268,22 @@ void main() {
     expect(relay.updates.last['status'],'stopped');
   });
 
+  testWidgets('ended native viewer retries without stopping voice', (tester) async {
+    setup();
+    relay.publisher = false;
+    relay.deviceStatus['nativeRenewal'] = true;
+    await media.video(false);
+    expect(media.viewing, isTrue);
+    relay.deviceStatus['screenEnded'] = true;
+    await tester.pump(const Duration(seconds: 1));
+    expect(media.viewing, isFalse);
+    relay.deviceStatus['screenEnded'] = false;
+    await tester.pump(const Duration(seconds: 1));
+    expect(relay.requests, 2);
+    expect(media.viewing, isTrue);
+    expect(relay.commands, isNot(contains('stopVoice')));
+  });
+
   testWidgets('silent viewer reconnects and cannot retry into another room', (tester) async {
     setup();
     relay.publisher=false;

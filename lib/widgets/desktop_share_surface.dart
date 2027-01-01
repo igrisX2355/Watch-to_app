@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../services/party_media.dart';
-import '../services/screen_feed.dart';
 
 class DesktopShareSurface extends StatefulWidget {
   const DesktopShareSurface({super.key, required this.media});
@@ -11,87 +12,138 @@ class DesktopShareSurface extends StatefulWidget {
   @override
   State<DesktopShareSurface> createState() => _DesktopShareSurfaceState();
 }
+
 class _DesktopShareSurfaceState extends State<DesktopShareSurface> {
   static const channel = MethodChannel('watchto/player');
-  late final Timer frames;
-  Timer? stats;
-  ScreenFeed? feed;
-  MemoryImage? image;
+  Timer? poll, retry;
   int? texture;
-  double ratio = 16/9;
-  bool opening = false;
-  int generation = 0;
-  DateTime retryAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double ratio = 16 / 9;
+  int generation = 0, failures = 0;
+  bool polling = false, ready = false;
   String? failure;
+
   @override
   void initState() {
     super.initState();
-    frames = Timer.periodic(const Duration(milliseconds: 4), (_) {
-      final bytes = widget.media.frame();
-      if (bytes == null) return;
-      final unit = ScreenAccessUnit.parse(bytes);
-      if (unit == null) {
-        if (bytes.length < 2 || bytes[0] != 0xff || bytes[1] != 0xd8) return;
-        if (texture != null || feed != null) _reset();
-        image?.evict();
-        setState(() => image = MemoryImage(bytes));
-      } else {
-        final nextRatio = unit.width/unit.height;
-        if (ratio != nextRatio) setState(() => ratio = nextRatio);
-        if (feed == null && !opening && DateTime.now().isAfter(retryAt)) { _open(unit); }
-        else { feed?.offer(unit.bytes); }
-      }
-    });
+    unawaited(_open());
   }
-  Future<void> _open(ScreenAccessUnit unit) async {
-    opening = true;
+
+  Future<void> _open() async {
     final epoch = ++generation;
-    final stream = ScreenFeed(); feed = stream;
     try {
-      await stream.open();
-      if (!mounted || epoch != generation) { await stream.close(); return; }
-      stream.offer(unit.bytes);
-      final id = await channel.invokeMethod<int>('gstOpen', [jsonEncode({
-        'uri':stream.uri,'live':true,'screen':true,'bitrate':0,'mode':'auto',
-        'control':{'playing':true,'rate':1.0,'volume':0.0,'seek':null},
-      }), false]);
-      if (!mounted || epoch != generation) { if(id!=null)await channel.invokeMethod<void>('detach',[id]); await stream.close(); return; }
-      if (id == null) throw StateError('Screen decoder unavailable');
-      setState(() { texture = id; image?.evict(); image = null; failure = null; });
-      stats = Timer.periodic(const Duration(seconds:1), (_) async {
+      final id = await channel.invokeMethod<int>('gstOpen', [
+        jsonEncode({
+          'uri': 'watchto://screen',
+          'screen': true,
+          'screen_session': widget.media.screenSession,
+          'live': true,
+          'bitrate': 0,
+          'mode': 'auto',
+          'control': {'playing': true, 'rate': 1.0, 'volume': 0.0},
+        }),
+        false,
+      ]);
+      if (!mounted || epoch != generation) {
+        if (id != null) await channel.invokeMethod<void>('detach', [id]);
+        return;
+      }
+      if (id == null) throw StateError('RUNTIME');
+      setState(() {
+        texture = id;
+        failure = null;
+      });
+      poll = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+        if (polling) return;
+        polling = true;
         try {
-          final values = await channel.invokeListMethod<dynamic>('gstStatus',[id]);
-          if (!mounted || epoch != generation || values == null) return;
+          final values = await channel
+              .invokeListMethod<dynamic>('gstStatus', [id])
+              .timeout(const Duration(seconds: 2));
+          if (!mounted || epoch != generation) return;
+          if (values == null || values.isEmpty) throw StateError('RUNTIME');
           final state = jsonDecode(values.first as String) as Map;
-          if (state['error'] != null) _reset();
-        } catch (_) { if(mounted && epoch == generation) _reset(); }
+          if (state['error'] != null) throw StateError('DECODER');
+          final width = (state['width'] as num?)?.toDouble() ?? 0;
+          final height = (state['height'] as num?)?.toDouble() ?? 0;
+          final nextRatio = width > 0 && height > 0 ? width / height : ratio;
+          final nextReady = state['ready'] == true;
+          if (nextReady) failures = 0;
+          if (ratio != nextRatio || ready != nextReady) {
+            setState(() {
+              ratio = nextRatio;
+              ready = nextReady;
+            });
+          }
+        } catch (_) {
+          if (mounted && epoch == generation) _recover();
+        } finally {
+          polling = false;
+        }
       });
     } catch (_) {
-      if (mounted && epoch == generation) _reset();
-    } finally { if (epoch == generation) opening = false; }
+      if (mounted && epoch == generation) _recover();
+    }
   }
-  void _reset() {
+
+  void _recover() {
     generation++;
-    opening = false;
-    stats?.cancel(); stats = null;
-    final old = texture; texture = null;
-    feed?.close().ignore(); feed = null;
+    poll?.cancel();
+    retry?.cancel();
+    final old = texture;
+    texture = null;
     if (old != null) channel.invokeMethod<void>('detach', [old]).ignore();
-    retryAt = DateTime.now().add(const Duration(milliseconds: 500));
-    if (mounted) setState(() => failure = null);
+    setState(() {
+      ready = false;
+      failure = 'Screen display interrupted. Reconnecting…';
+    });
+    if (++failures <= 3) {
+      retry = Timer(Duration(milliseconds: 500 * failures), _open);
+    } else {
+      setState(() => failure = 'Could not display the shared screen.');
+    }
   }
+
   @override
   void dispose() {
     generation++;
-    frames.cancel(); stats?.cancel(); image?.evict(); feed?.close().ignore();
-    if (texture != null) channel.invokeMethod<void>('detach',[texture]).ignore();
+    poll?.cancel();
+    retry?.cancel();
+    if (texture != null)
+      channel.invokeMethod<void>('detach', [texture]).ignore();
     super.dispose();
   }
+
   @override
-  Widget build(BuildContext context) {
-    if (failure != null) return Center(child:Text(failure!,style:const TextStyle(color:Colors.white)));
-    if (texture != null) return Center(child:AspectRatio(aspectRatio:ratio,child:Texture(textureId:texture!)));
-    if (image != null) return Image(image:image!,gaplessPlayback:true,fit:BoxFit.contain,filterQuality:FilterQuality.low);
-    return const Center(child:Text('Waiting for screen…',style:TextStyle(color:Colors.white)));
-  }
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      if (texture != null)
+        Center(
+          child: AspectRatio(
+            aspectRatio: ratio,
+            child: Texture(textureId: texture!),
+          ),
+        ),
+      if (!ready)
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                failure ?? 'Waiting for screen…',
+                style: const TextStyle(color: Colors.white),
+              ),
+              if (failures > 3)
+                TextButton(
+                  onPressed: () {
+                    failures = 0;
+                    unawaited(_open());
+                  },
+                  child: const Text('Retry display'),
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
 }

@@ -377,7 +377,7 @@ class _VodRelay {
       request.followRedirects = false;
       request.headers.set(
         'User-Agent',
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
       );
       request.headers.set('Referer', 'https://www.youtube.com/');
       request.headers.set('Origin', 'https://www.youtube.com');
